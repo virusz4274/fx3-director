@@ -2,6 +2,11 @@ import AppKit
 import StudioCore
 
 extension Director {
+    private var cardStopMessage: String {
+        camera.demo ? "Demo ended. No video was saved."
+            : "Camera timer stopped. Check the clip and sound on the card."
+    }
+
     private func observed(_ destination: RecordingRoute.Destination) -> RecordingRoute? {
         switch destination {
         case .card:
@@ -128,7 +133,7 @@ extension Director {
             if persists && !obs.active { NSSound(named: "Glass")?.play() }
             if let id = record.shotID, shot?.id == id, !camera.demo || !persists { script?.shots[shotIndex].takes += 1 }
             say(.change, route.destination == .card
-                ? "Camera timer stopped. Check the clip and sound on the card."
+                ? cardStopMessage
                 : "Take marked at \(record.offset ?? 0)s. OBS is still recording.")
             try Task.checkCancellation()
             guard directed, !samples.isEmpty, camera.sessionID == route.camera else { return }
@@ -181,7 +186,9 @@ extension Director {
                         if destination == .card { try await camera.stopRecording(); path = nil }
                         else { path = try await obs.stopRecording() }
                     }
-                    if let path {
+                    if destination == .card {
+                        say(.change, cardStopMessage)
+                    } else if let path {
                         say(.change, "Saved \((path as NSString).lastPathComponent)")
                         if cleaner.auto && !obs.format.isPublic { cleaner.add([URL(fileURLWithPath: path)]) }
                     }

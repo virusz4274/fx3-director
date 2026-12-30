@@ -1,6 +1,6 @@
 # Scenes and equipment profiles
 
-Open **Scenes & equipment profiles…** in the Director pane. A profile assigns real equipment to roles. A scene stores the settings for those roles. You can keep several scenes for the same room and reuse a scene with compatible equipment in another room. Neither collection has a fixed number of slots.
+Choose **Scenes** in the toolbar or press **Shift-Command-S**. A profile assigns real equipment to roles. A scene stores the settings for those roles. You can keep several scenes for the same room and reuse a scene with compatible equipment in another room. Neither collection has a fixed number of slots.
 
 ## Set up a room
 
@@ -21,7 +21,7 @@ Open **Scenes & equipment profiles…** in the Director pane. A profile assigns 
 
 Use **Manage** to rename, duplicate, export or delete a scene. **Edit included settings…** removes settings or changes which lights are optional. **Update from current setup…** captures a fresh snapshot and initially selects the saved fields that are still available. Check the omissions before replacing a scene. The original reference picture stays unless you choose a new one.
 
-**Copy from slot** copies the settings from a Day or Night slot. The eight slots and their existing pictures stay separate. Use the slot cards for their original quick recall behaviour. Named scenes use the review step.
+**Copy from slot** copies the settings from a Day or Night slot. The eight slots and their existing pictures stay separate. For immediate recall, open **Studio → Quick sets**, choose **Day** or **Night** and click **Apply** beside a set. Its ellipsis menu lets you choose a different look or save the current setup to that slot. Named scenes use the review step.
 
 **Export…** saves a JSON file with the scene name, selected camera settings and model type, light roles and settings, and any included look. Check the name before sharing. Device assignments, local identifiers, pictures, AI permissions and notes stay on the Mac. **Import…** adds a new scene and resolves name collisions. It never applies settings. Profiles remain local so someone else's hardware cannot be assigned by an imported scene.
 

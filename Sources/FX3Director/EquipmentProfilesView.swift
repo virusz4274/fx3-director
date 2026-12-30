@@ -35,23 +35,24 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Profiles remember the equipment in each setup on this Mac. Switching profiles leaves device settings unchanged.")
-                .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Profiles stay on this Mac. Switching profiles leaves device settings unchanged.", systemImage: "info.circle")
+                .foregroundStyle(.secondary)
             if let message = lighting.profileProblem ?? editor.problem {
-                Text(message).foregroundStyle(.orange)
+                Label(message, systemImage: "exclamationmark.triangle.fill")
             } else if locked {
                 Text("Finish the current operation before changing profiles.").foregroundStyle(.secondary)
             }
-            HStack(alignment: .top, spacing: 18) {
-                profileList.frame(width: 215)
+            HStack(alignment: .top, spacing: 16) {
+                profileList.frame(width: 232)
                 Divider()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(profile.name).font(.title2.bold()).textSelection(.enabled)
                         cameraPanel
                         Divider()
-                        Text("Light assignments").font(.headline)
-                        Text("Connect lights in the studio, then assign them here. Reassigning a light clears its AI permission.")
+                        Label("Light assignments", systemImage: "lightbulb").font(.headline)
+                        Text("Connect lamps in Lights, then assign their roles here. Moving a light to another role clears its AI permission.")
                             .font(.callout).foregroundStyle(.secondary)
                         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                             ForEach(StudioLighting.roles, id: \.self) { role in roleRow(role) }
@@ -60,7 +61,6 @@ import SwiftUI
                 }
             }.disabled(locked)
         }
-        .padding()
         .alert("Delete this equipment profile?", isPresented: Binding(
             get: { editor.deleting != nil }, set: { if !$0 { editor.deleting = nil } }
         ), presenting: editor.deleting) { item in
@@ -73,7 +73,7 @@ import SwiftUI
 
     private var profileList: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Equipment profiles").font(.headline)
+            Text("Profiles").font(.headline)
             ScrollView {
                 ForEach(lighting.profiles) { item in
                     HStack {
@@ -82,20 +82,23 @@ import SwiftUI
                                 Image(systemName: item.id == profile.id ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(item.id == profile.id ? Color.accentColor : .secondary)
                                 Text(item.name).lineLimit(2).multilineTextAlignment(.leading)
+                                    .fontWeight(item.id == profile.id ? .semibold : .regular)
                                 Spacer()
                             }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).help(item.name)
+                            .accessibilityLabel(item.name)
+                            .accessibilityValue(item.id == profile.id ? "Active profile" : "")
                         if item.id != profile.id {
                             Button { editor.deleting = item } label: { Image(systemName: "trash") }
-                                .help("Delete \(item.name)").buttonStyle(.borderless)
+                                .help("Delete \(item.name)").accessibilityLabel("Delete \(item.name)").buttonStyle(.borderless)
                         }
                     }.padding(.vertical, 5)
                 }
-            }
+            }.disabled(editor.operation != nil)
             Divider()
             if let operation = editor.operation {
                 Text("\(operation.rawValue) profile").font(.headline)
-                TextField("Profile name", text: $editor.name)
+                TextField("Profile name", text: $editor.name).textFieldStyle(.roundedBorder)
                 if operation == .create, editor.preferredCamera != nil {
                     Toggle("Include current camera", isOn: $editor.includeCamera)
                     if editor.includeCamera && pin != editor.preferredCamera {
@@ -113,7 +116,9 @@ import SwiftUI
                         case .duplicate: submit(.duplicate(editor.name))
                         case .rename: submit(.rename(editor.name))
                         }
-                    }.disabled(editor.includeCamera && (pin == nil || pin != editor.preferredCamera))
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(editor.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  editor.includeCamera && (pin == nil || pin != editor.preferredCamera))
                 }
             } else {
                 HStack {
@@ -143,18 +148,18 @@ import SwiftUI
 
     private var cameraPanel: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Camera").font(.headline)
+            Label("Camera", systemImage: "camera").font(.headline)
             if let expected = profile.camera {
                 let source = CameraSource.allCases.first { $0.id == expected.sourceID }?.rawValue ?? expected.sourceID
                 if pin?.sourceID != expected.sourceID {
-                    Text("Choose \(source) and connect it in the studio.").foregroundStyle(.orange)
+                    Label("Choose \(source) and connect it in the studio.", systemImage: "exclamationmark.triangle")
                 } else if let identity = expected.identity, identity != pin?.identity {
-                    Text("The saved \(source) body could not be verified. Connect the saved camera or update the assignment.")
-                        .foregroundStyle(.orange)
+                    Label("The saved \(source) body could not be verified. Connect the saved camera or update the assignment.",
+                          systemImage: "exclamationmark.triangle")
                 } else if expected.identity == nil {
                     Text("\(source) · Model only. Verify the camera body before applying a scene.")
                 } else {
-                    Text("\(source) · Connected")
+                    Label("\(source) · Connected", systemImage: "checkmark.circle")
                 }
             } else {
                 Text("No camera pinned. Use lights alone or check the connected camera before recall.")
@@ -187,6 +192,8 @@ import SwiftUI
             }
             .disabled(assignment == nil && lighting.endpoints.isEmpty)
             .frame(maxWidth: .infinity)
+            .accessibilityLabel("\(role.capitalized) light")
+            .accessibilityValue(endpoint.map(lighting.name) ?? (assignment == nil ? "Unassigned" : "Unavailable"))
             if assignment?.allowsAI == true { Text("AI allowed").font(.caption) }
         }
     }

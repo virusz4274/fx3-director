@@ -1,5 +1,4 @@
 import SwiftUI
-import StudioCore
 import AVFoundation
 
 @MainActor final class Store: ObservableObject {
@@ -8,15 +7,6 @@ import AVFoundation
     init() {
         camera = Camera(frames: frames, simulatedOnly: StudioStorage.offline); hdmi = HDMI(frames: frames); director = Director(camera: camera, frames: frames, amaran: amaran)
     }
-}
-
-/// Plain object instead of @State, which needs full Xcode to compile.
-@MainActor final class UIState: ObservableObject {
-    @Published var guides = true
-    @Published var prompter = true
-    @Published var ask = ""
-    @Published var confirmLive = false
-    @Published var showLibrary = false
 }
 
 @main struct Main {
@@ -120,8 +110,8 @@ struct DirectorApp: App {
     @StateObject private var store = Store()
     var body: some Scene {
         Window("FX3 Director", id: "main") {
-            RootView(camera: store.camera, director: store.director, hdmi: store.hdmi, obs: store.director.obs, frames: store.frames)
-                .frame(minWidth: 1080, minHeight: 680).background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(.dark)
+            RootView(camera: store.camera, director: store.director, hdmi: store.hdmi, obs: store.director.obs)
+                .frame(minWidth: 960, minHeight: 610)
                 .onAppear {
                     NSApp.setActivationPolicy(.regular); NSApp.activate()
                     guard tether.camera == nil else { return }
@@ -136,6 +126,9 @@ struct DirectorApp: App {
                         store.director.select(.fuji, hdmi: store.hdmi, demo: demo, connect: demo)
                     } else if demo { store.camera.startDemo() } else { store.camera.discover() }
                     if !demo { store.amaran.start() }
+                    if demo && CommandLine.arguments.contains("--demo") {
+                        Task { await store.director.lighting.prepareDemoLights() }
+                    }
                     store.director.watchLoop()
                     if !fuji || demo { Tests.snapshotIfAsked() }
                 }
@@ -147,7 +140,51 @@ struct DirectorApp: App {
                     if store.camera.usesTether && store.director.busy == nil { store.camera.disconnect() }
                 }
         }
+        .defaultSize(width: 1280, height: 800)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .commands { StudioCommands() }
         LEDLYDWindow(lighting: store.director.lighting)
+    }
+}
+
+enum InspectorSection: String, CaseIterable, Identifiable {
+    case studio = "Studio", lights = "Lights", director = "Director", output = "Output"
+    var id: Self { self }
+}
+
+/// The main window owns drafts and selection, even while the inspector is closed.
+@MainActor final class UIState: ObservableObject {
+    @Published var guides = true
+    @Published var portrait = false
+    @Published var prompter = true
+    @Published var ask = ""
+    @Published var confirmLive = false
+    @Published var showLibrary = false
+    @Published var inspector = true
+    @Published var section: InspectorSection = CommandLine.arguments.contains("--demo") ? .lights : .studio
+    @Published var notesRequest = 0
+    @Published var dismissedNote: UUID?
+
+    func show(_ section: InspectorSection) {
+        self.section = section
+        inspector = true
+    }
+}
+
+struct StudioCommands: Commands {
+    @FocusedObject private var workspace: UIState?
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Divider()
+            Button(workspace?.inspector == true ? "Hide Inspector" : "Show Inspector") {
+                workspace?.inspector.toggle()
+            }.keyboardShortcut("i", modifiers: [.command, .option]).disabled(workspace == nil)
+            ForEach(Array(InspectorSection.allCases.enumerated()), id: \.element) { index, section in
+                Button("Show \(section.rawValue)") { workspace?.show(section) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
+                    .disabled(workspace == nil)
+            }
+        }
     }
 }
 
@@ -156,390 +193,126 @@ struct RootView: View {
     @ObservedObject var director: Director
     @ObservedObject var hdmi: HDMI
     @ObservedObject var obs: OBS
-    let frames: FrameStore
     @StateObject private var ui = UIState()
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                topBar
-                ZStack {
-                    Color.black
-                    Viewer(frames: frames, guides: ui.guides)
-                    if !camera.isReady && hdmi.activeID == nil { CameraConnection(camera: camera, director: director, hdmi: hdmi) }
-                    if camera.usesTether, hdmi.activeID == nil, camera.isReady {
-                        if let transition = camera.tether.transition {
-                            Label(transition, systemImage: "clock").font(.title3)
-                        } else if camera.recording && camera.pausesPreviewForTake {
-                            VStack(spacing: 10) {
-                                Label("Recording on camera", systemImage: "record.circle").foregroundStyle(.red).font(.title2.bold())
-                                Text("USB preview resumes after stop. Use HDMI to monitor a take.").foregroundStyle(.secondary)
-                            }
-                        } else if camera.tether.applying {
-                            ProgressView("Checking the camera…")
-                        } else if !camera.tether.supportsPreview {
-                            Text("USB preview unavailable. Choose HDMI in View.")
-                        } else {
-                            PreviewRate(frames: camera.tether.frames)
-                        }
-                    }
-                    if let n = director.countdown { Text("\(n)").font(.system(size: 180, weight: .semibold)).monospacedDigit().shadow(radius: 20) }
-                    if let a = director.ask {
-                        VStack {
-                            Spacer()
-                            VStack(spacing: 14) {
-                                Text(a).font(.system(size: 32, weight: .semibold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                                HStack {
-                                    Button("Done") { director.answer("Done") }.buttonStyle(.borderedProminent)
-                                    Button("I can't do that") { director.answer("I can't do that") }
-                                    Button("Skip") { director.answer("Skip this one") }
-                                }.controlSize(.large)
-                                HearingLine(d: director, l: director.listener, big: true)
-                            }.padding(20).frame(maxWidth: 760).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
-                        }.padding(20)
-                    }
-                    if ui.prompter, !director.directing, let s = director.shot, !s.line.isEmpty, camera.isReady {
-                        VStack { Prompter(shot: s, since: director.takeSince ?? camera.recordingSince); Spacer() }.padding(16)
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    if camera.usesTether, hdmi.activeID != nil, let problem = camera.tether.problem {
-                        Text(problem).padding().background(.black.opacity(0.85)).foregroundStyle(.orange)
-                    }
-                }
-                .overlay { if camera.recording || obs.active { Rectangle().strokeBorder(.red, lineWidth: 4) } }
-                settingsBar
+        VStack(spacing: 0) {
+            StudioMonitor(camera: camera, director: director, hdmi: hdmi, obs: obs, ui: ui)
+            ActivityRow(camera: camera, director: director, obs: obs, hdmi: hdmi, ui: ui)
+            if !camera.settings.isEmpty {
+                ExposureStrip(camera: camera, director: director, ui: ui)
+                Divider()
             }
-            Divider()
-            DirectorPane(d: director, camera: camera, obs: obs).frame(width: 370)
+            RecordingBar(camera: camera, director: director, obs: obs) { ui.show(.output) }
+        }
+        .frame(minWidth: 555, minHeight: 480)
+        .focusedSceneObject(ui)
+        .inspector(isPresented: $ui.inspector) {
+            StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
+                .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) { cameraMenu }
+            ToolbarItemGroup(placement: .principal) {
+                monitorMenu
+                Menu {
+                    Toggle("Rule of thirds", isOn: $ui.guides)
+                    Toggle("Centred 9:16 guide", isOn: $ui.portrait)
+                    Divider()
+                    Button("Hide all guides") { ui.guides = false; ui.portrait = false }
+                } label: {
+                    Label(ui.portrait ? "9:16 guide" : "Guides", systemImage: ui.portrait ? "rectangle.portrait" : "grid")
+                        .labelStyle(.titleAndIcon)
+                }.help("Framing guides only change the monitor")
+                if let shot = director.shot, !shot.line.isEmpty {
+                    Toggle(isOn: $ui.prompter) {
+                        Label("Prompter", systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+                    }.help("Show the selected shot’s lines over the picture")
+                } else {
+                    Button { ui.show(.director) } label: {
+                        Label("Prompter", systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+                    }.help("Open Director to choose a shot with lines for the prompter")
+                }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { ui.showLibrary = true } label: {
+                    Label("Scenes", systemImage: "rectangle.stack").labelStyle(.titleAndIcon)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .help("Scenes and equipment profiles")
+                .disabled(director.libraryLocked)
+                Button { ui.inspector.toggle() } label: {
+                    Label(ui.inspector ? "Hide inspector" : "Show inspector", systemImage: "sidebar.right")
+                }.help("Show or hide the inspector (Option-Command-I)")
+            }
+        }
+        .sheet(isPresented: $ui.showLibrary) {
+            StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting, camera: camera, obs: obs)
         }
     }
 
-    private var rolling: Bool { camera.recording || obs.recording }
-
-    private var topBar: some View {
-        HStack(spacing: 14) {
-            Menu {
-                ForEach(CameraSource.allCases, id: \.self) { source in
-                    Button(source.rawValue) { director.select(source, hdmi: hdmi, demo: camera.demo, connect: camera.demo) }.disabled(camera.demo && !source.supportsDemo)
+    private var cameraMenu: some View {
+        Menu {
+            ForEach(CameraSource.allCases) { source in
+                Button {
+                    director.select(source, hdmi: hdmi, demo: camera.demo, connect: camera.demo)
+                } label: {
+                    if source == camera.source { Label(source.rawValue, systemImage: "checkmark") }
+                    else { Text(source.rawValue) }
                 }
+                .disabled(director.editsLocked || (camera.demo && !source.supportsDemo))
+            }
+            if !camera.simulatedOnly {
                 Divider()
                 if camera.isReady && !camera.recordingUnknown {
                     Button("Disconnect") { camera.disconnect() }
                 } else {
-                    Button(camera.recordingUnknown ? "Reconnect to check status" : "Connect in standby") { camera.reconnect() }
-                        .disabled(camera.connecting)
+                    Button(camera.recordingUnknown ? "Reconnect to check status" : "Connect in standby") {
+                        camera.reconnect()
+                    }.disabled(camera.connecting)
                 }
-                if camera.supportsDemo && !CommandLine.arguments.contains("--demo") {
+                if camera.supportsDemo {
                     Button(camera.demo ? "Leave demo" : "Try demo") {
                         director.select(camera.source, hdmi: hdmi, demo: !camera.demo, connect: !camera.demo)
-                    }
+                    }.disabled(director.editsLocked)
                 }
-            } label: {
-                Label(camera.source.rawValue + (camera.demo ? " · Demo" : ""),
-                      systemImage: camera.isReady ? "checkmark.circle.fill" : "cable.connector")
-            }.fixedSize().disabled(director.busy != nil || camera.busy || director.isRecording)
-            if director.uncertain { Text("Check recorder").foregroundStyle(.orange) }
-            if let t = camera.recordingSince {
-                HStack(spacing: 4) { Text("CAM"); Text(t, style: .timer) }.monospacedDigit().bold().foregroundStyle(.red)
             }
-            if obs.active {
-                Text((obs.streaming ? "LIVE " : "OBS ") + String(format: "%d:%02d:%02d", obs.seconds / 3600, obs.seconds / 60 % 60, obs.seconds % 60)).monospacedDigit().bold().foregroundStyle(.red)
-            }
-            Spacer()
-            if let m = camera.minutesLeft, !camera.recording { Text("\(m) min on card").foregroundStyle(.secondary) }
-            if let b = camera.battery, !camera.recording { Label("\(b)%", systemImage: "battery.75").foregroundStyle(b < 20 ? .red : .secondary) }
-            Toggle("Guides", isOn: $ui.guides)
-            Toggle("Prompter", isOn: $ui.prompter)
-            Menu(hdmi.activeID == nil ? "View: USB" : "View: HDMI") {
-                Button("USB from " + camera.source.rawValue) { hdmi.stop(); camera.wantsLiveView = true }.disabled(hdmi.activeID == nil && !camera.supportsPreview)
-                ForEach(hdmi.devices, id: \.uniqueID) { d in
-                    Button("HDMI: \(d.localizedName)") { camera.wantsLiveView = false; Task { await hdmi.use(d, cameraReady: camera.isReady); if hdmi.activeID == nil { camera.wantsLiveView = true } } }
+        } label: {
+            Label(camera.source.rawValue + (camera.demo ? " · Demo" : ""), systemImage: "camera")
+                .labelStyle(.titleAndIcon).fontWeight(.semibold)
+        }
+        .disabled(director.busy != nil || camera.busy || director.isRecording)
+    }
+
+    private var monitorMenu: some View {
+        Menu {
+            Button("USB from " + camera.source.rawValue) {
+                hdmi.stop()
+                hdmi.error = nil
+                camera.wantsLiveView = true
+            }.disabled(hdmi.activeID == nil && !camera.supportsPreview)
+            if !camera.simulatedOnly {
+                ForEach(hdmi.devices, id: \.uniqueID) { device in
+                    Button("HDMI · \(device.localizedName)") {
+                        camera.wantsLiveView = false
+                        Task {
+                            await hdmi.use(device, cameraReady: camera.isReady)
+                            if hdmi.activeID == nil { camera.wantsLiveView = true }
+                        }
+                    }
                 }
                 Divider()
-                Toggle("Tell me when the light changes", isOn: $director.watchLight)
-                Button("Rescan") { hdmi.rescan() }
-                if !camera.demo && ((!camera.prefersOBS && obs.isReady) || director.preferOBS && !obs.isReady) {
-                    Divider()
-                    Toggle("Record in OBS", isOn: $director.preferOBS)
-                        .disabled(director.isRecording || director.busy != nil)
-                    Text("Check the HDMI input in OBS before recording.")
-                }
-            }.fixedSize().disabled(camera.busy || director.isRecording || director.busy != nil)
+                Button("Rescan inputs") { hdmi.rescan() }
+            }
+        } label: {
+            Label(hdmi.activeID == nil ? "Monitor · USB" : "Monitor · HDMI", systemImage: "display")
+                .labelStyle(.titleAndIcon)
         }
-        .toggleStyle(.checkbox).font(.callout).padding(.horizontal, 14).frame(height: 44)
-    }
-
-    private var settingsBar: some View {
-        HStack(spacing: 12) {
-            let fields = camera.settings
-            let columns = camera.usesTether ? 5 : Setting.allCases.count
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 40), spacing: 6), count: columns), spacing: 10) {
-                ForEach(fields) { field in
-                    CameraControl(field: field) { option in
-                        Task {
-                            do {
-                                guard !director.editsLocked, director.busy == nil else { throw CameraCommandError.recordingLocked }
-                                _ = try await camera.set(field, to: option)
-                            }
-                            catch { director.say(.problem, error.localizedDescription) }
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .disabled(director.editsLocked || director.busy != nil)
-            Button { director.toggleRecord() } label: {
-                HStack {
-                    Image(systemName: rolling ? "stop.fill" : "circle.fill")
-                    Text(rolling ? "Stop" : director.targetsOBS ? "REC OBS" : "REC")
-                }.frame(width: 82)
-            }
-            .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
-            .help(director.targetsOBS ? "Check the selected scene and camera input in OBS." : "Records on the camera’s card")
-            .disabled(director.recorderBusy || camera.busy || (!rolling && (!director.canStartTake || director.busy != nil)))
-        }.padding(.horizontal, 14).frame(height: camera.usesTether ? 108 : 66)
+        .help("Choose a preview input independently of the recorder")
+        .disabled(camera.busy || director.isRecording || director.busy != nil)
     }
 }
 
-private struct PreviewRate: View {
-    @ObservedObject var frames: TetherFrames
-    var body: some View {
-        if let image = frames.image {
-            VStack { Spacer(); HStack {
-                Text("\(image.width) × \(image.height)   \(frames.fps) fps")
-                    .font(.caption.monospacedDigit()).padding(6)
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
-                Spacer()
-            }}.padding(10).allowsHitTesting(false)
-        }
-    }
-}
-
-struct Viewer: View {
-    @ObservedObject var frames: FrameStore
-    var guides: Bool
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-            if let i = frames.graded {
-                Image(decorative: i, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                    .overlay {
-                        if guides {
-                            GeometryReader { g in
-                                Path { p in
-                                    for k in [1.0, 2.0] {
-                                        p.move(to: .init(x: g.size.width * k / 3, y: 0)); p.addLine(to: .init(x: g.size.width * k / 3, y: g.size.height))
-                                        p.move(to: .init(x: 0, y: g.size.height * k / 3)); p.addLine(to: .init(x: g.size.width, y: g.size.height * k / 3))
-                                    }
-                                }.stroke(.white.opacity(0.25), lineWidth: 1)
-                            }
-                        }
-                    }
-            }
-        }
-    }
-}
-
-struct Prompter: View {
-    let shot: Shot; let since: Date?
-    var body: some View {
-        TimelineView(.animation(paused: since == nil)) { t in
-            let p = since.map { min(1, max(0, t.date.timeIntervalSince($0) / shot.duration)) } ?? 0
-            Text(shot.line).font(.system(size: 30, weight: .medium)).lineSpacing(6).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 720)
-                .visualEffect { c, g in c.offset(y: -max(0, g.size.height - 110) * p) }
-                .frame(height: 120, alignment: .top).clipped()
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-        }
-    }
-}
-
-struct OBSRow: View {
-    @ObservedObject var d: Director
-    @ObservedObject var obs: OBS
-    @StateObject private var ui = UIState()
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Format", selection: Binding(get: { obs.format }, set: { d.choose($0) })) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().disabled(obs.active || d.busy != nil)
-            switch obs.state {
-            case .ready:
-                HStack {
-                    Label("OBS connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    Spacer()
-                    if !obs.active {
-                        Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
-                    }
-                    if obs.format == .live { Button(obs.streaming ? "End stream" : "Go live") { ui.confirmLive = true } }
-                }.font(.callout)
-                Meters(s: obs.sound, call: obs.format == .call)
-                .confirmationDialog(obs.streaming ? "End the live stream?" : "Go live now? People will be able to see and hear you.", isPresented: $ui.confirmLive) {
-                    Button(obs.streaming ? "End stream" : "Go live") { let end = obs.streaming; d.start(end ? "Ending stream" : "Going live") { if end { try await obs.stopStream() } else { try await obs.startStream() } } }
-                }
-            case .connecting: Label("Connecting to OBS", systemImage: "record.circle").font(.callout).foregroundStyle(.secondary)
-            case .off, .problem:
-                if case .problem(let t) = obs.state { Text(t).font(.callout).foregroundStyle(.orange) }
-                Button("Connect and set up OBS") { d.connectOBS() }.disabled(d.busy != nil || d.camera.recording)
-            }
-        }
-    }
-}
-
-/// Shows that each voice is really arriving in OBS.
-struct Meters: View {
-    @ObservedObject var s: SoundLevels
-    var call: Bool
-    var body: some View {
-        VStack(spacing: 5) { bar("You", s.levels.you); if call { bar("Them", s.levels.them) } }
-    }
-    private func bar(_ n: String, _ v: Double) -> some View {
-        let db = v > 0 ? 20 * log10(v) : -60, k = max(0, min(1, (db + 60) / 60))
-        return HStack(spacing: 8) {
-            Text(n).font(.caption).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
-            GeometryReader { g in
-                ZStack(alignment: .leading) { Capsule().fill(.quaternary); Capsule().fill(db > -3 ? .red : .green).frame(width: g.size.width * k) }
-            }.frame(height: 5)
-        }.accessibilityElement().accessibilityLabel("\(n) sound level").accessibilityValue(db > -50 ? "Sound coming in" : "Silent")
-    }
-}
-
-struct CleanRow: View {
-    @ObservedObject var c: CleanQueue
-    let folder: URL
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Toggle("Clean up skin in new videos", isOn: $c.auto).help("Makes a cleaned copy after each video or reel. Calls and streams are cleaned only when you choose them.")
-                Spacer()
-                Button("Clean a video\u{2026}") {
-                    let p = NSOpenPanel(); p.allowedContentTypes = [.movie]; p.allowsMultipleSelection = true; p.directoryURL = folder; p.prompt = "Clean"
-                    if p.runModal() == .OK { c.add(p.urls) }
-                }
-            }
-            if let n = c.current {
-                HStack {
-                    ProgressView(value: c.progress) { Text("Cleaning \(n)\(c.waiting > 0 ? ", \(c.waiting) more" : "")").font(.caption).lineLimit(1) }
-                    Button("Cancel") { c.stop() }.controlSize(.small)
-                }
-            }
-        }
-    }
-}
-
-struct GradeRow: View {
-    @ObservedObject var d: Director
-    @ObservedObject var frames: FrameStore
-    var body: some View {
-        HStack {
-            Picker("Look", selection: Binding(get: { frames.grade }, set: { g in Task { await d.use(g) } })) { ForEach(Grade.allCases) { Text($0.rawValue).tag($0) } }
-            Button(frames.adjust == .none ? "Correct\u{2026}" : "Corrected\u{2026}") { d.correcting.toggle() }
-                .help("Colour correction, or match the colours of any picture")
-                .popover(isPresented: $d.correcting, arrowEdge: .trailing) { CorrectView(d: d, frames: frames) }
-        }
-    }
-}
-
-struct HearingLine: View {
-    @ObservedObject var d: Director
-    @ObservedObject var l: Listener
-    let big: Bool
-    var body: some View {
-        if d.listening, l.isOpen {
-            let idle = big && !l.inCall ? "Or just say it: \u{201C}Done\u{201D}, \u{201C}I can't\u{201D}, or ask me anything" : l.inCall ? "Not listening while you're on a call" : d.isRecording ? "Not listening while you record" : d.directing ? "Listening. Just talk to me." : "Say \u{201C}Director\u{201D}, then what you want"
-            Label(l.hearing.isEmpty ? idle : l.hearing, systemImage: l.hearing.isEmpty ? "mic" : "waveform")
-                .font(big ? .title3 : .callout).foregroundStyle(l.hearing.isEmpty ? .secondary : .primary).lineLimit(big ? 2 : 1).truncationMode(.head)
-                .frame(maxWidth: big ? nil : .infinity, alignment: .leading)
-        }
-    }
-}
-
-struct DirectorPane: View {
-    @ObservedObject var d: Director
-    @ObservedObject var camera: Camera
-    @ObservedObject var obs: OBS
-    @StateObject private var ui = UIState()
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Director").font(.title3).bold()
-                Spacer()
-                AdvisorMenu(advisor: d.advisor)
-                Toggle(isOn: $d.listening) { Image(systemName: d.listening ? "mic" : "mic.slash") }
-                    .toggleStyle(.button).disabled(StudioStorage.offline).help("Talk to the director").accessibilityLabel("Listen to me")
-                Toggle(isOn: $d.speak) { Image(systemName: d.speak ? "speaker.wave.2" : "speaker.slash") }
-                    .toggleStyle(.button).help("Speak the director's notes").accessibilityLabel("Speak notes")
-            }
-            OBSRow(d: d, obs: d.obs).disabled(camera.demo || StudioStorage.offline)
-            Button { ui.showLibrary = true } label: {
-                Label("Scenes & equipment profiles…", systemImage: "rectangle.stack")
-                    .frame(maxWidth: .infinity)
-            }
-            .disabled((camera.demo && d.persists) || d.editsLocked || d.busy != nil)
-            .sheet(isPresented: $ui.showLibrary) {
-                StudioLibraryView(director: d, library: d.sceneLibrary, lighting: d.lighting, camera: camera, obs: obs)
-            }
-            SetsRow(d: d, sets: d.sets, obs: obs, camera: camera)
-            TextField("What are we making today? Where, what mood, how long?", text: $d.brief, axis: .vertical)
-                .lineLimit(2...5).textFieldStyle(.roundedBorder)
-            Button(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
-                .disabled(d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
-
-            if let s = d.script {
-                Text(s.title).font(.headline)
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(Array(s.shots.enumerated()), id: \.element.id) { i, sh in
-                            Button { d.shotIndex = i } label: {
-                                HStack(alignment: .top) {
-                                    Image(systemName: sh.good ? "checkmark.circle.fill" : "circle").foregroundStyle(sh.good ? .green : .secondary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(sh.title).fontWeight(.medium)
-                                        Text(sh.framing).font(.caption).foregroundStyle(.secondary).lineLimit(i == d.shotIndex ? 4 : 1)
-                                    }
-                                    Spacer()
-                                    Text(sh.takes > 0 ? "\(sh.takes)×" : "\(sh.seconds)s").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                }
-                                .padding(8).contentShape(Rectangle())
-                                .background(i == d.shotIndex ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                            }.buttonStyle(.plain).disabled(d.busy != nil)
-                        }
-                    }
-                }.frame(maxHeight: 210)
-            }
-            StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil)
-            GradeRow(d: d, frames: d.frames).disabled(d.editsLocked || d.busy != nil)
-            CleanRow(c: d.cleaner, folder: d.obs.folder)
-            Divider()
-            ScrollViewReader { sc in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(d.notes) { n in
-                            Text(n.text).font(n.kind == .change ? .callout : .body)
-                                .foregroundStyle(n.kind == .problem ? AnyShapeStyle(.orange) : n.kind == .director ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                                .frame(maxWidth: .infinity, alignment: n.kind == .you ? .trailing : .leading).textSelection(.enabled).id(n.id)
-                        }
-                    }
-                }.onChange(of: d.notes.count) { if let l = d.notes.last { withAnimation { sc.scrollTo(l.id, anchor: .bottom) } } }
-            }
-            if let b = d.busy {
-                HStack { ProgressView().controlSize(.small); Text(b).foregroundStyle(.secondary); Spacer(); Button("Stop") { d.stopEverything() }.keyboardShortcut(.escape, modifiers: []) }
-            }
-            HearingLine(d: d, l: d.listener, big: false)
-            HStack {
-                TextField("Tell the director, e.g. moodier", text: $ui.ask).textFieldStyle(.roundedBorder)
-                    .onSubmit { let t = ui.ask; if !t.isEmpty, d.directing { ui.ask = ""; d.answer(t) } else if !t.isEmpty, d.busy == nil { ui.ask = ""; d.setLook(t) } }
-                Button("Set the look") { d.setLook() }.disabled(d.busy != nil || camera.recording)
-            }
-            HStack {
-                Button { d.directMe() } label: { Text("Direct me").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                    .disabled(d.busy != nil || d.editsLocked || (!camera.isReady && camera.wantsLiveView))
-                Button("Timed take") { d.runShot(directed: false) }
-                    .help("Use the current shot duration, or 15 seconds plus handles, without AI.")
-                    .disabled(d.busy != nil || !d.canStartTake)
-                Button { d.runShot() } label: { Text("Run this shot").frame(maxWidth: .infinity) }.disabled(d.busy != nil || camera.busy || camera.recording || !camera.isReady || !d.canStartTake)
-            }.controlSize(.large)
-        }
-        .padding(14)
-    }
+extension Director {
+    var libraryLocked: Bool { (camera.demo && persists) || editsLocked || busy != nil }
 }

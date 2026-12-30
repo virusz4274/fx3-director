@@ -6,8 +6,18 @@ import SwiftUI
     @Published var address = ""
 }
 
-/// A thin compatibility surface for the existing studio. Provider controls
-/// are generated from capabilities, including lamps with no power operation.
+extension StudioLighting {
+    /// Only the command-line simulator has an entirely in-memory lighting rig.
+    func prepareDemoLights() async {
+        guard demo, ledlyd.lamps.isEmpty else { return }
+        for device in DemoLEDLYD.devices.prefix(2) {
+            await ledlyd.scan()
+            await ledlyd.add(device)
+        }
+    }
+}
+
+/// Manual adjustments share the same devices, readings and role assignments as scene recall.
 @MainActor struct StudioLightsRow: View {
     @ObservedObject var lighting: StudioLighting
     var locked: Bool
@@ -15,41 +25,72 @@ import SwiftUI
     @StateObject private var setup = LightSetup()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
+        let endpoints = lighting.endpoints
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Lights").font(.title2.bold())
+                    Spacer()
+                    Button { openWindow(id: "ledlyd") } label: {
+                        Label(lighting.demo ? "Demo lights" : "Add LEDLYD", systemImage: "plus")
+                    }.help("Open LEDLYD Integration to find and manage lights")
+                }
+                Text(lighting.activeProfile.name + (lighting.demo ? " · Simulated lights" : ""))
+                    .foregroundStyle(Color.primary.opacity(0.76))
+            }
+            if lighting.canRestore {
+                Button("Restore lights") { Task { await lighting.restore() } }
+                    .help("Reapply confirmed values from before the last lighting scene")
+                    .disabled(locked)
+            }
+            if !lighting.status.isEmpty {
+                Text(lighting.status).font(.callout).textSelection(.enabled)
+            }
+            if endpoints.isEmpty && lighting.ledlyd.lamps.isEmpty {
+                Divider()
+                Text(lighting.demo ? "Open Demo lights to try a white key light and a colour backlight." :
+                    "Connect a light, then assign its role to include it in scenes.")
+                    .foregroundStyle(Color.primary.opacity(0.76))
+            }
+            if !endpoints.isEmpty, locked || lighting.isLocked() {
+                Label("Light adjustments are locked.", systemImage: "lock")
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+            }
+            ForEach(endpoints) { endpoint in
+                Divider()
+                controls(for: endpoint)
+            }
+            ForEach(lighting.ledlyd.lamps.filter { $0.reading == nil }) { lamp in
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(lamp.device?.name ?? "LEDLYD").font(.headline)
+                    if let error = lamp.error {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                    } else {
+                        Text(lamp.phase == .reconnecting ? "Reconnecting…" : "Waiting for a reading…")
+                    }
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
                 Button { openWindow(id: "ledlyd") } label: {
                     Label("LEDLYD Integration", systemImage: "lightbulb")
-                }
+                }.buttonStyle(.link)
                 if !lighting.demo {
-                    Button("WLED…") { setup.showing = true }
+                    Button("WLED controllers…") { setup.showing = true }
                         .popover(isPresented: $setup.showing) { wledSetup }
                     Group {
                         switch lighting.amaran.state {
-                        case .ready: EmptyView()
+                        case .ready: Text("amaran Desktop connected")
                         case .notInstalled, .notRunning: Text("amaran Desktop offline")
                         case .noLights: Text("No amaran lights")
                         case .problem(let message): Text(message)
                         }
-                    }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }.font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                 }
-                if lighting.canRestore {
-                    Button("Restore lights") { Task { await lighting.restore() } }
-                        .help("Reapply confirmed values from before the last lighting scene")
-                        .disabled(locked)
-                }
-            }
-            if !lighting.endpoints.isEmpty {
-                ScrollView {
-                    ForEach(lighting.endpoints) { endpoint in
-                        controls(for: endpoint)
-                    }
-                }.frame(height: min(112, CGFloat(lighting.endpoints.count * 34)))
-                    .disabled(locked || lighting.isLocked())
-            }
-            if !lighting.status.isEmpty {
-                Text(lighting.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var wledSetup: some View {
@@ -64,17 +105,18 @@ import SwiftUI
                 }.disabled(lighting.connecting || setup.address.isEmpty || locked)
             }
             ForEach(lighting.wled) { controller in
-                HStack {
+                VStack(alignment: .leading) {
                     Text(controller.endpoints.first.map(lighting.name) ?? "WLED offline")
-                    Text(controller.firmware ?? "").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Refresh") {
-                        Task {
-                            do { try await controller.refresh(); lighting.status = "Refreshed WLED." }
-                            catch { lighting.status = error.localizedDescription }
+                    Text(controller.firmware ?? "").foregroundStyle(Color.primary.opacity(0.76))
+                    HStack {
+                        Button("Refresh") {
+                            Task {
+                                do { try await controller.refresh(); lighting.status = "Refreshed WLED." }
+                                catch { lighting.status = error.localizedDescription }
+                            }
                         }
+                        Button("Disconnect") { lighting.disconnect(controller) }
                     }
-                    Button("Disconnect") { lighting.disconnect(controller) }
                 }
             }
             Text(lighting.status).font(.caption)
@@ -83,74 +125,114 @@ import SwiftUI
 
     private func controls(for endpoint: LightEndpoint) -> some View {
         let role = lighting.role(for: endpoint.id)
+        let lamp = lighting.ledlyd.lamps.first { $0.endpoint?.id == endpoint.id }
+        let name = lighting.demo ? endpoint.name : lighting.name(for: endpoint)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                if let setting = lamp?.reading?.setting {
+                    Circle().fill(setting.swatch).frame(width: 12, height: 12)
+                        .overlay { Circle().stroke(.primary.opacity(0.25)) }
+                }
+                Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                roleMenu(endpoint, role: role).fixedSize().disabled(!lighting.canEditProfiles)
+            }
+            if let lamp, let reading = lamp.reading {
+                Label {
+                    Text("\(lampState(lamp)) · \(reading.setting.label)").monospacedDigit()
+                } icon: {
+                    Image(systemName: lamp.phase == .ready ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                        .foregroundStyle(lamp.phase == .ready ? Color.green : Color.secondary)
+                }.font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                LEDLYDAdjustments(lamp: lamp, compact: true)
+                if let error = lamp.error {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.callout)
+                }
+            } else {
+                Text(endpoint.reading.summary).font(.callout).monospacedDigit().foregroundStyle(Color.primary.opacity(0.76))
+                if let reason = endpoint.blocked {
+                    Label(reason, systemImage: "lock").font(.callout)
+                } else {
+                    providerControls(endpoint)
+                }
+            }
+            if let role {
+                Toggle("Allow AI adjustments", isOn: Binding(
+                    get: { lighting.bindings[role]?.allowsAI ?? false },
+                    set: { lighting.allowAI($0, for: role) }))
+                    .disabled(!lighting.canEditProfiles && lighting.bindings[role]?.allowsAI != true)
+                    .font(.callout)
+            }
+        }
+        .disabled(locked || lighting.isLocked())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
+    }
+
+    private func lampState(_ lamp: LEDLYDController) -> String {
+        switch lamp.phase {
+        case .ready: return lamp.usingLampReading ? "From light" : "Synced"
+        case .updating: return "Updating · Last reading"
+        default: return "Last reading"
+        }
+    }
+
+    private func roleMenu(_ endpoint: LightEndpoint, role: String?) -> some View {
+        Menu(role?.capitalized ?? "Assign role") {
+            ForEach(StudioLighting.roles, id: \.self) { value in
+                let occupied = lighting.bindings[value] != nil && role != value
+                Button((occupied ? "Reassign " : "") + value.capitalized) {
+                    lighting.bind(value, to: endpoint.id)
+                }.disabled(role == value)
+            }
+            if role != nil {
+                Divider()
+                Button("Remove assignment") { lighting.bind(nil, to: endpoint.id) }
+            }
+        }
+    }
+
+    private func providerControls(_ endpoint: LightEndpoint) -> some View {
         let c = endpoint.capabilities
         let reading = endpoint.reading
         func send(_ patch: LightPatch) { Task { await lighting.edit(patch, on: endpoint) } }
-        return HStack {
+        return VStack(alignment: .leading, spacing: 8) {
             if c.power {
-                Toggle(lighting.name(for: endpoint), isOn: Binding(
+                Toggle("Power", isOn: Binding(
                     get: { reading.power ?? false }, set: { send(.init(power: $0)) }
-                )).disabled(endpoint.blocked != nil)
-            } else { Text(lighting.name(for: endpoint)) }
-            Spacer()
-            Menu(role?.capitalized ?? "Role") {
-                ForEach(StudioLighting.roles, id: \.self) { value in
-                    let occupied = lighting.bindings[value] != nil && role != value
-                    Button((occupied ? "Reassign " : "") + value.capitalized) {
-                        lighting.bind(value, to: endpoint.id)
+                )).toggleStyle(.switch)
+            }
+            if let levels = c.intensity {
+                Menu("Brightness") {
+                    ForEach([1, 5, 10, 15, 20, 30, 35, 40, 50, 60, 80, 100], id: \.self) { level in
+                        if levels.contains(Double(level)) {
+                            Button("\(level)%") { send(.init(brightness: Double(level))) }
+                        }
                     }
                 }
-                if let role {
-                    Divider()
-                    Toggle("Allow AI adjustments", isOn: Binding(
-                        get: { lighting.bindings[role]?.allowsAI ?? false },
-                        set: { lighting.allowAI($0, for: role) }))
-                    Button("Remove assignment") { lighting.bind(nil, to: endpoint.id) }
-                }
-            }.fixedSize()
-            if let reason = endpoint.blocked {
-                Image(systemName: "lock.fill").help(reason)
-            } else {
-                if let levels = c.intensity {
-                    Menu(reading.brightness.map { "\(Int($0.rounded()))%" } ?? "Level") {
-                        ForEach([1, 5, 10, 15, 20, 30, 35, 40, 50, 60, 80, 100], id: \.self) { level in
-                            if levels.contains(Double(level)) {
-                                Button("\(level)%") { send(.init(brightness: Double(level))) }
-                            }
+            }
+            if c.kelvin != nil || c.hue != nil || c.rgb {
+                Menu("Colour") {
+                    if let range = c.kelvin {
+                        ForEach([2700, 3200, 3600, 4000, 4500, 5000, 5500, 5600, 6500].filter(range.contains), id: \.self) { k in
+                            Button("\(String(k)) K") { send(.init(colour: .white(k))) }
                         }
-                    }.fixedSize()
-                }
-                if c.kelvin != nil || c.hue != nil || c.rgb {
-                    Menu(colourLabel(reading.colour)) {
-                        if let range = c.kelvin {
-                            ForEach([2700, 3200, 3600, 4000, 4500, 5000, 5500, 5600, 6500].filter(range.contains), id: \.self) { k in
-                                Button("\(String(k)) K") { send(.init(colour: .white(k))) }
-                            }
+                    }
+                    if c.hue != nil {
+                        Divider()
+                        ForEach([("Amber", 30), ("Red", 0), ("Magenta", 310), ("Blue", 230), ("Teal", 185)], id: \.0) { name, hue in
+                            Button(name) { send(.init(colour: .hsi(hue: hue, saturation: 80))) }
                         }
-                        if c.hue != nil {
-                            Divider()
-                            ForEach([("Amber", 30), ("Red", 0), ("Magenta", 310), ("Blue", 230), ("Teal", 185)], id: \.0) { name, hue in
-                                Button(name) { send(.init(colour: .hsi(hue: hue, saturation: 80))) }
-                            }
-                        }
-                        if c.rgb {
-                            Button("Red") { send(.init(colour: .rgb(255, 0, 0))) }
-                            Button("Blue") { send(.init(colour: .rgb(0, 0, 255))) }
-                            Button("Teal") { send(.init(colour: .rgb(0, 160, 170))) }
-                            Button("Amber") { send(.init(colour: .rgb(255, 135, 0))) }
-                            Button("White") { send(.init(colour: .rgb(255, 255, 255))) }
-                        }
-                    }.fixedSize()
+                    }
+                    if c.rgb {
+                        Button("Red") { send(.init(colour: .rgb(255, 0, 0))) }
+                        Button("Blue") { send(.init(colour: .rgb(0, 0, 255))) }
+                        Button("Teal") { send(.init(colour: .rgb(0, 160, 170))) }
+                        Button("Amber") { send(.init(colour: .rgb(255, 135, 0))) }
+                        Button("White") { send(.init(colour: .rgb(255, 255, 255))) }
+                    }
                 }
             }
-        }.lineLimit(1).frame(height: 26).help(endpoint.blocked ?? lighting.name(for: endpoint))
-    }
-
-    private func colourLabel(_ colour: LightColour?) -> String {
-        switch colour {
-        case .white(let k): return "\(k) K"
-        case .rgb, .rgbw: return "RGB"
-        default: return "Colour"
         }
     }
 }

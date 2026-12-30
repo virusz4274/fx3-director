@@ -5,9 +5,9 @@ AI starts **off**. Preview, manual camera and light controls, saved looks and ti
 ## Choose a model
 
 1. Sign in using your own [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference). The app starts the selected executable directly. It does not install a runtime, prompt for secrets or copy login tokens.
-2. Open the **AI off** menu in the Director pane and select the provider. This requests account and model metadata only. Select **Refresh models** after an account or configuration change. The provider can use the network for these checks.
+2. Choose **Director** in the inspector, open the **AI off** menu and select the provider. This requests account and model metadata only. Select **Refresh models** after an account or configuration change. The provider can use the network for these checks.
 3. Follow the provider default or choose a specific catalogue entry. The menu shows the model ID beside its label. The **Effort** menu appears when the provider offers effort levels. Leave it at **Provider default** to omit the override.
-4. Enable **Share text** for that provider. Enable **Share stills** only for material you can send. **Include a still when writing scripts** and **Allow automatic lighting advice** are separate opt-ins. Automatic advice also needs **View → Tell me when the light changes**.
+4. Enable **Share text** for that provider. Enable **Share stills** only for material you can send. **Include a still when writing scripts** and **Allow automatic lighting advice** are separate opt-ins. Automatic advice also needs **Director → Tell me when the light changes**.
 
 The app stores provider preferences and an opaque fingerprint of the reported account and runtime in local defaults. A detected change clears that provider's sharing permissions. Some authentication methods expose only the kind of login, so a switch between two keys may be indistinguishable. Turn off sharing before changing accounts. **AI off** disables requests while retaining saved settings for later use.
 

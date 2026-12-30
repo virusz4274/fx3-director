@@ -28,11 +28,14 @@ import SwiftUI
                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 136)
                         .accessibilityLabel("Scene reference")
                 }
-                Text("Choose what to apply this time. Unchecked settings stay as they are.").foregroundStyle(.secondary)
+                Text("Select what to apply this time. Your saved scene stays unchanged.").foregroundStyle(.secondary)
                 SceneFields(draft: $choice.draft, editing: false)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         HStack {
+            if choice.draft.empty {
+                Text("Select a setting to review.").foregroundStyle(.secondary)
+            }
             Spacer()
             Button("Review changes…") { review(choice.draft) }
                 .buttonStyle(.borderedProminent).disabled(locked || choice.draft.empty)
@@ -66,13 +69,13 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             if !draft.source.camera.isEmpty {
-                Text(draft.source.cameraName ?? "Camera").font(.headline)
+                Label(draft.source.cameraName ?? "Camera", systemImage: "camera").font(.headline)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(Setting.allCases.map(\.rawValue) + ["compensation"], id: \.self) { key in
                         if let value = draft.source.camera[key] {
-                            Toggle("\(sceneSettingTitle(key)) · \(value)", isOn: cameraChoice(key))
+                            Toggle("\(sceneSettingTitle(key)) · \(value)", isOn: cameraChoice(key)).monospacedDigit()
                         }
                     }
                 }
@@ -83,7 +86,7 @@ import SwiftUI
             ForEach(draft.source.sceneLights, id: \.role) { light in
                 Divider()
                 HStack {
-                    Text(light.role.capitalized).font(.headline)
+                    Label(light.role.capitalized, systemImage: "lightbulb").font(.headline)
                     Spacer()
                     if editing {
                         Toggle("Optional", isOn: optional(light.role))
@@ -94,7 +97,7 @@ import SwiftUI
                 }
                 HStack(spacing: 12) {
                     if let power = light.change.power {
-                        Toggle(power ? "On" : "Off", isOn: field(light, \.power))
+                        Toggle(power ? "Power on" : "Power off", isOn: field(light, \.power))
                     }
                     if let brightness = light.change.brightness {
                         Toggle(LightPatch(brightness: brightness).summary, isOn: field(light, \.brightness))

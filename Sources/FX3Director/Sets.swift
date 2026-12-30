@@ -200,37 +200,79 @@ struct SetsRow: View {
     @ObservedObject var obs: OBS
     @ObservedObject var camera: Camera
     private var locked: Bool { d.busy != nil || d.editsLocked || camera.busy }
+    private var canSave: Bool { !locked && (!camera.demo || !d.persists) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let error = sets.problem { Text(error).foregroundStyle(.orange) }
-            Picker("Time of day", selection: $sets.day) { Text("Day call").tag(true); Text("Night video").tag(false) }.pickerStyle(.segmented).labelsHidden()
-            let slots = Slot.allCases.filter { $0.isDay == sets.day }
-            ForEach(Array(stride(from: 0, to: slots.count, by: 2)), id: \.self) { i in
-                HStack(alignment: .top, spacing: 10) { ForEach(slots[i..<min(i + 2, slots.count)]) { card($0, short: slots.count > 2) } }
+            HStack {
+                Text("Quick sets").font(.headline)
+                Spacer()
+                Picker("Time of day", selection: $sets.day) {
+                    Text("Day").tag(true)
+                    Text("Night").tag(false)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            Text("Quick sets apply immediately. Use Scenes to review changes first.")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
+            if let error = sets.problem {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 0) {
+                let slots = Slot.allCases.filter { $0.isDay == sets.day }
+                ForEach(slots) { slot in
+                    if slot != slots.first { Divider() }
+                    row(slot)
+                }
             }
         }
     }
-    private func card(_ s: Slot, short: Bool) -> some View {
-        let r = sets[s]
-        return VStack(alignment: .leading, spacing: 4) {
-            Button { d.use(s) } label: {
-                Color.black.frame(maxWidth: .infinity).frame(height: short ? 68 : 93)
-                    .overlay {
-                        if sets.pictures >= 0, let i = NSImage(contentsOf: r.picture) { Image(nsImage: i).resizable().aspectRatio(contentMode: .fill) }
-                        else { Text("Picture saved on first use").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(6) }
+
+    private func row(_ slot: Slot) -> some View {
+        let recipe = sets[slot]
+        return HStack(spacing: 10) {
+            Button { d.use(slot) } label: {
+                HStack(spacing: 10) {
+                    Text(slot.title).font(.callout.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.76))
+                    if d.persists && !camera.demo {
+                        Reference(url: recipe.picture, revision: sets.pictures).equatable()
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(r.about).accessibilityLabel("Use \(s.rawValue), \(r.name)").disabled(locked)
-            HStack(spacing: 4) {
-                VStack(alignment: .leading, spacing: 0) { Text(s.title).font(.callout).fontWeight(.medium); Text(r.name).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                Spacer(minLength: 0)
-                Menu {
-                    Section("Look for \(s.rawValue)") { ForEach(s.isDay ? Recipe.day : Recipe.night, id: \.name) { o in Button("\(o.name): \(o.about)") { sets[s] = o } } }
-                    Divider()
-                    Button("Apply and ask for direction") { d.coach(s) }.disabled(locked)
-                    Button("Save what I have now as \(s.rawValue)") { d.save(to: s) }.disabled(locked)
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Change \(s.rawValue)")
+                    Text(recipe.name).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("Apply").foregroundStyle(.tint)
+                }
+                .frame(minHeight: 34).contentShape(Rectangle())
             }
-        }.frame(maxWidth: .infinity)
+            .buttonStyle(.plain).disabled(locked)
+            .help(recipe.about).accessibilityLabel("Apply \(slot.rawValue), \(recipe.name)")
+            .accessibilityHint("Changes settings immediately.")
+            Menu {
+                Menu("Choose a look for \(slot.rawValue)") {
+                    ForEach(slot.isDay ? Recipe.day : Recipe.night, id: \.name) { option in
+                        Button(option.name + " – " + option.about) { sets[slot] = option }
+                    }
+                }.disabled(!canSave)
+                Button("Save current setup as \(slot.rawValue)") { d.save(to: slot) }.disabled(!canSave)
+                Divider()
+                Button("Apply and ask for direction") { d.coach(slot) }.disabled(locked)
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Change \(slot.rawValue)").accessibilityLabel("Change \(slot.rawValue)")
+        }
+    }
+
+    /// Camera updates and OBS timers shouldn't reload the same picture from disk.
+    private struct Reference: View, Equatable {
+        let url: URL
+        let revision: Int
+        var body: some View {
+            if let image = NSImage(contentsOf: url) {
+                Image(nsImage: image).resizable().scaledToFill().frame(width: 44, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 4)).accessibilityHidden(true)
+            }
+        }
     }
 }

@@ -10,7 +10,6 @@ struct LEDLYDWindow: Scene {
     var body: some Scene {
         Window("LEDLYD Integration", id: "ledlyd") {
             LEDLYDPanel(lighting: lighting)
-                .preferredColorScheme(.dark)
                 .onAppear {
                     if CommandLine.arguments.contains("--ledlyd") {
                         NSApp.setActivationPolicy(.regular)
@@ -110,17 +109,20 @@ struct LEDLYDWindow: Scene {
             HStack(spacing: 0) {
                 sidebar
                 Divider()
-                Group {
-                    if scanner.phase != .idle || scanner.error != nil {
-                        discovery
-                    } else if let lamp = rig.selected {
-                        LEDLYDControls(lamp: lamp, library: library, remove: { rig.remove(lamp) })
-                            .id(lamp.id)
+                ScrollView {
+                    Group {
+                        if scanner.phase != .idle || scanner.error != nil {
+                            discovery
+                        } else if let lamp = rig.selected {
+                            LEDLYDControls(lamp: lamp, library: library, remove: { rig.remove(lamp) })
+                                .id(lamp.id)
+                        }
                     }
-                }
-                .padding(20).frame(width: 458)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(22)
+                }.frame(width: 478)
             }
-            .frame(height: 530)
+            .frame(height: 560)
         }
     }
 
@@ -129,7 +131,7 @@ struct LEDLYDWindow: Scene {
             HStack {
                 Text("Lights").font(.title3.bold())
                 Spacer()
-                if demo { Text("DEMO").foregroundStyle(.orange).font(.caption.bold()) }
+                if demo { Text("Demo").foregroundStyle(.secondary).font(.callout.weight(.medium)) }
             }
             ScrollView {
                 VStack(spacing: 6) {
@@ -151,7 +153,7 @@ struct LEDLYDWindow: Scene {
             Button(demo ? "End demo" : "Disconnect all") { rig.disconnectAll() }
                 .buttonStyle(.link)
         }
-        .padding(14).frame(width: 196).background(.black.opacity(0.18))
+        .padding(14).frame(width: 210).background(.regularMaterial)
     }
 
     private var discovery: some View {
@@ -214,7 +216,7 @@ struct LEDLYDWindow: Scene {
     }
 }
 
-private extension LEDLYDSetting {
+extension LEDLYDSetting {
     var swatch: Color {
         if let hue, let saturation {
             return Color(hue: Double(hue) / 360, saturation: Double(saturation) / 100, brightness: 1)
@@ -231,6 +233,7 @@ private extension LEDLYDSetting {
     var body: some View {
         HStack(spacing: 9) {
             Circle().fill(lamp.reading?.setting.swatch ?? .secondary).frame(width: 11, height: 11)
+                .overlay { Circle().stroke(.primary.opacity(0.25)) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Group {
@@ -262,7 +265,7 @@ private extension LEDLYDSetting {
                 if let device = lamp.device {
                     VStack(alignment: .leading, spacing: 3) {
                         TextField("Light name", text: library.nickname(for: device))
-                            .textFieldStyle(.plain).font(.title3.bold())
+                            .textFieldStyle(.plain).font(.title2.bold())
                             .help("Give this light a name, such as Key or Backlight")
                         Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
                               systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
@@ -308,7 +311,6 @@ private extension LEDLYDSetting {
     }
 
     @ViewBuilder private func controls(_ reading: LEDLYDReport) -> some View {
-        let target = Binding(get: { lamp.target }, set: { lamp.adjust($0) })
         let editable = !lamp.isLocked() && (lamp.phase == .ready || lamp.phase == .updating)
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
@@ -328,7 +330,7 @@ private extension LEDLYDSetting {
                         Label("From light", systemImage: "lightbulb")
                             .help("The controls show the light’s latest reading. You can keep adjusting.")
                     } else {
-                        Label("Synced", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label { Text("Synced") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
                     }
                 default: EmptyView()
                 }
@@ -340,8 +342,23 @@ private extension LEDLYDSetting {
             .help("Read the light again")
             .accessibilityLabel("Refresh reading")
         }
-        .padding(14).background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
-        VStack(alignment: .leading, spacing: 13) {
+        .padding(.vertical, 5)
+        Divider()
+        LEDLYDAdjustments(lamp: lamp)
+        Divider()
+        LEDLYDPresetRow(lamp: lamp, presets: library).disabled(!editable)
+    }
+}
+
+/// Both windows observe the same target and use the controller's coalesced live edits.
+@MainActor struct LEDLYDAdjustments: View {
+    @ObservedObject var lamp: LEDLYDController
+    var compact = false
+
+    var body: some View {
+        let target = Binding(get: { lamp.target }, set: { lamp.adjust($0) })
+        let editable = !lamp.isLocked() && lamp.sceneAllowed == nil && (lamp.phase == .ready || lamp.phase == .updating)
+        VStack(alignment: .leading, spacing: compact ? 8 : 13) {
             if lamp.supportsColour && lamp.supportsWhite {
                 Picker("Mode", selection: Binding(get: { lamp.target.isHSI }, set: { lamp.selectColour($0) })) {
                     Text("White").tag(false)
@@ -353,16 +370,17 @@ private extension LEDLYDSetting {
                 colourControls
             } else {
                 adjustment("Colour temperature", icon: "thermometer.medium", value: field(\.kelvin),
-                           range: lamp.kelvinRange, step: 100, unit: " K")
-                HStack {
-                    ForEach([3200, 4600, 5200, 5500, 6000], id: \.self) { k in
-                        Button { target.wrappedValue.kelvin = k } label: {
-                            Text("\(String(k)) K").font(.callout).frame(maxWidth: .infinity)
-                        }.tint(lamp.target.kelvin == k ? .accentColor : nil)
+                           range: lamp.kelvinRange, step: 100, unit: " K", spectrum: [.orange, .white, .blue])
+                if !compact {
+                    HStack {
+                        ForEach([3200, 4600, 5200, 5500, 6000], id: \.self) { k in
+                            Button { target.wrappedValue.kelvin = k } label: {
+                                Text("\(String(k)) K").font(.callout).frame(maxWidth: .infinity)
+                            }.tint(lamp.target.kelvin == k ? .accentColor : nil)
+                        }
                     }
                 }
             }
-            LEDLYDPresetRow(lamp: lamp, presets: library)
         }.disabled(!editable)
     }
 
@@ -377,9 +395,13 @@ private extension LEDLYDSetting {
 
     @ViewBuilder private var colourControls: some View {
         adjustment("Hue", icon: "paintpalette", value: field(\.hue), range: 0...360, step: 1, unit: "°",
-                   tint: Color(hue: Double(lamp.target.hue ?? 0) / 360, saturation: 1, brightness: 1))
+                   spectrum: [.red, .yellow, .green, .cyan, .blue, .purple, .red])
         adjustment("Saturation", icon: "drop", value: field(\.saturation), range: 0...100, step: 1, unit: "%",
-                   tint: lamp.target.swatch)
+                   spectrum: [.gray, lamp.target.swatch])
+        if !compact { colourPresets }
+    }
+
+    private var colourPresets: some View {
         HStack {
             ForEach([0, 30, 55, 120, 180, 210, 240, 280, 320], id: \.self) { hue in
                 Button {
@@ -389,7 +411,7 @@ private extension LEDLYDSetting {
                         .frame(width: 24, height: 24)
                         .overlay {
                             if lamp.target.hue == hue && lamp.target.saturation == 100 {
-                                Circle().stroke(.white, lineWidth: 1.5).padding(-3)
+                                Circle().stroke(.primary, lineWidth: 1.5).padding(-3)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -401,21 +423,30 @@ private extension LEDLYDSetting {
     }
 
     private func adjustment(_ title: String, icon: String, value: Binding<Int>,
-                            range: ClosedRange<Int>, step: Int, unit: String, tint: Color = .orange) -> some View {
+                            range: ClosedRange<Int>, step: Int, unit: String, spectrum: [Color]? = nil) -> some View {
         // Snap to the protocol's units without drawing a tick for every percentage.
         let slider = Binding<Double>(get: { Double(value.wrappedValue) }, set: {
             value.wrappedValue = Int(($0 / Double(step)).rounded()) * step
         })
         return VStack(spacing: 4) {
             HStack {
-                Label(title, systemImage: icon)
+                if compact { Text(title) } else { Label(title, systemImage: icon) }
                 Spacer()
                 Text("\(String(value.wrappedValue))\(unit)").monospacedDigit().fontWeight(.medium)
                 Stepper(title, value: value, in: range, step: step).labelsHidden().controlSize(.small)
             }
             Slider(value: slider, in: Double(range.lowerBound)...Double(range.upperBound)) {
                 Text(title)
-            }.labelsHidden().tint(tint)
+            }
+            .labelsHidden()
+            .tint(spectrum == nil ? Color.accentColor : Color.clear)
+            .background {
+                if let spectrum {
+                    Capsule().fill(LinearGradient(colors: spectrum, startPoint: .leading, endPoint: .trailing))
+                        .frame(height: 5).padding(.horizontal, 3).allowsHitTesting(false)
+                }
+            }
+            .accessibilityValue("\(String(value.wrappedValue))\(unit)")
         }
     }
 }

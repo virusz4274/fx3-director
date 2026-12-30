@@ -1,0 +1,199 @@
+import SwiftUI
+
+/// A stream, a countdown and a recording are separate events. Mirror the
+/// stop priority in Director.toggleRecord(), even for a body-started take.
+struct RecordingBarState {
+    enum Destination { case card, simulation, obs }
+    let destination: Destination
+    let stopping: Bool
+    let canRecord: Bool
+    let canTime: Bool
+    let canChooseCard: Bool
+    let canChooseOBS: Bool
+    let cameraStart: Date?
+    let obsSeconds: Int?
+    let live: Bool
+    let unknown: Bool
+
+    @MainActor init(_ director: Director) {
+        let camera = director.camera, obs = director.obs
+        stopping = camera.recording || obs.recording
+        let useOBS = !camera.recording && (obs.recording || director.targetsOBS)
+        destination = useOBS ? .obs : camera.demo ? .simulation : .card
+
+        let available = !director.recorderBusy && !obs.commandInFlight && !camera.busy
+        canTime = director.busy == nil && director.countdown == nil && director.canStartTake
+        if camera.recording {
+            canRecord = available && camera.canRecord
+        } else if obs.recording {
+            canRecord = available && obs.isReady && !obs.recordingUnknown && obs.recordingSince != nil
+        } else {
+            canRecord = canTime
+        }
+
+        let canChange = !camera.demo && !director.editsLocked && director.busy == nil
+        canChooseCard = canChange && !(camera.prefersOBS && obs.isReady)
+        canChooseOBS = canChange && obs.isReady
+        unknown = director.uncertain
+        cameraStart = camera.isReady && !camera.recordingUnknown ? camera.recordingSince : nil
+        let validOBS = obs.isReady && !obs.recordingUnknown
+        live = validOBS && obs.streaming
+        // OBS reports recording time in preference to stream time when both run.
+        obsSeconds = validOBS && obs.active ? obs.seconds : nil
+    }
+
+    var action: String {
+        switch destination {
+        case .card: return stopping ? "Stop camera" : "Record to card"
+        case .simulation: return stopping ? "Stop demo" : "Simulate take"
+        case .obs: return stopping ? "Stop OBS" : "Record in OBS"
+        }
+    }
+
+    var timedAction: String { destination == .obs && stopping ? "Mark timed section" : "Timed take" }
+
+    static func timecode(_ seconds: Int) -> String {
+        let time = max(0, seconds)
+        return String(format: "%02ld:%02ld:%02ld", time / 3600, time / 60 % 60, time % 60)
+    }
+}
+
+@MainActor struct RecordingBar: View {
+    @ObservedObject var camera: Camera
+    @ObservedObject var director: Director
+    @ObservedObject var obs: OBS
+    let showOutput: () -> Void
+
+    var body: some View {
+        let state = RecordingBarState(director)
+        ViewThatFits(in: .horizontal) {
+            row(state, compact: false)
+            row(state, compact: true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+    }
+
+    private func row(_ state: RecordingBarState, compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 12) {
+            if !compact && !camera.demo { Text("Destination").font(.callout) }
+            destinationMenu(state).fixedSize()
+            if !compact && camera.demo {
+                Text("Demo · No video saved").font(.callout).foregroundStyle(Color.primary.opacity(0.75))
+            }
+            Spacer(minLength: 0)
+            clocks(state, compact: compact).fixedSize()
+            Spacer(minLength: 0)
+            let timed = Button {
+                let current = RecordingBarState(director)
+                guard current.canTime, current.destination == state.destination, current.stopping == state.stopping else { return }
+                director.runShot(directed: false)
+            } label: { Label(state.timedAction, systemImage: "timer") }
+                .disabled(!state.canTime)
+                .help(timedHelp(state))
+            if compact && state.destination == .obs && state.stopping {
+                timed.labelStyle(.iconOnly)
+            } else {
+                timed.buttonBorderShape(.capsule).fixedSize()
+            }
+            // System red brightens behind glass. Keep the white action readable in both appearances.
+            recordButton(state).tint(Color(.sRGB, red: 0.66, green: 0.04, blue: 0.13)).fixedSize()
+        }
+        .controlSize(compact ? .regular : .large)
+    }
+
+    private func destinationMenu(_ state: RecordingBarState) -> some View {
+        let inOBS = state.destination == .obs
+        return Menu {
+            Button {
+                if RecordingBarState(director).canChooseCard { director.preferOBS = false }
+            } label: { Label("Camera card", systemImage: inOBS ? "sdcard" : "checkmark") }
+            .disabled(!state.canChooseCard || !inOBS)
+            Button {
+                if RecordingBarState(director).canChooseOBS { director.preferOBS = true }
+            } label: { Label("OBS", systemImage: inOBS ? "checkmark" : "desktopcomputer") }
+            .disabled(!state.canChooseOBS || inOBS)
+            Divider()
+            Button(obs.isReady ? "Show Output" : "OBS setup…", action: showOutput)
+        } label: {
+            Label(inOBS ? "OBS" : "Camera card", systemImage: inOBS ? "desktopcomputer" : "sdcard")
+        }
+        .accessibilityLabel("Recording destination")
+        .accessibilityValue(inOBS ? "OBS" : "Camera card")
+        .help(camera.demo ? "Demo takes are simulated. No video is saved." : "Choose where to record or open Output to set up OBS.")
+    }
+
+    private func clocks(_ state: RecordingBarState, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let start = state.cameraStart {
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let elapsed = RecordingBarState.timecode(Int(tick.date.timeIntervalSince(start)))
+                    Text((camera.demo ? "Demo " : "Camera ") + elapsed)
+                }
+            }
+            if let seconds = state.obsSeconds {
+                HStack(spacing: 6) {
+                    Text((obs.recording ? "OBS " : "Live ") + RecordingBarState.timecode(seconds))
+                    if state.live && obs.recording { Text("Live").font(.caption.bold()) }
+                }
+            }
+            if state.cameraStart == nil && state.obsSeconds == nil {
+                Text(state.unknown ? "––:––:––" : "00:00:00")
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel(state.unknown ? "Recorder status unknown" : "No active recording")
+            }
+        }
+        .font((compact || (state.cameraStart != nil && state.obsSeconds != nil) ? Font.body : .title2).weight(.medium))
+        .monospacedDigit()
+    }
+
+    @ViewBuilder private func recordButton(_ state: RecordingBarState) -> some View {
+        let button = Button {
+            let current = RecordingBarState(director)
+            guard current.canRecord, current.destination == state.destination, current.stopping == state.stopping else { return }
+            director.toggleRecord()
+        } label: {
+            Label(state.action, systemImage: state.stopping ? "stop.fill" : "circle.fill")
+                .fontWeight(.semibold).frame(minWidth: 112)
+        }
+        .disabled(!state.canRecord)
+        .help(recordHelp(state))
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+        #else
+        button.buttonStyle(.borderedProminent)
+        #endif
+    }
+
+    private func recordHelp(_ state: RecordingBarState) -> String {
+        if !state.canRecord {
+            if director.recorderBusy || obs.commandInFlight || camera.busy { return "Wait for the current command to finish." }
+            if camera.recordingUnknown { return "Check the recording indicator on the camera." }
+            if obs.recordingUnknown { return "Check the recording and stream status in OBS." }
+            if state.live { return "End the stream in Output before starting a recording." }
+            if director.busy != nil { return "Finish or cancel the current task first." }
+            if state.destination == .obs { return "Set up OBS in Output first." }
+            if !camera.isReady { return "Connect the camera in standby first." }
+            return "Use the recording controls on the camera."
+        }
+        switch state.destination {
+        case .simulation: return "Demo takes are simulated. No video is saved."
+        case .card: return state.stopping ? "Stop recording on the camera." : "Record to the camera’s memory card."
+        case .obs: return state.stopping ? "Stop the OBS recording only." : "Check the selected scene and inputs in OBS before recording."
+        }
+    }
+
+    private func timedHelp(_ state: RecordingBarState) -> String {
+        let seconds = String(format: "%.0f", (director.shot?.duration ?? 15) + 2)
+        let timing = "5-second countdown, then \(seconds) seconds without AI."
+        switch state.destination {
+        case .obs: return timing + " OBS keeps recording until you stop it."
+        case .simulation: return timing + " No video is saved."
+        case .card: return timing + " The camera stops automatically."
+        }
+    }
+}

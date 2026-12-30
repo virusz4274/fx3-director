@@ -62,7 +62,9 @@ import UniformTypeIdentifiers
                     Text("Equipment profiles").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 295).disabled(focused)
                 Spacer()
-                if !director.persists { Text("Demo · changes are temporary").foregroundStyle(.orange) }
+                if !director.persists {
+                    Label("Demo · changes are temporary", systemImage: "info.circle").foregroundStyle(.secondary)
+                }
                 Button("Done") { dismiss() }.disabled(focused).keyboardShortcut(.cancelAction)
             }
             Divider()
@@ -70,14 +72,15 @@ import UniformTypeIdentifiers
                 EquipmentProfilesView(director: director)
             } else {
                 HStack {
-                    Label(lighting.activeProfile.name, systemImage: "camera.aperture").lineLimit(1)
+                    Label("Equipment", systemImage: "camera.aperture").foregroundStyle(.secondary)
+                    Text(lighting.activeProfile.name).fontWeight(.medium).lineLimit(1).help(lighting.activeProfile.name)
                     Spacer()
                     if director.sceneRecovery != nil && !focused {
                         Button("Review restore…") { ui.attempt { ui.review = try director.reviewRecovery() } }
                             .disabled(locked)
                     }
                 }
-                if let warning = library.problem { Text(warning).foregroundStyle(.orange) }
+                if let warning = library.problem { Label(warning, systemImage: "exclamationmark.triangle.fill") }
                 ZStack {
                     browser.opacity(focused ? 0 : 1).allowsHitTesting(!focused)
                         .accessibilityHidden(focused).disabled(focused)
@@ -90,8 +93,12 @@ import UniformTypeIdentifiers
                 if !ui.message.isEmpty {
                     Divider()
                     ScrollView {
-                        Text(ui.message).foregroundStyle(ui.failed ? Color.orange : Color.secondary)
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Label {
+                            Text(ui.message).textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: ui.failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle(ui.failed ? Color.orange : Color.green)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 70)
                 }
             }
@@ -123,16 +130,27 @@ import UniformTypeIdentifiers
 
     private var browser: some View {
         HStack(spacing: 16) {
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 12) {
                 Button { ui.attempt { ui.editing = try director.captureScene() } } label: {
                     Label("New scene from setup", systemImage: "plus").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(locked || library.problem != nil)
-                TextField("Search scenes", text: $ui.search).textFieldStyle(.roundedBorder)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Search scenes", text: $ui.search).textFieldStyle(.plain)
+                    if !ui.search.isEmpty {
+                        Button { ui.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 8).frame(height: 28)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 List(selection: $ui.selected) {
                     ForEach(matches) { scene in
-                        Text(scene.recipe.name).lineLimit(2).tag(scene.id)
+                        Label(scene.recipe.name, systemImage: "rectangle.stack")
+                            .lineLimit(2).help(scene.recipe.name).padding(.vertical, 4).tag(scene.id)
                     }
-                }.listStyle(.bordered)
+                }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                    .accessibilityLabel("Saved scenes")
                 HStack {
                     Button("Import…") { importFile() }
                     Menu("Copy from slot") {
@@ -144,12 +162,12 @@ import UniformTypeIdentifiers
                         }
                     }
                 }.disabled(locked || library.problem != nil)
-            }.frame(width: 225)
+            }.frame(width: 232)
             Divider()
             if let scene = selected {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(scene.recipe.name).font(.title2.bold()).lineLimit(2)
+                        Text(scene.recipe.name).font(.title2.bold()).lineLimit(2).help(scene.recipe.name)
                         Spacer()
                         Menu("Manage") {
                             Button("Rename…") { ui.newName = scene.recipe.name; ui.renaming = true }
@@ -171,9 +189,22 @@ import UniformTypeIdentifiers
                         ui.review = director.review(draft.recipe, includesGrade: draft.includesGrade)
                     }.id("\(scene.id)-\(ui.revision)")
                 }.frame(maxWidth: .infinity, alignment: .leading)
+            } else if library.problem != nil {
+                ContentUnavailableView("Scene library unavailable", systemImage: "exclamationmark.triangle")
+            } else if library.scenes.isEmpty {
+                ContentUnavailableView("Save your first scene", systemImage: "rectangle.stack.badge.plus",
+                    description: Text("Choose New scene from setup to save camera settings, lights or a look. You can also import a scene or copy a quick set."))
+            } else if matches.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching scenes", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Try a different scene name.")
+                } actions: {
+                    Button("Clear search") { ui.search = "" }
+                }
             } else {
                 ContentUnavailableView("Choose a scene", systemImage: "rectangle.stack",
-                    description: Text("Capture the current camera and lights, import a scene or copy a Day or Night slot."))
+                    description: Text("Select a scene to see its settings and review changes before applying them."))
             }
         }
     }
@@ -187,7 +218,7 @@ import UniformTypeIdentifiers
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Only checked settings will be saved. Your devices stay as they are.").foregroundStyle(.secondary)
-                    ForEach(draft.wrappedValue.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+                    ForEach(draft.wrappedValue.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
                     SceneFields(draft: draft, editing: true)
                     if let image = draft.wrappedValue.picture, director.persists {
                         HStack {
@@ -198,7 +229,7 @@ import UniformTypeIdentifiers
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button("Cancel") { ui.editing = nil; ui.tell() }
+                Button("Cancel") { ui.editing = nil; ui.tell() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if draft.wrappedValue.empty { Text("Select a setting to save.").foregroundStyle(.secondary) }
                 Button(draft.wrappedValue.id == nil ? "Save scene" : "Update scene") {
@@ -222,13 +253,20 @@ import UniformTypeIdentifiers
                     Text(restore ? "Only previously observed values are available for restore." :
                          "Review the current readings and requested values. Changes run in order and can stop partway through.")
                         .foregroundStyle(.secondary)
-                    ForEach(review.problems, id: \.self) { Text($0).foregroundStyle(.orange) }
-                    ForEach(review.warnings, id: \.self) { Text($0).foregroundStyle(.yellow) }
-                    ForEach(review.changes, id: \.self) { Text($0).monospacedDigit() }
+                    ForEach(review.problems, id: \.self) { problem in
+                        Label { Text(problem) } icon: { Image(systemName: "xmark.octagon.fill").foregroundStyle(.red) }
+                    }
+                    ForEach(review.warnings, id: \.self) { warning in
+                        Label { Text(warning) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                    }
+                    ForEach(review.changes, id: \.self) { change in
+                        Divider()
+                        Text(change).monospacedDigit().textSelection(.enabled)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button("Back") { ui.review = nil; ui.tell() }.disabled(ui.working)
+                Button("Back") { ui.review = nil; ui.tell() }.disabled(ui.working).keyboardShortcut(.cancelAction)
                 Button("Refresh") {
                     ui.attempt {
                         ui.review = try restore ? director.reviewRecovery() : director.review(review.recipe, includesGrade: review.includesGrade)

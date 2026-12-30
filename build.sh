@@ -2,7 +2,11 @@
 # Builds "FX3 Director.app" in this folder. Run: zsh build.sh
 set -e
 cd "${0:A:h}"
-swift build -c release
+# Some SwiftPM builds report the deployment target as the SDK. AppKit uses
+# the linked SDK to select system styling, independently of the minimum OS.
+sdk="$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release --sdk "$(xcrun --sdk macosx --show-sdk-path)" \
+    -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk"
 APP="FX3 Director.app"
 # This variant uses an existing local libgphoto2 installation and its modules.
 # Build before touching the current app so missing dependencies leave it usable.

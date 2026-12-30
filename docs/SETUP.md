@@ -3,16 +3,16 @@
 Start with the app and your camera. Skip AI, lights or OBS if you only need manual USB control and camera recording.
 
 ## 1. Build and open
-Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and microphone listening off. Enable listening explicitly with the mic button. Allow the macOS permissions for the features you use.
+Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and microphone listening off. For voice replies, open the **Director** inspector and enable **Listen for “Director”**. Allow the macOS permissions for the features you use.
 
-Press **Try demo** to look around first. The camera menu at the top left switches between Sony and Fujifilm.
+Press **Try demo** to look around first. **Simulate take** runs the camera timer without saving a video. Use the top-left camera menu to switch models or leave the demo.
 
 ## 2. Optional AI direction
 1. Sign in to your preferred CLI. Open the Director's **AI off** menu and choose **Codex** or **Claude Code**.
 2. Review the available models and efforts. Choose a model or follow the provider default. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
 3. Allow text sharing and, for visual tasks, stills. Script images and automatic advice each have a separate opt-in. Applying a saved set stays local.
 
-**View → Tell me when the light changes** is off on fresh installations. Older versions defaulted to on. Explicit preferences are retained. Automatic advice also requires the provider’s permission to share text and stills in the background. See [privacy](../README.md#your-privacy).
+**Director → Tell me when the light changes** is off on fresh installations. Older versions defaulted to on. Explicit preferences are retained. Automatic advice also requires the provider’s permission to share text and stills in the background. See [privacy](../README.md#your-privacy).
 
 ## 3. Camera
 
@@ -29,26 +29,25 @@ Press **Try demo** to look around first. The camera menu at the top left switche
 2. Plug a USB-C **data** cable into the camera and the Mac. A charge-only cable won't work.
 3. If the camera asks, choose Remote Shooting.
 4. Quit Imaging Edge and Photos. They can hold on to the camera.
-
-5. Press **Connect**. Check for a tick beside the camera name and a live picture.
+5. Press **Connect**. Check for **Standby** above the picture and confirm the preview is live.
 
 ### Other cameras
 
-Use **View → HDMI** for a capture input independently of USB control. The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additional cameras. It requires a separate build and explicit camera selection.
+Choose an HDMI input in the toolbar’s **Monitor** menu to preview it independently of USB control. The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additional cameras. It requires a separate build and explicit camera selection.
 
 ## 4. Light
 
-Connect each lamp once and assign a role in the studio. Legacy sets use the optional **Key** role. New sets can include several different providers. Confirm what each lamp reports before saving a set. See [lighting roles and recovery](LIGHTS.md).
+Open **Lights** in the inspector. Connect each lamp once and choose **Assign role**. Legacy sets use the optional **Key** role. New sets can include several different providers. Confirm what each lamp reports before saving a set. See [lighting roles and recovery](LIGHTS.md).
 
-Open **Scenes & equipment profiles…** in the Director pane to save a room's equipment assignments and create any number of named scenes. The [scene guide](SCENES.md) explains camera matching, selective recall, JSON sharing and recovery. Existing Day and Night slots remain available.
+Choose **Scenes** in the toolbar to save a room's equipment assignments and create any number of named scenes. The [scene guide](SCENES.md) explains camera matching, selective recall, JSON sharing and recovery. Existing Day and Night slots remain available.
 
 ### WLED
 
-Choose **WLED…** and enter the controller’s private IPv4 address. Grant local network permission if prompted. Check the master and segment readings before making any changes. Start with a solid, isolated linear segment, with outgoing sync, playlists and realtime input off.
+Choose **Lights → WLED controllers…** and enter the controller’s private IPv4 address. Grant local network permission if prompted. Check the master and segment readings before making any changes. Start with a solid, isolated linear segment, with outgoing sync, playlists and realtime input off.
 
 ### LEDLYD Integration
 
-Open **Window → LEDLYD Integration**. For just the light, quit FX3 Director and double-click [LEDLYD Integration.command](../LEDLYD%20Integration.command). This opens the standalone window without starting camera, microphone, amaran, AI or OBS services. Quit and reopen the main app to return to the full director.
+Choose **Lights → Add LEDLYD** or **Window → LEDLYD Integration**. For just the light, quit FX3 Director and double-click [LEDLYD Integration.command](../LEDLYD%20Integration.command). This opens the standalone window without starting camera, microphone, amaran, AI or OBS services. Quit and reopen the main app to return to the full director.
 
 **Try demo** simulates a white key light and an HSI colour backlight in memory. For the same demo from Terminal, run `"./FX3 Director.app/Contents/MacOS/FX3Director" --ledlyd --demo`.
 
@@ -81,11 +80,11 @@ This integration requires connected mode. Broadcast-only lamps, power and effect
 ## 5. OBS (to record on the Mac)
 1. Install [OBS](https://obsproject.com) and open it once, then quit it.
 2. Plug your HDMI capture card into the camera and the Mac.
-3. In FX3 Director press **Connect and set up OBS**. It turns on OBS's remote control and makes its own setup called "FX3 Director". Your other OBS setups are left alone.
+3. Open **Output** in the inspector and press **Connect and set up OBS**. It turns on OBS's remote control and makes its own setup called "FX3 Director". Your other OBS setups are left alone.
 
 OBS recordings go to **Movies > FX3 Director**. For Google Meet and similar, choose **OBS Virtual Camera** as your camera.
 
-The explicit setup action can enable remote control, launch OBS, provision and select the app’s own profile and scenes, install colour filters and start the virtual camera. Discovery alone leaves OBS untouched. With the FX3, connecting OBS makes it the recording destination. With the X-S20, **REC** still targets the camera card. To switch to **REC OBS**, enable **View → Record in OBS**.
+The explicit setup action can enable remote control, launch OBS, provision and select the app’s own profile and scenes, install colour filters and start the virtual camera. Discovery alone leaves OBS untouched. With the FX3, connecting OBS makes it the recording destination. The X-S20 defaults to its camera card. To record on the Mac, choose **Destination → OBS** below the picture.
 
 Verify the scene and capture input in OBS itself. Selecting an HDMI view in FX3 Director only changes the preview. Test HDMI monitoring with your setup before relying on it during an X-S20 card take.
 
@@ -111,20 +110,22 @@ Open it and change it to match your desk:
 Quit and reopen the app. If two inputs share a name, use their platform identifiers or disconnect the unused device. Missing pins never fall back to the first device. Verify both inputs in OBS before filming.
 
 ## 7. First shoot
-1. Check framing, focus, sound, battery and card space. Choose **Day** or **Night** and click a saved set to apply compatible camera, colour and light changes locally. For optional AI coaching, choose **Direct me**. Enable the mic to reply by voice, or use the on-screen buttons.
-2. Check the destination and record a short test. **REC** records on the camera. **REC OBS** records on the Mac. On X-S20 card takes, the app pauses USB preview automatically because concurrent preview interfered with stopping the recording in testing.
-3. Press **Stop** and check the selected destination. For camera takes, confirm the camera has stopped and play back the card clip. An OBS timer only reports OBS activity.
+1. Check framing, focus, sound, battery and card space. For immediate changes, use **Studio → Quick sets**, choose **Day** or **Night** and click **Apply**. To review changes first, choose **Scenes**. For optional AI coaching, choose **Director → Direct me**.
+2. Check **Destination** below the picture. Click **Record to card** for a camera test or **Record in OBS** for a Mac recording. On X-S20 card takes, the app pauses USB preview automatically because concurrent preview interfered with stopping the recording in testing.
+3. Press **Stop camera** or **Stop OBS** and check the selected destination. For camera takes, confirm the camera has stopped and play back the card clip. An OBS timer only reports OBS activity.
 
-**Timed take** runs a five-second countdown and uses the current shot duration plus two seconds, or 17 seconds without a shot. **Run this shot** adds AI setup and review when available. Both leave a continuous OBS file rolling until you explicitly press **Stop**. A camera take started by the job stops at the end. Check the recorder directly if the app reports uncertain status.
+**Timed take** runs a five-second countdown and uses the current shot duration plus two seconds, or 17 seconds without a shot. **Director → Run this shot** adds AI setup and review when available. A camera take started by the job stops at the end. OBS keeps recording until you press **Stop OBS**. Use **Mark timed section** to mark another take in a running OBS recording. To end a stream, choose **Output → End stream** and confirm. Check the recorder directly if the app reports uncertain status.
 
 **Local files.** Under `~/Library/Application Support/FX3 Director/`, `sets.v2.json` keeps role-based scenes alongside the untouched `sets.json`. The first successful migration keeps existing slots and references. `Takes/` holds one JSON file per take, including its shot ID when known, outcome, observed times, optional OBS offset, available file path and optional review. Earlier take notes are preserved. An entry marked starting or recording after a crash needs a physical check. Keep these files private. To roll back, quit the app and use the previous build with the original files. Back up new sets before moving or removing the v2 archive.
 
-Like how it looks? Open the three-dot menu on a set and choose **Save what I have now**.
+To keep a look, open the ellipsis menu beside a quick set and choose **Save current setup as** for that slot.
 
 ### Shortcuts
 
+- **Option-Command-I** shows or hides the inspector. **Option-Command-1** through **Option-Command-4** open **Studio**, **Lights**, **Director** and **Output**, respectively.
+- **Shift-Command-S** opens **Scenes** when the controls are unlocked.
 - Press **Return** in the Director message field to send a request or answer a question. A look request can send a photo and change camera settings.
-- Press **Esc** while the Director’s **Stop** button is visible to cancel its current job. This also requests a stop for a camera take started by that job. Check the body. Stop manual takes and OBS recordings separately.
+- Press **Esc** while **Cancel task** is visible to cancel the current job. This also requests a stop for a camera take started by that job. Check the body. Stop manual takes and OBS recordings separately.
 
 ## If something goes wrong
 | You see | Try |

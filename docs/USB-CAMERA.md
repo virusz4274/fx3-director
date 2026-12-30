@@ -14,7 +14,7 @@ The X-S20 shares the main viewer, settings, guides, prompter, looks and Director
 
 ## Change settings
 
-Use a setting with a down arrow. **Selecting a value applies it immediately.** The app pauses USB preview, checks the current value and available choices, sends a change and reads the result back. Wait for confirmation before making another change. Choose **White balance → Kelvin** before setting **Temperature**. Disconnecting leaves the new settings on the camera.
+Use the exposure controls below the picture or open **Studio** in the inspector for all available settings. A down arrow marks an editable setting. **Selecting a value applies it immediately.** The app pauses USB preview, checks the current value and available choices, sends a change and reads the result back. Wait for confirmation before making another change. Choose **White balance → Kelvin** before setting **Temperature**. Disconnecting leaves the new settings on the camera.
 
 | X-S20 control | Hardware checks on firmware 3.30 |
 |---|---|
@@ -26,17 +26,17 @@ A dash means the value is unknown. A control can be read-only because of the cur
 
 ## Record and monitor
 
-**REC** starts a movie on the X-S20 card by default, even with OBS connected. Check the body’s recording indicator and wait for **CAM** in the app. Press **Stop** once and allow a few seconds for the timer to settle. The driver checks the camera’s elapsed timer. Play the clip back on the camera to verify the file, picture and sound.
+Check **Destination → Camera card** below the picture. This is the default for the X-S20, even with OBS connected. Click **Record to card**, check the body’s recording indicator and wait for **Camera recording** and the Camera timer in the app. Press **Stop camera** once and allow a few seconds for the timer to settle. The driver checks the camera’s elapsed timer. Play the clip back on the camera to verify the file, picture and sound.
 
 **USB preview must pause for card recording.** The app stops it automatically before starting a take and resumes it after a confirmed stop if USB view is selected. The 640 × 480 preview and its displayed fps describe the viewing feed only. A hardware test with USB preview running caused communication errors and the first stop failed. Control recovered after reconnecting. Start and stop were verified using the camera timer with USB preview off.
 
 **If the connection drops or a stop is uncertain, check the camera immediately.** Stop on the body if it is still recording. Confirm standby before reconnecting. Avoid repeated record commands or unplugging while the camera is writing.
 
-Use the app’s **REC** button while using USB preview. Starting a take on the body bypasses the preview pause. If the preview buffer stays busy after a disconnect, close other tethering apps. Once the camera is in standby and its card light is off, restart it and connect again. The driver refuses to start a movie over an occupied preview buffer, including when HDMI view is selected.
+Use **Record to card** in the app while using USB preview. Starting a take on the body bypasses the preview pause. If the preview buffer stays busy after a disconnect, close other tethering apps. Once the camera is in standby and its card light is off, restart it and connect again. The driver refuses to start a movie over an occupied preview buffer, including when HDMI view is selected.
 
-- For continuous monitoring, choose your HDMI capture card in **View** before recording. USB remains connected for control. Test this combination before a shoot. Simultaneous HDMI monitoring and X-S20 card recording are unverified.
-- To record on the Mac instead, connect OBS and select **View → Record in OBS**. Check for **REC OBS** and verify the scene and capture input in OBS itself. They are independent of the Director viewer. An OBS timer, a red border and the prompter cannot confirm a camera recording.
-- **Run this shot** can send stills to the [selected AI provider](AI.md) for setup and review. USB-only X-S20 card takes skip the review because the preview pauses. Check the original on the card. See [privacy and automatic lighting advice](../README.md#your-privacy).
+- For continuous monitoring, choose your HDMI capture card in the toolbar’s **Monitor** menu before recording. USB remains connected for control. Test this combination before a shoot. Simultaneous HDMI monitoring and X-S20 card recording are unverified.
+- For a Mac recording, open **Output → Connect and set up OBS**, then choose **Destination → OBS**. Check for **Record in OBS** and verify the scene and inputs in OBS itself. Neither the OBS timer nor the prompter confirms a camera recording.
+- **Director → Run this shot** can send stills to the [selected AI provider](AI.md) for setup and review. USB-only X-S20 card takes skip the review because the preview pauses. Check the original on the card. See [privacy and automatic lighting advice](../README.md#your-privacy).
 
 ## Development
 

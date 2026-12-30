@@ -8,7 +8,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 
 ![FX3 Director running with its built-in demo camera](docs/screenshot.png)
 
-*This picture uses the built-in demo camera. You can try either camera in the same workspace.*
+*The Lights inspector beside the built-in X-S20 demo. Both lights and the camera image are simulated. Run with `--demo --fujifilm` to try this setup without equipment.*
 
 ## What it does
 
@@ -22,7 +22,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **[Lighting](docs/LIGHTS.md)** | Assign roles to amaran, LEDLYD and WLED lights. Recall mixed scenes and verify changes per light. |
 | **[Scenes and equipment profiles](docs/SCENES.md)** | Save named setups, switch rooms, review selected camera and lighting changes, and restore confirmed values. |
 | **LEDLYD Integration** | Control multiple connected lights independently. Adjust white temperature or, on compatible lights, hue and saturation. Works without a camera, OBS, amaran or AI. |
-| **One-click looks** | 26 ready looks: 6 for day, 20 for night. Keep four of each on the main screen, or save your own. |
+| **One-click looks** | Choose from 6 day and 20 night looks. Keep four of each in **Studio → Quick sets**, or save your own. |
 | **Colour** | 7 colour looks, correction sliders, and "match this picture" for a reference you like. |
 | **Records through OBS** | Landscape, vertical, sales call and live. Your mic and the other person are saved on separate tracks. |
 | **Writes the script** | Tell it what you're making. It plans the shots and shows your lines on a teleprompter. |
@@ -51,17 +51,23 @@ zsh build.sh
 open "FX3 Director.app"
 ```
 
-No camera yet? Choose **Try demo**. Use the camera menu at the top left to switch models.
+No camera yet? Choose **Try demo**, then **Simulate take** to practise without saving video. Use the camera menu at the top left to switch models.
 
 USB discovery is passive. Choose **Connect** for Sony. Microphone listening and OBS setup require separate actions. **Timed take** uses the selected shot length or a default duration and skips AI.
 
 For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujifilm X-S20** and click **Connect in standby**. [USB Camera.command](USB%20Camera.command) opens the same workspace with Fujifilm selected on a fresh launch. No Wi-Fi or Fujifilm SDK is required.
 
-**Check the record button before each take.** On the X-S20, **REC** targets the card by default. Check the camera indicator and play back a test clip. **REC OBS** targets the Mac. Verify the scene and capture input in OBS independently of the Director viewer. See [X-S20 operation and test limits](docs/USB-CAMERA.md) and the [setup guide](docs/SETUP.md).
+### Frame and record
+
+- **Monitor** in the toolbar chooses the USB or HDMI preview. Choose **Guides** for a rule-of-thirds grid or a centred 9:16 guide. Both are preview overlays.
+- **Option-Command-I** shows or hides the inspector. Choose **Studio** for camera settings, colour and quick sets, **Lights** for lamps, **Director** for scripts and voice, or **Output** for OBS and video cleanup.
+- **Scenes** opens saved setups and equipment profiles. Review changes before applying a scene. Quick sets apply immediately.
+
+**Check Destination below the picture.** The X-S20 defaults to **Record to card**. Check the camera indicator and play back a test clip. With OBS connected, choose **Destination → OBS** for **Record in OBS**. With the FX3, connecting OBS automatically selects it as the destination. Verify the scene and inputs in OBS. See [X-S20 recording limits](docs/USB-CAMERA.md) and [setup and shortcuts](docs/SETUP.md).
 
 ### LEDLYD Integration
 
-For lighting alone, double-click [LEDLYD Integration.command](LEDLYD%20Integration.command) with FX3 Director closed. If the main app is already running, use **Window → LEDLYD Integration**. Choose **Try demo** to practise with a simulated white key light and colour backlight without Bluetooth.
+For lighting alone, double-click [LEDLYD Integration.command](LEDLYD%20Integration.command) with FX3 Director closed. In the main app, choose **Lights → Add LEDLYD** or **Window → LEDLYD Integration**. Choose **Try demo** to practise with a simulated white key light and colour backlight without Bluetooth.
 
 Connect a lamp, name it, then choose **Add light** for another. Select the light you want to adjust. **Controls are live** and each lamp has its own confirmed reading and status. Colour controls appear after the lamp reports HSI mode during this connection. See [light setup](docs/SETUP.md#ledlyd-integration) for compatibility and hardware checks.
 
@@ -81,7 +87,7 @@ With sharing enabled, a direction request sends the selected provider a still, l
 ## Your privacy
 
 - **AI starts off.** The [provider menu](docs/AI.md) controls text, stills, script images and automatic lighting advice separately for each provider. Direction and review can include live, reference or sampled stills. Applying a saved set stays local.
-- **Automatic lighting advice is opt-in.** Earlier releases enabled **View → Tell me when the light changes** by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
+- **Automatic lighting advice is opt-in.** In **Director**, look for **Tell me when the light changes**. Earlier releases enabled it by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.
 - Camera recordings stay on the card. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.
 - Recording a call? Tell the other person first. In many places that is the law.

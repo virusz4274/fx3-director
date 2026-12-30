@@ -43,7 +43,9 @@ The Swift implementation is independent. Lumen’s [frame codec](https://github.
 ## The files
 | File | Job |
 |---|---|
-| `App.swift` | The window |
+| `App.swift` | Main window, toolbar, inspector selection and keyboard shortcuts |
+| `StudioMonitor.swift`, `RecordingBar.swift` | Preview, overlays, warnings, recording destination and timers |
+| `StudioInspector.swift`, `StudioLightsRow.swift` | Camera, lighting, direction and output tools |
 | `StudioCore/` | Device identities, typed capabilities, model choices, scene planning and take state |
 | `Director.swift` | Job lifecycle, prompts, conversation and local drift detection |
 | `DirectorScenes.swift`, `StudioStorage.swift` | Validate edits, apply sets, save versioned scenes and take records |
