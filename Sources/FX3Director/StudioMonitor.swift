@@ -281,7 +281,8 @@ struct ActivityRow: View {
                 Divider()
             }
             if camera.recordingUnknown && !camera.busy {
-                warning("Check the camera now. Stop on the body if it’s still recording.")
+                warning(camera.isPhone ? "Check recording on the phone. Stop there if it’s still recording."
+                        : "Check the camera now. Stop on the body if it’s still recording.")
             }
             if obs.recordingUnknown && !obs.commandInFlight {
                 warning("Check recording and streaming in OBS before continuing.")
@@ -293,6 +294,15 @@ struct ActivityRow: View {
                 }.padding(.horizontal, 16).padding(.vertical, 6)
             } else if camera.usesTether, let problem = camera.tether.problem, hdmi.activeID != nil || camera.isReady {
                 warning(problem)
+            }
+            if camera.isPhone, !camera.showPhoneConnection, let message = camera.phoneNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle").frame(width: 16)
+                    Text(message).lineLimit(2).help(message)
+                    Spacer(minLength: 0)
+                    Button("Dismiss") { camera.phones.notice = nil }
+                }.padding(.horizontal, 16).padding(.vertical, 6)
+                Divider()
             }
             if let note = director.activityNote, note.id != ui.dismissedNote {
                 HStack(spacing: 8) {

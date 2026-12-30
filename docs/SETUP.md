@@ -31,6 +31,10 @@ Press **Try demo** to look around first. **Simulate take** runs the camera timer
 4. Quit Imaging Edge and Photos. They can hold on to the camera.
 5. Press **Connect**. Check for **Standby** above the picture and confirm the preview is live.
 
+### Blackmagic Camera on a phone
+
+In a [phone-enabled build](BLACKMAGIC.md), open Blackmagic Camera on the same trusted Wi-Fi network. Choose **Blackmagic Camera → Connect phone…**, select your phone and enter its Remote Camera password. **Save & Connect** remembers the phone and puts its password in the Mac Keychain. Choose **Reconnect** after a drop or restart. **Connect Once** leaves saved details unchanged.
+
 ### Other cameras
 
 Choose an HDMI input in the toolbar’s **Monitor** menu to preview it independently of USB control. If the picture freezes, check the cable and camera output, choose **Monitor → Rescan inputs** and select the input again when available. If the capture device disconnects, the app requests USB preview without changing the recording destination. On an X-S20 card take, USB preview waits for a confirmed stop.

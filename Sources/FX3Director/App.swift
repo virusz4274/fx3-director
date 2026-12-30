@@ -5,7 +5,9 @@ import AVFoundation
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
     init() {
-        camera = Camera(frames: frames, simulatedOnly: StudioStorage.offline)
+        let offline = StudioStorage.offline
+        camera = Camera(frames: frames, simulatedOnly: offline,
+                        phones: offline ? nil : BlackmagicPhones(defaults: .standard))
         hdmi = HDMI(camera: camera)
         director = Director(camera: camera, frames: frames, amaran: amaran)
     }
@@ -290,9 +292,7 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $camera.showPhoneConnection) {
-            BlackmagicConnectionView { host, password in
-                camera.connectPhone(host: host, password: password)
-            }
+            BlackmagicConnectionView(camera: camera)
         }
         .sheet(isPresented: $ui.showLibrary) {
             StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting, camera: camera, obs: obs)
@@ -313,12 +313,20 @@ struct RootView: View {
             if !camera.simulatedOnly {
                 Divider()
                 if !camera.demo {
+                    if camera.isPhone, let text = camera.phoneStorageProblem ?? camera.phoneNotice {
+                        Text(text)
+                    }
                     if camera.isReady && !camera.recordingUnknown {
                         Button("Disconnect") { camera.disconnect() }
                     } else {
                         Button(camera.connectTitle) {
                             camera.reconnect()
                         }.disabled(camera.connecting)
+                        if camera.retryPhone != nil {
+                            Button(camera.recordingUnknown ? "Update phone details…" : "Saved phones…") {
+                                camera.choosePhone()
+                            }.disabled(camera.connecting)
+                        }
                     }
                 }
                 if camera.supportsDemo {

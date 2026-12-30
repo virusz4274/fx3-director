@@ -2,9 +2,8 @@ import Foundation
 import ImageIO
 import Darwin
 
-/// The helper runs only after a user selects a phone and submits a password.
-/// One child owns one Remote Camera session. No local credentials or phone identifiers
-/// are written to scene files, preferences, logs, process arguments or environment.
+/// One helper per user-initiated connection. Passwords cross the process boundary
+/// only in the initial request over the private pipe.
 struct BlackmagicRuntime {
     let python: URL
     let script: URL
@@ -61,9 +60,13 @@ extension TetherModel {
         var canRecord: Bool?
         var jpeg: Data?
         var deferred: Bool?
+        var phoneID: UUID?
     }
 
     private let client: (any BlackmagicChannel)?
+    private var expectedID: UUID?
+    private var verified: ((UUID?, String) -> Void)?
+    private(set) var localIdentity: String?
     private var pairing: (host: String, password: String)?
     private var sequence = 0
     private var connected = false
@@ -80,9 +83,12 @@ extension TetherModel {
 
     fileprivate init() { client = nil }
 
-    init(host: String, password: String, client: any BlackmagicChannel) {
+    init(host: String, password: String, client: any BlackmagicChannel, expectedID: UUID? = nil,
+         verified: ((UUID?, String) -> Void)? = nil) {
         self.client = client
         pairing = (host, password)
+        self.expectedID = expectedID
+        self.verified = verified
     }
 
     nonisolated static func localHost(_ host: String) -> Bool {
@@ -141,6 +147,7 @@ extension TetherModel {
     }
 
     func open() async throws {
+        defer { pairing = nil; verified = nil }
         guard let pair = pairing, !connected, !finished, Self.localHost(pair.host),
               (1...256).contains(pair.password.utf8.count),
               pair.password.rangeOfCharacter(from: .controlCharacters) == nil else {
@@ -148,7 +155,13 @@ extension TetherModel {
         }
         let reply = try await request("open", timeout: .seconds(45))
         connected = true
+        try Task.checkCancellation()
+        if let expectedID, reply.phoneID != expectedID {
+            throw TetherError("The phone at this address doesn’t match the saved phone. Check the address in Saved phones.")
+        }
         try accept(reply)
+        localIdentity = reply.phoneID.map { "blackmagic.\($0.uuidString)" }
+        verified?(reply.phoneID, pair.password)
     }
 
     private func refresh(force: Bool = false) async throws {
@@ -212,6 +225,8 @@ extension TetherModel {
     func close() async throws {
         guard !finished else { return }
         pairing = nil
+        verified = nil
+        localIdentity = nil
         if connected { _ = try? await request("close", timeout: .seconds(10)) }
         connected = false
         finished = true

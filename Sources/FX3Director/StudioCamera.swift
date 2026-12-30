@@ -12,6 +12,7 @@ import StudioCore
     let tether = TetherController()
     @Published var showPhoneConnection = false
     @Published var phoneError: String?
+    let phones: BlackmagicPhones
     let frames: FrameStore
     private var observers = Set<AnyCancellable>()
     private var autoDetect = true
@@ -22,10 +23,12 @@ import StudioCore
     private var lastSession: UUID?
     private var generation: UInt64 = 0
 
-    init(frames: FrameStore, simulatedOnly: Bool = false) {
+    init(frames: FrameStore, simulatedOnly: Bool = false, phones: BlackmagicPhones? = nil) {
         self.frames = frames
         self.simulatedOnly = simulatedOnly
+        self.phones = simulatedOnly ? BlackmagicPhones() : phones ?? BlackmagicPhones()
         sony = SonyCamera(frames: frames)
+        self.phones.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         sony.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         tether.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         tether.frames.onChange = { [weak self] frame in
@@ -49,6 +52,10 @@ import StudioCore
     var isPhone: Bool { source == .blackmagic }
     var previewTransport: String { isPhone ? "Wi-Fi" : "USB" }
     var connectTitle: String {
+        if isPhone, let phone = retryPhone {
+            let name = phone.title.count > 22 ? String(phone.title.prefix(21)) + "…" : phone.title
+            return "Reconnect \(name)"
+        }
         if recordingUnknown { return "Reconnect to check status" }
         if isPhone { return "Connect phone…" }
         return usesTether ? "Connect in standby" : "Connect"
@@ -67,12 +74,12 @@ import StudioCore
         return identity
     }
     var demo: Bool { driver.demo }
-    var busy: Bool { switching || writing || driver.busy }
+    var busy: Bool { switching || writing || driver.busy || (isPhone && phoneWorking && !isReady) }
     var controlsLocked: Bool { busy || recording || recordingUnknown }
     var props: [UInt16: SonyProp] { usesTether ? [:] : sony.props }
     var connecting: Bool { if case .connecting = link { return true }; return false }
     var isReady: Bool { if case .ready = link { return true }; return false }
-    var link: Link { switching ? .connecting(source.rawValue) : driver.link }
+    var link: Link { switching || (isPhone && phones.lookup != nil) ? .connecting(source.rawValue) : driver.link }
     var recording: Bool { recordingSince != nil }
     var recordingUnknown: Bool { driver.recordingUnknown }
     var recordingSince: Date? { driver.recordingSince }
@@ -228,24 +235,12 @@ import StudioCore
         guard !switching else { return }
         if simulatedOnly { startDemo(); return }
         if isPhone {
-            guard tether.phase == .idle else { return }
-            phoneError = nil
-            showPhoneConnection = true
+            if let phone = retryPhone { reconnectPhone(phone) }
+            else { choosePhone() }
             return
         }
         if let model = source.model { tether.connect(model, demo: false, preview: wantsLiveView) }
         else { sony.start() }
-    }
-
-    func connectPhone(host: String, password: String) {
-        guard isPhone, !simulatedOnly, !busy, !recording, tether.phase == .idle else { return }
-        guard let runtime = BlackmagicRuntime.locate() else {
-            phoneError = "The Blackmagic Camera helper is unavailable. Check the local installation and rebuild the app."
-            return
-        }
-        let channel = BlackmagicPipe(python: runtime.python, script: runtime.script)
-        let phone = BlackmagicCamera(host: host, password: password, client: channel)
-        tether.connect(.phone(phone), demo: false, preview: wantsLiveView)
     }
 
     func startDemo() {
@@ -260,6 +255,7 @@ import StudioCore
     }
 
     func disconnect() {
+        if isPhone { phones.lookup?.cancel() }
         guard !busy, !recording else { return }
         autoDetect = false
         driver.disconnect()
@@ -267,16 +263,19 @@ import StudioCore
     }
 
     func shutdown() {
+        phones.lookup?.cancel()
         if usesTether { tether.disconnect() } else { sony.shutdown() }
     }
 
     func finish() async {
+        phones.lookup?.cancel()
         // macOS can invalidate the open PTP session when either device
         // browser stops. Drain preview and close its session first.
         await tether.shutdown()
         await sony.drain()
         sony.shutdown()
         frames.clear()
+        await phones.finishSaving()
     }
 
     func startRecording() async throws {

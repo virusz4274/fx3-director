@@ -31,9 +31,13 @@ struct BlackmagicPhone: Hashable {
 }
 
 @MainActor final class BlackmagicConnectionDraft: ObservableObject {
-    @Published var manual = false {
-        didSet { if oldValue != manual { reset() } }
+    enum Method { case saved, nearby, manual }
+    @Published var method = Method.nearby {
+        didSet { if oldValue != method { reset() } }
     }
+    @Published private(set) var replacing: SavedBlackmagicPhone?
+    @Published var forgetting: SavedBlackmagicPhone?
+    @Published var name = ""
     @Published var address = "" {
         didSet { if oldValue != address { password = "" } }
     }
@@ -42,10 +46,30 @@ struct BlackmagicPhone: Hashable {
     }
     @Published var password = ""
 
+    init(saved: [SavedBlackmagicPhone] = [], editing: SavedBlackmagicPhone? = nil, recordingUnknown: Bool = false) {
+        if let editing { edit(editing) }
+        else if !recordingUnknown && !saved.isEmpty { method = .saved }
+    }
+
+    func edit(_ phone: SavedBlackmagicPhone) {
+        reset()
+        method = .manual
+        replacing = phone
+        address = phone.host
+        name = phone.title
+    }
+
     func reset() {
+        replacing = nil
+        forgetting = nil
+        name = ""
         selection = nil
         address = ""
         password = ""
+    }
+
+    var title: String {
+        SavedBlackmagicPhone.displayName(method == .manual ? name : (selection?.title ?? ""))
     }
 
     var passwordProblem: String? {
@@ -57,11 +81,11 @@ struct BlackmagicPhone: Hashable {
     }
 
     func host(in phones: [BlackmagicPhone]) -> String? {
-        if manual {
+        if method == .manual {
             guard address.utf8.count <= 15, BlackmagicCamera.localHost(address) else { return nil }
             return address
         }
-        guard let selection, phones.contains(selection) else { return nil }
+        guard method == .nearby, let selection, phones.contains(selection) else { return nil }
         return selection.host
     }
 
@@ -163,36 +187,148 @@ struct BlackmagicPhone: Hashable {
 }
 
 @MainActor struct BlackmagicConnectionView: View {
-    let onConnect: (String, String) -> Void
+    @ObservedObject var camera: Camera
     @Environment(\.dismiss) private var dismiss
     @StateObject private var discovery = BlackmagicDiscovery()
-    @StateObject private var draft = BlackmagicConnectionDraft()
+    @StateObject private var draft: BlackmagicConnectionDraft
+
+    init(camera: Camera) {
+        self.camera = camera
+        _draft = StateObject(wrappedValue: BlackmagicConnectionDraft(
+            saved: camera.savedPhones, editing: camera.phoneToEdit, recordingUnknown: camera.recordingUnknown))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Connect Blackmagic Camera").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("1. Connect the phone and Mac to the same trusted Wi-Fi network.")
-                Text("2. In Blackmagic Camera, open **Settings → Remote Camera Control**.")
-                Text("3. Choose **Remote Camera** and **Control and Monitor**. Set a remote password and keep the app open.")
-            }.fixedSize(horizontal: false, vertical: true)
-            Divider()
             HStack {
-                Picker("Connection method", selection: $draft.manual) {
-                    Text("Nearby phones").tag(false)
-                    Text("Enter IP address").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Text(draft.replacing == nil ? "Connect Blackmagic Camera" : "Update phone details")
+                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !draft.manual {
-                    Button {
-                        draft.reset()
-                        discovery.start()
-                    } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                if camera.phoneWorking { ProgressView().controlSize(.small) }
+                if draft.replacing != nil && !camera.recordingUnknown {
+                    Button("Back to saved phones") { draft.method = .saved }
                 }
             }
-            Group {
-                if draft.manual { manualAddress } else { phoneList }
-            }.frame(height: 112)
+            ViewThatFits(in: .vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+                ScrollView { content }
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
+                if draft.method != .saved {
+                    Group {
+                        Button("Connect Once") { connect(remember: false) }
+                        Button("Save & Connect") { connect(remember: true) }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(camera.phoneStorageProblem != nil)
+                    }
+                    .disabled(draft.destination(in: discovery.phones) == nil)
+                }
+            }
+        }
+        .disabled(camera.phoneWorking)
+        .padding(20)
+        .frame(width: 560)
+        .frame(maxHeight: 570)
+        .onChange(of: draft.method, initial: true) { _, method in
+            if method == .nearby { discovery.start() } else { discovery.stop() }
+        }
+        .onChange(of: camera.phoneToEdit) { _, phone in
+            if let phone { draft.edit(phone) }
+        }
+        .onDisappear { reset() }
+        .confirmationDialog("Forget this phone?", isPresented: Binding(
+            get: { draft.forgetting != nil }, set: { if !$0 { draft.forgetting = nil } }
+        ), titleVisibility: .visible, presenting: draft.forgetting) { phone in
+            Button("Forget phone", role: .destructive) {
+                guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
+                camera.forgetPhone(phone)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { phone in
+            Text("Remove “\(phone.title)” (\(phone.host)) from this Mac and delete its password from Keychain?")
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if camera.recordingUnknown {
+                Label("Check recording on the phone. Reconnect only to that same phone to verify its status.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if let problem = camera.phoneStorageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if let notice = camera.phoneNotice { Text(notice) }
+            if draft.replacing == nil {
+                HStack {
+                    Picker("Connection method", selection: $draft.method) {
+                        if !camera.recordingUnknown && (!camera.savedPhones.isEmpty || draft.method == .saved) {
+                            Text("Saved phones").tag(BlackmagicConnectionDraft.Method.saved)
+                        }
+                        Text("Nearby phones").tag(BlackmagicConnectionDraft.Method.nearby)
+                        Text("Enter IP address").tag(BlackmagicConnectionDraft.Method.manual)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Spacer()
+                    if draft.method == .nearby {
+                        Button {
+                            draft.reset()
+                            discovery.start()
+                        } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                    }
+                }
+            }
+            if draft.method == .saved && !camera.recordingUnknown {
+                savedPhones
+            } else {
+                connectionForm
+            }
+        }
+    }
+
+    private var savedPhones: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Keep Blackmagic Camera open on the same trusted Wi-Fi network. Reconnect uses the password in Keychain.")
+            List(camera.savedPhones) { phone in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: phone.title).lineLimit(1)
+                        Text(verbatim: phone.host).monospacedDigit().foregroundStyle(.secondary)
+                    }.accessibilityElement(children: .combine)
+                    Spacer()
+                    Button("Reconnect") {
+                        guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
+                        camera.reconnectPhone(phone)
+                    }.accessibilityLabel("Reconnect to \(phone.title)")
+                    Button("Update details…") {
+                        guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
+                        draft.edit(phone)
+                    }.accessibilityLabel("Update details for \(phone.title)")
+                    Button("Forget…", role: .destructive) { draft.forgetting = phone }
+                        .accessibilityLabel("Forget \(phone.title)")
+                }.buttonStyle(.bordered).controlSize(.small).padding(.vertical, 4)
+            }
+            .listStyle(.inset).frame(height: 200)
+            .disabled(camera.phoneStorageProblem != nil)
+            .accessibilityLabel("Saved Blackmagic cameras")
+            .overlay { if camera.savedPhones.isEmpty { Text("No saved phones").foregroundStyle(.secondary) } }
+        }
+    }
+
+    private var connectionForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if draft.replacing == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("1. Connect the phone and Mac to the same trusted Wi-Fi network.")
+                    Text("2. In Blackmagic Camera, open **Settings → Remote Camera Control**.")
+                    Text("3. Choose **Remote Camera** and **Control and Monitor**. Set a remote password and keep the app open.")
+                }
+            } else {
+                Text("Check the address and enter this phone’s current Remote Camera password.")
+            }
+            if draft.method == .manual { manualAddress } else { phoneList.frame(height: 112) }
             HStack {
                 Text("Remote password")
                 SecureField("From Blackmagic Camera", text: $draft.password)
@@ -202,35 +338,32 @@ struct BlackmagicPhone: Hashable {
             }
             if let problem = draft.passwordProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            } else {
-                Text("The address and password are used only for this connection.").foregroundStyle(.secondary)
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button("Connect") {
-                    guard let host = draft.destination(in: discovery.phones) else { return }
-                    let password = draft.password
-                    close()
-                    onConnect(host, password)
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(draft.destination(in: discovery.phones) == nil)
-            }
+            Text("**Save & Connect** remembers this phone on this Mac and stores its password in Keychain after pairing. **Connect Once** leaves saved details unchanged.")
+                .font(.callout).foregroundStyle(.secondary)
         }
-        .padding(20)
-        .frame(width: 510)
-        .onChange(of: draft.manual, initial: true) { _, manual in
-            if manual { discovery.stop() } else { discovery.start() }
-        }
-        .onDisappear { reset() }
+    }
+
+    private func connect(remember: Bool) {
+        guard !camera.phoneWorking, !remember || camera.phoneStorageProblem == nil,
+              !camera.recordingUnknown || draft.replacing == camera.phoneToEdit,
+              let host = draft.destination(in: discovery.phones) else { return }
+        let password = draft.password, title = draft.title, replacing = draft.replacing
+        close()
+        camera.connectPhone(host: host, password: password, title: title, remember: remember, replacing: replacing)
     }
 
     private var manualAddress: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Find the phone’s IPv4 address in its Wi-Fi settings.")
-            TextField("Phone’s Wi-Fi IPv4 address", text: $draft.address)
-                .textFieldStyle(.roundedBorder).monospacedDigit().autocorrectionDisabled()
+            LabeledContent("Phone name") {
+                TextField("Optional", text: $draft.name).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Phone name").help("Choose a name up to 64 characters.")
+            }
+            LabeledContent("IPv4 address") {
+                TextField("From the phone’s Wi-Fi settings", text: $draft.address)
+                    .textFieldStyle(.roundedBorder).monospacedDigit().autocorrectionDisabled()
+                    .accessibilityLabel("Phone’s Wi-Fi IPv4 address")
+            }
             if !draft.address.isEmpty && draft.host(in: []) == nil {
                 Label("Enter a local IPv4 address without a port.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)

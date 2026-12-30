@@ -222,7 +222,12 @@ struct CameraConnection: View {
                 Text(camera.isPhone ? "Connect Blackmagic Camera" : "Connect your \(camera.source.rawValue)").font(.title2.bold())
                 if let error = camera.phoneError { Text(error).foregroundStyle(.orange) }
                 if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
-                if let model = camera.source.model {
+                if let phone = camera.retryPhone {
+                    Text(verbatim: phone.title + " · " + phone.host).font(.headline).monospacedDigit()
+                    Text(camera.recordingUnknown
+                        ? "Check recording on this phone first. Reconnect to refresh its status."
+                        : "Open Blackmagic Camera on the same trusted Wi-Fi network.")
+                } else if let model = camera.source.model {
                     Text(model.setup)
                     if !camera.isPhone {
                         Text("Close other tethering apps. Allow removable volume access if macOS asks.").foregroundStyle(.secondary)
@@ -232,9 +237,14 @@ struct CameraConnection: View {
                 }
                 HStack {
                     if !camera.simulatedOnly {
-                        Button(camera.connectTitle) {
+                        Button(camera.retryPhone == nil ? camera.connectTitle : "Reconnect") {
                             camera.reconnect()
                         }.buttonStyle(.borderedProminent)
+                        if camera.retryPhone != nil {
+                            Button(camera.recordingUnknown ? "Update details…" : "Saved phones…") {
+                                camera.choosePhone()
+                            }
+                        }
                     }
                     if camera.supportsDemo {
                         Button("Try demo") { camera.startDemo() }.disabled(director.editsLocked)

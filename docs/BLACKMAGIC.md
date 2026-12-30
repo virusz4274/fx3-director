@@ -7,10 +7,21 @@ This experimental Mac build lets you use a phone as the camera. It includes the 
 1. Join the same trusted Wi-Fi network on both devices. Open Blackmagic Camera on the phone, in standby. Disconnect other remote controllers.
 2. Under **Settings → Remote Camera Control**, choose **Remote Camera** and **Control and Monitor**. Set a remote password. Keep the app in the foreground.
 3. In FX3 Director, choose **Blackmagic Camera** from the camera menu and click **Connect phone…**. Allow Local Network access if macOS asks.
-4. Select a nearby phone. If the list stays empty, choose **Enter IP address** and enter the phone’s local Wi-Fi IPv4 address without a port. Enter the remote password and click **Connect**.
+4. Select a nearby phone. If the list stays empty, choose **Enter IP address** and enter the phone’s local Wi-Fi IPv4 address without a port. Enter the Remote Camera password. Choose **Save & Connect** to remember this phone on this Mac or **Connect Once** to leave saved details unchanged.
 5. Choose **Phone** as the recording destination. **Record on phone** starts a movie in Blackmagic Camera. Use **Stop phone** and verify the resulting video and sound on the phone. Selecting **OBS** uses the Mac recorder and its own inputs.
 
 The connection uses Bonjour (`_bmd-cam-control._tcp`), Remote Camera signalling on TCP port 2222, and negotiated WebRTC connections for media and data. Leave the separate HTTP server on port 4444 off. Wi-Fi client isolation can prevent connections even with a manual IP.
+
+## Reconnect a saved phone
+
+After a drop, check the phone’s recording indicator first. Keep Blackmagic Camera open. Select **Blackmagic Camera** again if you restarted FX3 Director. Check the name and address on the monitor and click **Reconnect**. You can also use the camera menu. FX3 Director waits for your click, pairs at the saved address, checks the identifier returned by the phone and reads its current recording status before enabling controls.
+
+- **Another phone** — While disconnected, open **Saved phones…** and choose **Reconnect** beside the phone you want. Use **Nearby phones** or **Enter IP address** to add another. The last successfully used saved phone comes first next time.
+- **New address or password** — Choose **Saved phones… → Update details…**. Check the address, enter the current password and choose **Save & Connect**. The app won’t try the saved password at a newly discovered address. If the paired identifier differs, it closes the connection. Confirm you have the right phone before replacing an entry.
+- **Uncertain recording status** — Check and stop the take on the phone if necessary. Reconnect to that same phone to refresh its status. Use **Update details…** if its address or password changed. Switching and forgetting are unavailable until the recording status is known.
+- **Remove a phone** — When disconnected, choose **Saved phones… → Forget…** and confirm. This removes the entry and its password from this Mac. Your phone settings and movies stay intact.
+
+After successful pairing and initial readings, **Save & Connect** stores the name, local address and identifiers in Mac preferences and the Remote Camera password in the local Keychain. Watch for the save confirmation. If the phone supplies no usable identifier or Keychain refuses the save, the session works once. macOS may ask for Keychain access again after a rebuild. If the password is unavailable, the app offers the saved address and asks you to re-enter the password.
 
 ## What to expect
 
@@ -18,7 +29,7 @@ The connection uses Bonjour (`_bmd-cam-control._tcp`), Remote Camera signalling 
 - Available readings include ISO, aperture, shutter, white balance, focus, lens, recording format, battery and time remaining. ISO is the only editable setting. The menu offers Auto and supported steps within the current range when the phone grants control and is idle. Changes require a matching readback.
 - Recording status comes from the phone. The timer shows the approximate time observed by the Mac. Joining an existing take can defer preview until the phone returns to standby. A preview already running can continue during a take.
 - If a command fails or the picture freezes, **check recording on the phone first**. Stop there if necessary. Reconnect to the same phone to refresh its state. FX3 Director does not replay a failed recording command or copy the movie to the Mac.
-- The password goes to one local helper over a pipe. The app does not store it or put it in process arguments. Each reconnection requires selection and password entry. The usual [AI and privacy settings](../README.md) apply when you use the director with a live picture.
+- The password goes to one local helper through a private pipe. It stays out of preferences, process arguments and scene files. The usual [AI and privacy settings](../README.md) apply when you use the director with a live picture.
 
 ## Build a phone-enabled Mac app
 
@@ -34,7 +45,7 @@ BLACKMAGIC_PYTHON="$PWD/.venv/bin/python" zsh ./build.sh
 BLACKMAGIC_TEST_BUNDLE="$PWD/FX3 Director.app" swift test
 ```
 
-The tests use synthetic frames and messages. The optional bundle check runs a disconnected status request and closes the helper. It never initiates pairing.
+The tests use synthetic frames and messages, disposable preferences and a simulated password store. The optional bundle check runs a disconnected status request and closes the helper. It never initiates pairing.
 
 The build checks the installed package versions, copies the bridge, approved protocol files and licence into the signed app, and records the absolute path of the environment’s Python. Keep that environment in place. This is a local developer build. Moving to another Mac requires recreating the environment and rebuilding. An ordinary `zsh ./build.sh` omits this provider. The [libgphoto2 helper](GPHOTO.md) can be enabled independently.
 

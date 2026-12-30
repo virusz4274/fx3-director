@@ -49,6 +49,7 @@ import Testing
         #expect(draft.destination(in: [first]) == nil)
         draft.password = "temporary"
         #expect(draft.destination(in: [first]) == first.host)
+        #expect(draft.title == first.title)
         #expect(draft.destination(in: [second]) == nil)
         draft.selection = second
         #expect(draft.password.isEmpty)
@@ -72,7 +73,7 @@ import Testing
 
     @Test func manualEntryWorksWithoutBonjourAndRejectsNonlocalTargets() {
         let draft = BlackmagicConnectionDraft()
-        draft.manual = true
+        draft.method = .manual
         for address in ["", "camera.local", "127.0.0.1", "203.0.113.1", "10.1.2.3:2222",
                         "http://10.1.2.3", "10.1.2.3\u{0}", "::1"] {
             draft.address = address
@@ -95,7 +96,7 @@ import Testing
         let draft = BlackmagicConnectionDraft()
         draft.selection = phone
         draft.password = "temporary"
-        draft.manual = true
+        draft.method = .manual
         #expect(draft.selection == nil)
         #expect(draft.password.isEmpty)
         draft.password = "another"
@@ -103,9 +104,48 @@ import Testing
         draft.address = "10.1.2.4"
         draft.password = "another"
         #expect(draft.destination(in: [phone]) == "10.1.2.4")
-        draft.manual = false
+        draft.method = .nearby
         #expect(draft.password.isEmpty)
         #expect(draft.address.isEmpty)
         #expect(draft.host(in: [phone]) == nil)
+    }
+
+    @Test func savedPhoneEditsRequireAFreshPasswordAndKeepTheOriginalIdentity() {
+        let phone = SavedBlackmagicPhone(id: UUID(), host: "10.1.2.3", title: "Desk", remoteID: UUID())
+        let draft = BlackmagicConnectionDraft(saved: [phone])
+        #expect(draft.method == .saved && draft.password.isEmpty)
+        draft.edit(phone)
+        #expect(draft.method == .manual && draft.address == phone.host && draft.title == phone.title)
+        #expect(draft.destination(in: []) == nil)
+        draft.password = "temporary"
+        draft.address = "10.1.2.4"
+        #expect(draft.password.isEmpty && draft.destination(in: []) == nil)
+        draft.password = "updated"
+        #expect(draft.destination(in: []) == "10.1.2.4" && draft.replacing == phone)
+        draft.method = .saved
+        #expect(draft.replacing == nil && draft.password.isEmpty && draft.address.isEmpty && draft.name.isEmpty)
+    }
+
+    @Test func uncertainRecordingBypassesTheSavedListAndOnlyPrefillsTheRecoveryPhone() {
+        let first = SavedBlackmagicPhone(id: UUID(), host: "10.1.2.3", title: "Desk", remoteID: UUID())
+        let other = SavedBlackmagicPhone(id: UUID(), host: "10.1.2.4", title: "Wide", remoteID: UUID())
+        let saved = [other, first]
+        let recovery = BlackmagicConnectionDraft(saved: saved, editing: first, recordingUnknown: true)
+        #expect(recovery.method == .manual && recovery.replacing == first)
+        #expect(recovery.address == first.host && recovery.password.isEmpty)
+        let unsaved = BlackmagicConnectionDraft(saved: saved, recordingUnknown: true)
+        #expect(unsaved.method == .nearby && unsaved.replacing == nil)
+        #expect(unsaved.selection == nil && unsaved.address.isEmpty && unsaved.password.isEmpty)
+    }
+
+    @Test func manualPhoneNameIsOptionalAndBounded() {
+        let draft = BlackmagicConnectionDraft()
+        draft.method = .manual
+        draft.name = "  "
+        #expect(draft.title == "Blackmagic Camera")
+        draft.name = "  At\ndesk "
+        #expect(draft.title == "At desk")
+        draft.name = String(repeating: "a", count: 65)
+        #expect(draft.title.count == 64)
     }
 }
