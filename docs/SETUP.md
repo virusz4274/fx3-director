@@ -132,11 +132,15 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 | --- | --- |
 | Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Select **Reconnect** for current readings. amaran Desktop manages its own paired lights. |
 | Lighting and camera settings | Use **Save reading…** for a LEDLYD preset. Assign roles and save a [scene or Quick Set](SCENES.md) to capture a setup. Check for omissions. Reopening the app never sends the last slider values to hardware. |
-| Layout and colour | The inspector section and visibility, framing guides and prompter visibility return. Each camera source has its own saved monitor look and colour correction. |
+| Layout and colour | The inspector section and visibility, framing guides, prompter visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
 | Director | The generated script, selected shot, take counts and keep marks are in `script.json`. **Speak notes** and the lighting advice preference are remembered. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
 | Output | The selected OBS format and automatic cleanup preference return. Confirm the destination before each shoot. OBS setup, microphone listening and recording require a new action. |
 
 The full offline demo uses temporary settings. **Leave demo** in the camera menu brings back the saved display and colour choices. The standalone LEDLYD demo also keeps changes in memory. If a saved file fails to load, read the warning before making changes. Keep a backup of the original file before repairing it.
+
+**Monitor colour** flags unreadable values and leaves those preferences alone until you choose **Replace unreadable settings…**. Check the current look and sliders for the selected camera before confirming.
+
+Use one copy of FX3 Director at a time. If you see a warning that saved data changed elsewhere, reopen the app to load the latest data. Check any edits you made after the warning.
 
 ### Shortcuts
 

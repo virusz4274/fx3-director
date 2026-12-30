@@ -197,3 +197,37 @@ import Testing
     #expect(f.defaults.dictionary(forKey: "LEDLYD.lightNames")?["broken"] as? Int == 12)
     #expect(c.name(for: device) == "Key" && c.values["White"] == white.setting)
 }
+
+@Test @MainActor func invalidStoredColourIsIsolatedUntilExplicitReplacement() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let outOfRange = Data(#"{"brightness":1e30}"#.utf8)
+    f.defaults.set(outOfRange, forKey: "adjust")
+    f.defaults.set("Future look", forKey: "grade.fujifilm")
+    let d = f.director()
+    #expect(d.colourProblem != nil && d.frames.adjust == .none)
+    let valid = Adjust(contrast: 18)
+    d.keep(valid)
+    try await d.setGrade(.film)
+    #expect(f.defaults.data(forKey: "adjust") == outOfRange)
+    #expect(f.director().frames.grade == .film)
+    let monitor = HDMI(camera: f.director(offline: true).camera)
+    d.select(.fuji, hdmi: monitor, connect: false)
+    await d.task?.value
+    #expect(d.colourProblem != nil && d.frames.grade == .off)
+    d.keep(valid)
+    try await d.setGrade(.amber)
+    d.replaceUnreadableColour(for: .sony)
+    #expect(f.defaults.string(forKey: "grade.fujifilm") == "Future look")
+    d.replaceUnreadableColour(for: .fuji)
+    #expect(d.colourProblem == nil && f.defaults.string(forKey: "grade.fujifilm") == Grade.amber.rawValue)
+    let next = f.director()
+    #expect(next.frames.grade == .film && next.frames.adjust == .none && next.colourProblem != nil)
+    next.keep(valid)
+    next.replaceUnreadableColour(for: .sony)
+    let reopened = f.director()
+    #expect(reopened.frames.adjust == valid && reopened.colourProblem == nil)
+    reopened.select(.fuji, hdmi: monitor, connect: false)
+    await reopened.task?.value
+    #expect(reopened.frames.adjust == valid && reopened.frames.grade == .amber && reopened.colourProblem == nil)
+}

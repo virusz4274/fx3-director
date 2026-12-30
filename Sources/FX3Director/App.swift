@@ -171,6 +171,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     @Published var ask = ""
     @Published var wledAddress = ""
     @Published var showLibrary = false
+    @Published var colourReplacement: CameraSource?
     @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
     @Published var section = InspectorSection.studio { didSet { writable?.set(section.rawValue, forKey: Key.section) } }
     @Published var notesRequest = 0
@@ -186,6 +187,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     /// The in-app rehearsal can change the monitor without replacing the real layout.
     func setDemo(_ demo: Bool) {
         writable = nil
+        colourReplacement = nil
         guard !demo, let defaults else { return }
         guides = defaults.object(forKey: Key.guides) as? Bool ?? true
         portrait = defaults.object(forKey: Key.portrait) as? Bool ?? false
@@ -239,7 +241,7 @@ struct RootView: View {
         }
         .frame(minWidth: 555, minHeight: 480)
         .focusedSceneObject(ui)
-        .onChange(of: camera.demo) { ui.setDemo(camera.demo) }
+        .onChange(of: camera.demo, initial: true) { ui.setDemo(camera.demo) }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
             .receive(on: RunLoop.main)) { notification in
                 if let device = notification.object as? AVCaptureDevice {

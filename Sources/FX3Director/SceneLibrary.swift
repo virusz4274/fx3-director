@@ -55,13 +55,8 @@ struct NamedScene: Identifiable, Codable, Equatable {
         guard scene.includesGrade || !r.camera.isEmpty || !r.sceneLights.isEmpty else {
             throw CameraError("Include camera settings, a light or a look in the scene.")
         }
-        if let adjust = r.adjust {
-            for slider in Adjust.sliders {
-                let minimum = slider.path == \.fade ? 0.0 : -100.0
-                guard (minimum...100).contains(adjust[keyPath: slider.path]) else {
-                    throw CameraError("The scene’s colour correction is out of range.")
-                }
-            }
+        if r.adjust?.valid == false {
+            throw CameraError("The scene’s colour correction is out of range.")
         }
         for (key, value) in r.camera {
             guard Setting(rawValue: key) != nil || key == "compensation",

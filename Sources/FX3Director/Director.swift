@@ -68,10 +68,32 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     var isRecording: Bool { camera.recording || obs.active }
     private var gradeKey: String { "grade" + camera.source.preferenceSuffix }
     private var adjustKey: String { "adjust" + camera.source.preferenceSuffix }
+    @Published private var protectedColourKeys = Set<String>()
+    var colourProblem: String? {
+        guard !protectedColourKeys.isEmpty, !camera.demo else { return nil }
+        let fields = protectedColourKeys.count == 2 ? "look and correction" :
+            protectedColourKeys.contains(gradeKey) ? "look" : "correction"
+        return "Couldn’t load the saved \(fields) for \(camera.source.rawValue). Changes to the \(fields) are temporary."
+    }
 
     private func loadColour() {
-        frames.grade = Grade(rawValue: defaults.string(forKey: gradeKey) ?? "") ?? .off
-        frames.adjust = defaults.data(forKey: adjustKey).flatMap { try? JSONDecoder().decode(Adjust.self, from: $0) } ?? .none
+        let grade = defaults.string(forKey: gradeKey).flatMap(Grade.init(rawValue:))
+        let adjust = defaults.data(forKey: adjustKey).flatMap { try? JSONDecoder().decode(Adjust.self, from: $0) }
+        var invalid = Set<String>()
+        if grade == nil && defaults.object(forKey: gradeKey) != nil { invalid.insert(gradeKey) }
+        if adjust == nil && defaults.object(forKey: adjustKey) != nil { invalid.insert(adjustKey) }
+        protectedColourKeys = invalid
+        frames.grade = grade ?? .off
+        frames.adjust = adjust ?? .none
+    }
+
+    /// Explicit recovery affects only this source and never calls the hardware or OBS.
+    func replaceUnreadableColour(for source: CameraSource) {
+        guard source == camera.source, canSavePreferences, !editsLocked, busy == nil,
+              frames.adjust.valid, let data = try? JSONEncoder().encode(frames.adjust) else { return }
+        if protectedColourKeys.contains(gradeKey) { defaults.set(frames.grade.rawValue, forKey: gradeKey) }
+        if protectedColourKeys.contains(adjustKey) { defaults.set(data, forKey: adjustKey) }
+        protectedColourKeys.removeAll()
     }
 
     @Published var preferOBS = false
@@ -420,7 +442,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     func setGrade(_ g: Grade) async throws {
         guard !editsLocked else { throw CameraError("The look is locked during a take.") }
         frames.grade = g
-        if canSavePreferences { defaults.set(g.rawValue, forKey: gradeKey) }
+        if canSavePreferences, !protectedColourKeys.contains(gradeKey) { defaults.set(g.rawValue, forKey: gradeKey) }
         if !camera.demo { try await obs.use(g, frames.adjust, colour: outputColour) }
         say(.change, "Look: \(g.rawValue)\(obs.isReady || g == .off ? "" : " (preview only until OBS is connected)")")
     }
@@ -431,7 +453,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private var sending: Task<Void, Never>?
     func keep(_ a: Adjust) {
         sending?.cancel(); frames.adjust = a
-        if canSavePreferences, let d = try? JSONEncoder().encode(a) { defaults.set(d, forKey: adjustKey) }
+        if canSavePreferences, !protectedColourKeys.contains(adjustKey),
+           let d = try? JSONEncoder().encode(a) { defaults.set(d, forKey: adjustKey) }
     }
     /// The preview changes at once. OBS follows when the slider rests.
     func correct(_ a: Adjust) {

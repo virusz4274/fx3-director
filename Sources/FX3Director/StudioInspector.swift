@@ -80,6 +80,18 @@ struct StudioInspector: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Monitor colour").font(.headline)
             GradeRow(d: d, frames: d.frames).disabled(d.editsLocked || d.busy != nil)
+            if let problem = d.colourProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                Button("Replace unreadable settings…") { ui.colourReplacement = camera.source }
+                    .disabled(d.editsLocked || d.busy != nil)
+                    .confirmationDialog("Save current monitor values in place of the unreadable settings?",
+                        isPresented: Binding(get: { ui.colourReplacement != nil }, set: { if !$0 { ui.colourReplacement = nil } }),
+                        titleVisibility: .visible, presenting: ui.colourReplacement) { source in
+                        Button("Replace settings", role: .destructive) { d.replaceUnreadableColour(for: source) }
+                        Button("Cancel", role: .cancel) {}
+                    }
+            }
             Text("The look affects preview and managed OBS output. The camera original stays unchanged.")
                 .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
         }

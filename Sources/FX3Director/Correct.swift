@@ -17,6 +17,15 @@ struct Adjust: Codable, Equatable {
         let c = try d.container(keyedBy: CodingKeys.self)
         func v(_ k: CodingKeys) throws -> Double { try c.decodeIfPresent(Double.self, forKey: k) ?? 0 }
         try self.init(brightness: v(.brightness), contrast: v(.contrast), shadows: v(.shadows), highlights: v(.highlights), warmth: v(.warmth), tint: v(.tint), colour: v(.colour), shadowWarmth: v(.shadowWarmth), fade: v(.fade), morning: v(.morning), lamps: v(.lamps), blues: v(.blues))
+        guard valid else {
+            throw DecodingError.dataCorrupted(.init(codingPath: d.codingPath, debugDescription: "Colour correction outside slider limits."))
+        }
+    }
+    var valid: Bool {
+        Self.sliders.allSatisfy { slider in
+            let minimum = slider.path == \.fade ? 0.0 : -100.0
+            return (minimum...100).contains(self[keyPath: slider.path])
+        }
     }
     static let none = Adjust()
     static let sliders: [(name: String, low: String, high: String, path: WritableKeyPath<Adjust, Double>)] = [
