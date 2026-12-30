@@ -33,6 +33,20 @@ public struct LightResult: Equatable, Sendable {
     public let request: SceneLight
     public let before: LightEndpoint?
     public let receipt: LightReceipt
+
+    /// A confirmed request can include values the lamp already had. Only
+    /// fields observed both before and after a change belong in a restore.
+    fileprivate var restoration: LightPatch {
+        guard receipt.outcome == .confirmed, let before, let after = receipt.observed else { return .init() }
+        var patch = request.change.previousValues(in: before.reading)
+        if after.reading.brightness == nil || after.reading.brightness == patch.brightness { patch.brightness = nil }
+        if after.reading.colour == nil || after.reading.colour == patch.colour { patch.colour = nil }
+        // An explicit off state can be required to keep a brightness change
+        // from powering on an endpoint that stayed off throughout (WLED).
+        let keepOff = patch.power == false && patch.brightness != nil
+        if after.reading.power == nil || (after.reading.power == patch.power && !keepOff) { patch.power = nil }
+        return patch
+    }
 }
 
 public struct LightReport: Equatable, Sendable {
@@ -40,6 +54,17 @@ public struct LightReport: Equatable, Sendable {
 
     public var messages: [String] {
         results.map { "\($0.request.role) — \($0.receipt.detail)" }
+    }
+
+    public var hasRestorableChanges: Bool { results.contains { !$0.restoration.isEmpty } }
+
+    /// Preserve earlier recovery only for an unchanged observation or an
+    /// optional light skipped during planning. A missing reply is ambiguous.
+    public var isUnchanged: Bool {
+        results.allSatisfy { result in
+            if result.receipt.outcome == .skipped && !result.request.required && result.before == nil { return true }
+            return result.receipt.outcome == .confirmed && result.before != nil && result.receipt.observed == result.before
+        }
     }
 
     public func requireSuccess() throws {
@@ -56,14 +81,14 @@ public struct LightReport: Equatable, Sendable {
 
     public func restoreChanges(current: LightBaseline) throws -> [SceneLight] {
         try results.compactMap { result -> SceneLight? in
-            guard result.receipt.outcome == .confirmed, let before = result.before,
+            let patch = result.restoration
+            guard !patch.isEmpty, let before = result.before,
                   let after = result.receipt.observed else { return nil }
             let role = result.request.role
             guard try current.endpoint(for: role) == after, before.session == after.session else {
                 throw LightingError("The light changed since the scene was applied.")
             }
-            let patch = result.request.change.previousValues(in: before.reading)
-            return patch.isEmpty ? nil : .init(role: role, change: patch)
+            return .init(role: role, change: patch)
         }
     }
 }

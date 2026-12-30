@@ -67,7 +67,7 @@ func sceneSettingTitle(_ key: String) -> String {
 
     var hasChanges: Bool {
         newLook != nil || confirmedCamera.keys.contains { original.camera[$0] != nil } ||
-        lights?.results.contains { $0.receipt.outcome == .confirmed && $0.receipt.observed != nil } == true
+        lights?.hasRestorableChanges == true
     }
 
     func previous(_ d: Director) throws -> Recipe {
@@ -182,6 +182,7 @@ extension Director {
         let plan = try recipe.sceneLights.isEmpty ? nil : lighting.plan(recipe.sceneLights)
         let journal = SceneRecovery(self, name: recipe.name)
         let restoring = checked.recoveryID != nil
+        let earlier = sceneRecovery
         busy = restoring ? "Restoring settings" : "Applying \(recipe.name)"
         sceneRecovery = nil
         defer {
@@ -201,6 +202,12 @@ extension Director {
             result.append("\(sceneSettingTitle(key)) · \(expected)")
         }
         if checked.includesGrade { result.append("Look · \(frames.grade.rawValue)") }
+        // Reapplying the same setup should leave its original restore available.
+        // Never revive it after a failed operation, stale session or uncertain reply.
+        if !restoring, journal.confirmedCamera.isEmpty, journal.newLook == nil, journal.lights?.isUnchanged != false,
+           let earlier, (try? earlier.previous(self)) != nil {
+            sceneRecovery = earlier
+        }
         return result
     }
 }

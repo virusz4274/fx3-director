@@ -80,6 +80,33 @@ import StudioCore
     #expect(throws: LightingError.self) { try report.restorePlan(current: rig.now) }
 }
 
+@MainActor @Test func lightingRestoreUsesOnlyChangedFieldsAndDevices() async throws {
+    let rig = FixtureRig()
+    let requests = [
+        SceneLight(role: "key", change: .init(brightness: 35, colour: .white(5500))),
+        SceneLight(role: "background", change: rig.background.value),
+        SceneLight(role: "fill", change: .init(brightness: 10), required: false)
+    ]
+    let report = await rig.apply(try ScenePlanner.plan(requests, current: rig.now))
+    #expect(report.hasRestorableChanges && !report.isUnchanged)
+    let again = await rig.apply(try ScenePlanner.plan(requests, current: rig.now))
+    #expect(!again.hasRestorableChanges && again.isUnchanged)
+    rig.background.connected = false
+    #expect(try report.restoreChanges(current: rig.now) == [.init(role: "key", change: .init(brightness: 20))])
+    rig.key.generation += 1
+    #expect(throws: LightingError.self) { try report.restoreChanges(current: rig.now) }
+}
+
+@MainActor @Test func lightingRestoreKeepsExplicitPowerOffWhenRestoringBrightness() async throws {
+    let rig = FixtureRig()
+    rig.background.value.power = false
+    let request = SceneLight(role: "background", change: .init(power: false, brightness: 40))
+    let report = await rig.apply(try ScenePlanner.plan([request], current: rig.now))
+    #expect(try report.restoreChanges(current: rig.now) == [
+        .init(role: "background", change: .init(power: false, brightness: 20))
+    ])
+}
+
 @MainActor @Test func lightingNoWritesOnInvalidRequiredRoles() throws {
     let rig = FixtureRig()
     let key = rig.scene[0]
@@ -141,6 +168,7 @@ import StudioCore
     #expect(rig.background.writes.isEmpty)
     rig.key.outcome = .acknowledged
     let report = await rig.apply(try ScenePlanner.plan(rig.scene, current: rig.now))
+    #expect(!report.hasRestorableChanges && !report.isUnchanged)
     #expect(report.results.first?.receipt.outcome == .acknowledged)
     #expect(throws: LightingError.self) { try report.requireSuccess() }
     #expect(rig.background.writes.isEmpty)

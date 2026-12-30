@@ -186,7 +186,7 @@ import StudioCore
         let result = await plan.apply(current: { self.baseline }, locked: { self.isLocked() || self.closed },
                                       sessionFor: session)
         // Named scenes own a combined camera, lighting and look recovery.
-        if !result.results.isEmpty { previousScene = rememberLights ? result : nil }
+        if !result.isUnchanged { previousScene = rememberLights ? result : nil }
         return result
     }
 

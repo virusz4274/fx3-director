@@ -150,6 +150,55 @@ import Testing
     }
 }
 
+@Test @MainActor func repeatingScenePreservesRealRestoreAndIgnoresUnchangedLamp() async throws {
+    try await withSceneRig { d, key, back in
+        var recipe = d.currentRecipe(name: "Repeated setup")
+        recipe.camera = ["iso": "400"]
+        recipe.grade = .film
+        recipe.lights = [.init(role: "key", change: .init(brightness: 35, colour: .white(4500))),
+                         .init(role: "background", change: back.reading)]
+        _ = try await d.applyScene(d.review(recipe, includesGrade: true))
+        let first = try #require(d.sceneRecovery)
+        _ = try await d.applyScene(d.review(recipe, includesGrade: true))
+        #expect(d.sceneRecovery === first)
+        back.connected = false
+        recipe.lights = []
+        _ = try await d.applyScene(d.review(recipe, includesGrade: true))
+        #expect(d.sceneRecovery === first)
+        let restore = try d.reviewRecovery()
+        #expect(restore.recipe.sceneLights == [.init(role: "key", change: .init(brightness: 20))])
+        _ = try await d.applyScene(restore)
+        #expect(d.camera.value(.iso) == "Auto" && d.frames.grade == .off)
+        #expect(key.reading.brightness == 20 && d.sceneRecovery == nil)
+    }
+}
+
+@Test @MainActor func uncertainSceneDoesNotReviveEarlierRestore() async throws {
+    try await withSceneRig { d, key, _ in
+        var recipe = d.currentRecipe(name: "Repeated light")
+        recipe.camera = [:]
+        recipe.lights = [.init(role: "key", change: .init(brightness: 30))]
+        _ = try await d.applyScene(d.review(recipe, includesGrade: false))
+        #expect(d.sceneRecovery != nil)
+        key.fail = true
+        await #expect(throws: LightingError.self) { try await d.applyScene(d.review(recipe, includesGrade: false)) }
+        #expect(d.sceneRecovery == nil)
+    }
+}
+
+@Test @MainActor func applyingIdenticalQuickSetTwiceKeepsLightRestore() async throws {
+    try await withSceneRig { d, key, _ in
+        var recipe = d.currentRecipe(name: "Repeated quick set")
+        recipe.camera = [:]
+        recipe.lights = [.init(role: "key", change: .init(brightness: 30))]
+        try await d.apply(recipe)
+        try await d.apply(recipe)
+        #expect(d.lighting.canRestore && key.reading.brightness == 30)
+        await d.lighting.restore()
+        #expect(key.reading.brightness == 20 && !d.lighting.canRestore)
+    }
+}
+
 @Test(arguments: [false, true]) @MainActor func partialSceneRecoveryChecksReadback(interveningEdit: Bool) async throws {
     try await withSceneRig { d, key, back in
         var recipe = d.currentRecipe(name: "Partial")
