@@ -32,6 +32,11 @@ private struct FujiBody {
     let operations: Set<UInt16>
     let properties: Set<UInt16>
 
+    var hasStandbyChecks: Bool { properties.isSuperset(of: [0xD22E, 0xD284]) }
+    var canSetISO: Bool {
+        hasStandbyChecks && properties.contains(FujiField.iso.rawValue) && operations.isSuperset(of: [0x1014, 0x1016])
+    }
+
     init(_ data: Data) throws {
         var p = FujiReader(data)
         _ = try p.take(UInt16.self)
@@ -131,9 +136,32 @@ extension TetherModel {
         var values = [CameraReadout]()
         for field in FujiField.allCases where body.properties.contains(field.rawValue) {
             let data = try await usb.send(0x1015, [UInt32(field.rawValue)]).data
-            values.append(CameraReadout(id: String(describing: field), title: field.title, value: try field.label(data)))
+            var row = CameraReadout(id: String(describing: field), title: field.title, value: try field.label(data))
+            if field == .iso, body.canSetISO {
+                // A locked or unfamiliar descriptor leaves the rest of the panel usable.
+                row.choices = (try? await FujiISO(usb: usb).options()) ?? []
+            }
+            values.append(row)
         }
         return values
+    }
+
+    // Extra guards observed in movie standby. These values alone cannot prove
+    // recording has stopped. The caller also asks the user to confirm standby.
+    static func checkStandby(_ usb: any TetherTransport) async throws {
+        let status = try await usb.send(0x1015, [0xD22E]).data
+        let elapsed = try await usb.send(0x1015, [0xD284]).data
+        var timer = FujiReader(elapsed)
+        guard status == Data([1, 0]), try timer.string() == "00:00:00", timer.index == elapsed.count else {
+            throw TetherError("Check that the X-S20 is in movie standby with recording stopped.")
+        }
+    }
+
+    func set(_ field: CameraReadout, to requested: String) async throws -> String {
+        guard body?.canSetISO == true, field.id == "iso", field.choices.contains(requested) else {
+            throw TetherError("That setting is read-only.")
+        }
+        return try await FujiISO(usb: usb).set(requested, expecting: field.value)
     }
 
     func close() async throws {

@@ -61,8 +61,30 @@ struct CameraSettingLabel: View {
             if controller.phase == .ready {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 16)], alignment: .leading, spacing: 18) {
                     ForEach(controller.values) { field in
-                        CameraSettingLabel(field: field)
+                        if field.choices.isEmpty {
+                            CameraSettingLabel(field: field)
+                        } else {
+                            Menu {
+                                ForEach(field.choices, id: \.self) { choice in
+                                    Button(choice) { controller.propose(field, to: choice) }
+                                        .disabled(choice == field.value)
+                                }
+                            } label: { CameraSettingLabel(field: field) }
+                            .menuStyle(.button).disabled(controller.applying)
+                        }
                     }
+                }
+                if let edit = controller.proposal {
+                    HStack {
+                        Text("\(edit.field.title)  \(edit.field.value) → \(edit.target)").monospacedDigit()
+                        Spacer()
+                        Button("Cancel") { controller.cancelEdit() }
+                        Button("Apply in standby") { controller.confirmStandby() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Text("Confirm the camera is in movie standby before applying.").font(.caption)
+                } else if controller.applying {
+                    Text("Checking the new value…")
                 }
             } else {
                 Text(model.setup).lineSpacing(4).fixedSize(horizontal: false, vertical: true)

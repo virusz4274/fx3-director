@@ -9,6 +9,12 @@ The USB Camera window supports the Fujifilm X-S20 with firmware 3.30. It uses ma
 
 Check recording on the camera itself. This window cannot start, stop or confirm SD recording. The FX3 director and recording controls in the main window remain separate.
 
+## Changing movie ISO
+
+Choose ISO from the menu, check that the camera is in movie standby and click **Apply in standby**. The other six settings are read-only. Choices come from the camera. Switching mode or locking ISO can make the menu unavailable. The camera retains the new value when you disconnect.
+
+The app checks the current value and writable choices again before sending one change. It also compares two values observed in standby. These cannot establish recording status. The panel reads ISO back from the camera. If the connection drops or verification fails, check the value on the body before continuing.
+
 ## Development
 
 Run the regular build and offline checks. To exercise the window without a camera, run the demo from the repository root.

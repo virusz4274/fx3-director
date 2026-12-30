@@ -9,6 +9,7 @@ extension Tests {
         }
         checkTetherUSB(check)
         await checkFujiCamera(check)
+        await checkFujiISO(check)
 
         let demo = TetherController()
         var created = false
@@ -17,6 +18,20 @@ extension Tests {
         demo.connect(model, demo: false)
         for _ in 0..<100 where demo.phase == .connecting { try? await Task.sleep(for: .milliseconds(5)) }
         check("Demo never creates the hardware driver", demo.demo && !created && demo.values.count == 7)
+        if let iso = demo.values.first(where: { $0.id == "iso" }) {
+            demo.propose(iso, to: "401")
+            check("Unlisted ISO cannot be queued", demo.proposal == nil)
+            demo.propose(iso, to: "400")
+            check("Selection waits for standby confirmation", demo.proposal != nil && !demo.applying)
+            demo.cancelEdit()
+            demo.confirmStandby()
+            check("Cancelled edit stays cancelled", !demo.applying)
+            demo.propose(iso, to: "400")
+            demo.confirmStandby()
+            for _ in 0..<100 where demo.applying { try? await Task.sleep(for: .milliseconds(5)) }
+            demo.propose(iso, to: "200")
+            check("Verified refresh invalidates stale menu", demo.values.first?.value == "400" && demo.proposal == nil)
+        } else { check("Demo offers ISO", false) }
         await demo.shutdown()
         check("Closing clears the panel", demo.phase == .idle && demo.values.isEmpty && !demo.demo)
 
