@@ -16,7 +16,15 @@ struct CameraReadout: Identifiable, Equatable {
     func stop() async throws
 }
 
+@MainActor protocol CameraMovie {
+    func elapsed() async throws -> Int
+    func available() async throws -> Bool
+    func start() async throws -> Int
+    func stop() async throws
+}
+
 @MainActor protocol TetherCamera: AnyObject {
+    var movie: (any CameraMovie)? { get }
     var preview: (any CameraStream)? { get }
     func open() async throws
     func readings() async throws -> [CameraReadout]
@@ -25,6 +33,7 @@ struct CameraReadout: Identifiable, Equatable {
 }
 
 extension TetherCamera {
+    var movie: (any CameraMovie)? { nil }
     var preview: (any CameraStream)? { nil }
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {

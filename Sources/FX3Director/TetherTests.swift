@@ -10,6 +10,9 @@ extension Tests {
         checkTetherUSB(check)
         await checkFujiCamera(check)
         await checkFujiISO(check)
+        await checkFujiExposure(check)
+        await checkFujiStatus(check)
+        await checkFujiMovie(check)
         await checkFujiPreview(check)
 
         let demo = TetherController()

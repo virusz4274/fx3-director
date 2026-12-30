@@ -22,20 +22,26 @@ import ImageIO
         busy = true
         defer { finishOperation() }
         try await FujiCamera.checkStandby(usb)
+        try await Self.checkIdle(usb)
+        try Task.checkCancellation()
+        guard stopping == nil else { throw CancellationError() }
+        // ImageCaptureCore can renumber transactions. Stop needs the camera's reply ID.
+        startID = try await usb.send(0x101C, [0, 0]).id
+        readFailed = false
+    }
+
+    /// A previous session can leave an occupied slot even after reconnect.
+    /// Never adopt or release it, and never begin a movie over it.
+    static func checkIdle(_ usb: any TetherTransport) async throws {
         let data = try await usb.send(0x1004).data
         var reader = FujiReader(data)
         let stores = try reader.array(UInt32.self)
         guard reader.index == data.count, stores.contains(Self.store) else {
             throw TetherError("The X-S20 preview buffer is unavailable. Check USB tethering mode.")
         }
-        guard try await !frameReady() else {
-            throw TetherError("Stop the other X-S20 preview before starting this one.")
+        guard try await !frameReady(usb) else {
+            throw TetherError("The X-S20 preview buffer is busy. Close other tethering apps. If the camera is idle and the card light is off, restart the camera.")
         }
-        try Task.checkCancellation()
-        guard stopping == nil else { throw CancellationError() }
-        // ImageCaptureCore can renumber transactions. Stop needs the camera's reply ID.
-        startID = try await usb.send(0x101C, [0, 0]).id
-        readFailed = false
     }
 
     func next() async throws -> CGImage? {
@@ -53,7 +59,7 @@ import ImageIO
     }
 
     private func readFrame() async throws -> CGImage? {
-        guard try await frameReady() else { return nil }
+        guard try await Self.frameReady(usb) else { return nil }
         let info = try await usb.send(0x1008, [Self.slot]).data
         var reader = FujiReader(info)
         guard try reader.take(UInt32.self) == Self.store,
@@ -75,7 +81,7 @@ import ImageIO
         return image
     }
 
-    private func frameReady() async throws -> Bool {
+    private static func frameReady(_ usb: any TetherTransport) async throws -> Bool {
         let data = try await usb.send(0x1007, [Self.store, 0, 0]).data
         guard data.count == 4 || data.count == 8 else { throw Self.invalidFrame }
         var reader = FujiReader(data)
@@ -121,7 +127,7 @@ import ImageIO
             guard let id = startID else { return }
             defer { startID = nil; previous = nil }
             _ = try await usb.send(0x1018, [id])
-            guard try await !frameReady() else {
+            guard try await !Self.frameReady(usb) else {
                 throw TetherError("The X-S20 preview buffer is still in use. Reconnect the camera.")
             }
         }

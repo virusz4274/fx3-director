@@ -6,7 +6,7 @@ The USB Camera window supports the Fujifilm X-S20 with firmware 3.30. It uses ma
 2. Close other tethering apps. Connect one X-S20 by USB while the camera is off. Power on, leave the menus closed and stay in movie standby.
 3. In FX3 Director choose **Window → USB Camera** or click **Fujifilm X-S20** on the connection screen. To open only this window, double-click **USB Camera.command**. This launch skips the Sony session, lights, OBS, microphone and AI director.
 4. Click **Connect**. macOS may request **Removable Volumes** access for the USB camera. If the connection times out while the prompt is open, finish the prompt and click **Connect** again. You can review the choice under **System Settings → Privacy & Security → Files & Folders → FX3 Director**. Locally signed builds may prompt again after a rebuild.
-5. The window refreshes ISO, aperture, shutter, white balance, temperature, exposure compensation and exposure mode. A dash means the value is unknown. Click **Disconnect** before switching to another tethering app.
+5. The window refreshes ISO, aperture, shutter, white balance, temperature, exposure compensation, exposure mode, focus mode, film simulation, battery and remaining movie time. A dash means the value is unknown. Click **Disconnect** before switching to another tethering app.
 
 Check recording on the camera itself. This window cannot start, stop or confirm SD recording. The FX3 director and recording controls in the main window remain separate.
 
@@ -14,17 +14,21 @@ Disconnect closes the camera session. macOS keeps the local device list availabl
 
 ## USB preview
 
-Click **Start preview** in movie standby. The entire frame fits in the window. The resolution and frame rate describe the preview feed. This does not establish recording quality or status. Click **Stop preview** to leave the settings connected. A confirmed ISO change pauses preview and resumes it after readback.
+Click **Start preview** in movie standby. The entire frame fits in the window. The resolution and frame rate describe the preview feed. This does not establish recording quality or status. Click **Stop preview** to leave the settings connected. A confirmed setting change pauses preview and resumes it after readback.
 
-The window keeps frames in memory. It does not route them to the FX3 colour pipeline, AI director or OBS. The X-S20 can deliver a 640 × 480 JPEG with black bars. The window hides stale frames after two seconds. Operation during SD recording, simultaneous HDMI and other firmware versions remain unverified.
+The window keeps frames in memory. It does not route them to the FX3 colour pipeline, AI director or OBS. The X-S20 can deliver a 640 × 480 JPEG with black bars. The window hides stale frames after two seconds. Stop preview before using REC on the body. In hardware tests, concurrent preview interfered with stopping a recording. Simultaneous HDMI monitoring and other firmware versions remain unverified.
 
-## Changing movie ISO
+## Changing movie settings
 
-Choose ISO from the menu, check that the camera is in movie standby and click **Apply in standby**. The other six settings are read-only. Choices come from the camera. Switching mode or locking ISO can make the menu unavailable. The camera retains the new value when you disconnect.
+Choose a setting with a menu, check that the camera is in movie standby and click **Apply in standby**. Select Kelvin white balance before adjusting temperature. Battery and remaining time are read-only. Choices come from the camera. Switching mode or locking ISO can make the menu unavailable. The camera retains the new value when you disconnect.
 
-The app checks the current value and writable choices again before sending one change. It also compares two values observed in standby. These cannot establish recording status. The panel reads ISO back from the camera. If the connection drops or verification fails, check the value on the body before continuing.
+The app checks the current value and writable choices again before sending one change. It also compares two values observed in standby. These cannot establish recording status. The panel reads the setting back from the camera. If the connection drops or verification fails, check the value on the body before continuing.
+
+Hardware tests on firmware 3.30 verified changes and restoration for ISO, aperture, shutter, Kelvin temperature and white balance. Changes to compensation, exposure mode, focus mode and film simulation still need hardware verification.
 
 ## Development
+
+The optional movie driver verifies the camera timer on start and stop. It requires a stable zero timer and an empty preview buffer before starting. The timer cannot prove file quality. Command reference [mikefsq/ptp](https://github.com/mikefsq/ptp/blob/main/fuji/capture.go).
 
 Run the regular build and offline checks. To exercise the window without a camera, run the demo from the repository root.
 

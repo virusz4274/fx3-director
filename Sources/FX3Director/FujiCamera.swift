@@ -36,8 +36,8 @@ private struct FujiBody {
     var canPreview: Bool {
         hasStandbyChecks && operations.isSuperset(of: [0x1004, 0x1007, 0x1008, 0x1009, 0x100B, 0x1018, 0x101C])
     }
-    var canSetISO: Bool {
-        hasStandbyChecks && properties.contains(FujiField.iso.rawValue) && operations.isSuperset(of: [0x1014, 0x1016])
+    var canWrite: Bool {
+        hasStandbyChecks && operations.isSuperset(of: [0x1014, 0x1016])
     }
 
     init(_ data: Data) throws {
@@ -65,7 +65,7 @@ private struct FujiBody {
     }
 }
 
-private enum FujiField: UInt16, CaseIterable {
+enum FujiField: UInt16, CaseIterable {
     case iso = 0xD242, aperture = 0xD240, shutter = 0xD241, whiteBalance = 0xD26C
     case kelvin = 0xD26F, compensation = 0xD243, program = 0x500E
 
@@ -103,7 +103,7 @@ private enum FujiField: UInt16, CaseIterable {
         case .kelvin: text = "\(try p.take(UInt16.self)) K"
         case .program:
             let value = try p.take(UInt16.self)
-            text = [1: "Manual", 2: "Program", 3: "Aperture priority", 4: "Shutter priority"][value] ?? ""
+            text = [1: "Manual", 6: "Program", 3: "Aperture priority", 4: "Shutter priority"][value] ?? ""
         case .compensation: text = String(format: "%+.2f EV", Double(try p.take(Int16.self)) / 1000)
         }
         guard p.index == data.count else { throw FujiReader.invalid }
@@ -120,6 +120,7 @@ extension TetherModel {
 @MainActor final class FujiCamera: TetherCamera {
     private let usb: any TetherConnection
     private var body: FujiBody?
+    private(set) var movie: (any CameraMovie)?
     private(set) var preview: (any CameraStream)?
 
     convenience init() { self.init(usb: TetherUSB(vendor: 0x04CB, product: 0x02F7)) }
@@ -130,6 +131,10 @@ extension TetherModel {
         do {
             let verified = try FujiBody(await usb.send(0x1001).data)
             body = verified
+            if verified.canWrite, verified.operations.isSuperset(of: [0x1004, 0x1007, 0x100E]),
+               verified.properties.isSuperset(of: [0xD208, 0xD285]) {
+                movie = FujiMovie(usb: usb)
+            }
             if verified.canPreview { preview = FujiPreview(usb: usb) }
         } catch {
             try? await usb.close()
@@ -143,12 +148,16 @@ extension TetherModel {
         for field in FujiField.allCases where body.properties.contains(field.rawValue) {
             let data = try await usb.send(0x1015, [UInt32(field.rawValue)]).data
             var row = CameraReadout(id: String(describing: field), title: field.title, value: try field.label(data))
-            if field == .iso, body.canSetISO {
+            if field == .iso, body.canWrite {
                 // A locked or unfamiliar descriptor leaves the rest of the panel usable.
                 row.choices = (try? await FujiISO(usb: usb).options()) ?? []
+            } else if body.canWrite, field != .kelvin || body.properties.contains(FujiField.whiteBalance.rawValue) {
+                row.choices = (try? await FujiExposure(usb: usb).choices(row.id, current: row.value)) ?? []
             }
             values.append(row)
         }
+        let status = FujiStatus(usb: usb, properties: body.properties, canWrite: body.canWrite)
+        values += try await status.readings()
         return values
     }
 
@@ -164,15 +173,25 @@ extension TetherModel {
     }
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {
-        guard preview?.active != true, body?.canSetISO == true, field.id == "iso", field.choices.contains(requested) else {
+        guard preview?.active != true, let body, body.canWrite, field.choices.contains(requested) else {
             throw TetherError("That setting is read-only.")
         }
-        return try await FujiISO(usb: usb).set(requested, expecting: field.value)
+        if field.id == "focus" || field.id == "filmSimulation" {
+            return try await FujiStatus(usb: usb, properties: body.properties, canWrite: body.canWrite)
+                .set(field, to: requested)
+        }
+        guard let key = FujiField.allCases.first(where: { String(describing: $0) == field.id }),
+              body.properties.contains(key.rawValue),
+              key != .kelvin || body.properties.contains(FujiField.whiteBalance.rawValue) else {
+            throw TetherError("The camera did not advertise that property.")
+        }
+        if key == .iso { return try await FujiISO(usb: usb).set(requested, expecting: field.value) }
+        return try await FujiExposure(usb: usb).set(field, to: requested)
     }
 
     func close() async throws {
         body = nil
-        defer { preview = nil }
+        defer { preview = nil; movie = nil }
         do { try await preview?.stop() }
         catch {
             try? await usb.close()
