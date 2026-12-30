@@ -170,10 +170,13 @@ enum Slot: String, CaseIterable, Identifiable {
         do {
             if let archive = try store.load(Archive.self) {
                 guard archive.version == 2 else { throw CameraError("Unsupported sets version.") }
+                try Self.validateSlots(archive.recipes)
                 recipes = archive.recipes
             } else if let old = try legacy.load([String: Recipe].self) {
-                recipes = old.mapValues(\.portable)
-                try save(recipes)
+                try Self.validateSlots(old)
+                let migrated = old.mapValues(\.portable)
+                try save(migrated)
+                recipes = migrated
             }
         } catch {
             available = false
@@ -183,6 +186,12 @@ enum Slot: String, CaseIterable, Identifiable {
 
     func restorePreference() {
         day = defaults?.object(forKey: Self.dayKey) as? Bool ?? Slot.isDay(Date())
+    }
+
+    private static func validateSlots(_ recipes: [String: Recipe]) throws {
+        guard recipes.keys.allSatisfy({ Slot(rawValue: $0) != nil }) else {
+            throw CameraError("Unknown Quick Set slot.")
+        }
     }
 
     private func save(_ updated: [String: Recipe]) throws {

@@ -68,6 +68,37 @@ private func personalSet() -> Recipe {
     #expect(try FileManager.default.contentsOfDirectory(atPath: pictures.path) == [url.lastPathComponent])
 }
 
+@MainActor @Test(arguments: [true, false])
+func unknownQuickSetSlotsBlockFactoryFallbackAndPreserveArchives(legacy: Bool) throws {
+    struct Archive: Encodable {
+        let version = 2
+        let recipes: [String: Recipe]
+    }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let old = directory.appendingPathComponent("sets.json")
+    let current = directory.appendingPathComponent("sets.v2.json")
+    let malformed = ["Day 1 ": personalSet(), Slot.night1.rawValue: personalSet()]
+    // A malformed current archive must also take precedence over a valid older copy.
+    let oldData = try JSONEncoder().encode(legacy ? malformed : [Slot.day1.rawValue: personalSet()])
+    let currentData = try JSONEncoder().encode(Archive(recipes: malformed))
+    try oldData.write(to: old)
+    if !legacy { try currentData.write(to: current) }
+
+    let sets = Sets(directory: directory, pictureDirectory: directory)
+    #expect(!sets.available && sets.problem != nil && sets.recipes.isEmpty)
+    #expect(throws: CameraError.self) { try sets.recipe(for: .day1) }
+    sets.request(.day1, recipe: Recipe.day[1])
+    #expect(sets.pending == nil)
+    #expect(try Data(contentsOf: old) == oldData)
+    if legacy {
+        #expect(!FileManager.default.fileExists(atPath: current.path))
+    } else {
+        #expect(try Data(contentsOf: current) == currentData)
+    }
+}
+
 @MainActor @Test func staleQuickSetConfirmationKeepsNewerSlotsAndFirstSave() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
