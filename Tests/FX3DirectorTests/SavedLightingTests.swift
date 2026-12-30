@@ -3,6 +3,23 @@ import StudioCore
 import Testing
 @testable import FX3Director
 
+/// Exercise failed readback one key at a time in an isolated preferences suite.
+final class RejectingLightingDefaults: UserDefaults {
+    var rejectedKey: String?
+
+    override func set(_ value: Any?, forKey key: String) {
+        if rejectedKey != key { super.set(value, forKey: key) }
+    }
+
+    override func set(_ value: Int, forKey key: String) {
+        if rejectedKey != key { super.set(value, forKey: key) }
+    }
+
+    override func removeObject(forKey key: String) {
+        if rejectedKey != key { super.removeObject(forKey: key) }
+    }
+}
+
 private final class SavedStrip: WLEDTransport {
     var mac: String
     var timeout = false, loseReadback = false
@@ -22,6 +39,46 @@ private final class SavedStrip: WLEDTransport {
     }
     func write(_ body: Data) async throws { writes += 1 }
     func close() { closed = true }
+}
+
+@MainActor @Test func lightingWLEDFailedSavesKeepLastVerifiedListAndBlockStaleReconnect() async throws {
+    let suite = "SavedLights.\(UUID())"
+    let prefs = try #require(RejectingLightingDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let saved = SavedWLED(id: DeviceID("wled.000000000001"), address: "192.168.1.22")
+    var attempts = 0
+    func studio() -> StudioLighting {
+        StudioLighting(amaran: Amaran(), demo: false, defaults: prefs) { _ in
+            attempts += 1
+            return WLEDController(transport: SavedStrip("000000000001"))
+        }
+    }
+
+    prefs.rejectedKey = SavedWLED.key
+    let first = studio()
+    await first.connectWLED(address: saved.address)
+    #expect(first.wledStorageProblem != nil && first.savedWLED.isEmpty)
+    #expect(!first.endpoints.isEmpty && prefs.object(forKey: SavedWLED.key) == nil)
+    first.shutdown()
+
+    prefs.rejectedKey = nil
+    prefs.set(try JSONEncoder().encode([saved]), forKey: SavedWLED.key)
+    prefs.rejectedKey = SavedWLED.key
+    let moved = studio()
+    await moved.connectWLED(address: "192.168.1.23")
+    #expect(moved.savedWLED == [saved] && moved.wledStorageProblem != nil)
+    moved.disconnect(try #require(moved.wled.first))
+    await moved.reconnectWLED(saved)
+    #expect(!moved.canConnectWLED && moved.endpoints.isEmpty && attempts == 2)
+    moved.shutdown()
+
+    let reopened = studio()
+    reopened.removeWLED(saved)
+    #expect(reopened.wledStorageProblem != nil && reopened.offlineWLED == [saved])
+    #expect(try SavedWLED.load(prefs) == [saved])
+    await reopened.reconnectWLED(saved)
+    #expect(attempts == 2)
+    reopened.shutdown()
 }
 
 @MainActor @Test func lightingWLEDRejectsChangedListsBeforeAndDuringConnection() async throws {
@@ -194,6 +251,7 @@ private final class SavedStrip: WLEDTransport {
     }
     #expect(studio.wledStorageProblem != nil && studio.savedWLED.isEmpty)
     await studio.connectWLED(address: "192.168.1.22")
+    #expect(!studio.endpoints.isEmpty && studio.savedWLED.isEmpty)
     #expect(prefs.data(forKey: SavedWLED.key) == data)
     studio.shutdown()
 }

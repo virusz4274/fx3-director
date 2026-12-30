@@ -12,12 +12,24 @@ import StudioCore
     var profileBusy: @MainActor () -> Bool = { false }
     @Published private var equipment = EquipmentProfiles()
     @Published private(set) var profileProblem: String?
+    /// The stored selection, camera pin and light permissions form one setup.
+    /// Recheck it when using a profile, including after asynchronous work.
+    var profileFreshnessProblem: String? {
+        guard let defaults else { return nil }
+        if let profileProblem { return profileProblem }
+        guard defaults.lightingMatches(EquipmentProfiles.key, expected: equipment) else {
+            return EquipmentProfiles.changedMessage
+        }
+        return nil
+    }
     var activeProfile: EquipmentProfile { equipment.active }
     var profiles: [EquipmentProfile] { equipment.all }
     var bindings: [String: LightBinding] { activeProfile.bindings }
     @Published private(set) var wled: [WLEDController] = []
     @Published private(set) var savedWLED: [SavedWLED] = []
     @Published private(set) var wledStorageProblem: String?
+    private var temporaryWLEDOnly = false
+    var canConnectWLED: Bool { wledStorageProblem == nil || temporaryWLEDOnly }
     private let makeWLED: @MainActor (String) throws -> WLEDController
     var offlineWLED: [SavedWLED] {
         savedWLED.filter { item in !wled.contains { $0.identity == item.id } }
@@ -46,10 +58,14 @@ import StudioCore
             }, defaults: demo ? nil : defaults)
         }
         do { savedWLED = try SavedWLED.load(self.defaults) }
-        catch { wledStorageProblem = "Couldn’t read saved WLED controllers. The list is unchanged. New connections are temporary." }
+        catch {
+            // No cached addresses to reuse. Explicitly typed addresses can still be tried.
+            temporaryWLEDOnly = true
+            wledStorageProblem = "Couldn’t read saved WLED controllers. The list is unchanged. New connections are temporary."
+        }
         do { equipment = try EquipmentProfiles.load(self.defaults) }
         catch {
-            profileProblem = "Could not read equipment profiles. The saved data was left unchanged."
+            profileProblem = (error as? LightingError)?.message ?? "Could not read equipment profiles. The saved data was left unchanged."
             status = profileProblem ?? ""
         }
         register(ledlyd)
@@ -76,8 +92,7 @@ import StudioCore
     var endpoints: [LightEndpoint] { sessions.flatMap(\.endpoints) }
     var baseline: LightBaseline {
         // Do not address hardware using roles or permissions superseded in another window.
-        let current = defaults?.lightingMatches(EquipmentProfiles.key, expected: equipment) ?? true
-        return .init(bindings: current ? bindings : [:], endpoints: endpoints)
+        .init(bindings: profileFreshnessProblem == nil ? bindings : [:], endpoints: endpoints)
     }
     func snapshot() -> [SceneLight] { baseline.snapshot() }
 
@@ -119,12 +134,12 @@ import StudioCore
     }
 
     var canEditProfiles: Bool {
-        !closed && profileProblem == nil && !isLocked() && !profileBusy() && active.isEmpty &&
+        !closed && profileFreshnessProblem == nil && !isLocked() && !profileBusy() && active.isEmpty &&
         pendingScenes == 0 && !connecting && !ledlyd.lamps.contains { $0.phase == .updating }
     }
 
     func changeProfile(_ change: EquipmentChange) throws {
-        guard canEditProfiles else { throw LightingError(profileProblem ?? "Equipment profiles are locked.") }
+        guard canEditProfiles else { throw LightingError(profileFreshnessProblem ?? "Equipment profiles are locked.") }
         var next = equipment
         try next.change(change)
         try next.save(defaults, replacing: equipment)
@@ -168,21 +183,26 @@ import StudioCore
             equipment = next
         } catch {
             // A failed save must never leave a revoked permission active here.
+            var revoked = false
             for (role, binding) in bindings where binding.allowsAI && updated[role]?.allowsAI != true {
                 equipment.active.bindings[role]?.allowsAI = false
+                revoked = true
             }
             status = error.localizedDescription
+            if revoked { status += " AI permission was turned off locally. Check it again after reopening." }
             profileProblem = status
         }
     }
 
     func plan(_ changes: [SceneLight], automated: Bool = false) throws -> LightPlan {
         guard !closed, !isLocked() else { throw LightingError("Light controls are locked.") }
+        if let problem = profileFreshnessProblem { throw LightingError(problem) }
         return try ScenePlanner.plan(changes, current: baseline, automated: automated)
     }
 
     func plan(_ proposals: [ProposedLight], baseline earlier: LightBaseline) throws -> LightPlan {
         guard !closed, !isLocked() else { throw LightingError("Light controls are locked.") }
+        if let problem = profileFreshnessProblem { throw LightingError(problem) }
         return try ScenePlanner.plan(proposals.map(\.request), current: baseline, automated: true, baseline: earlier)
     }
 
@@ -239,9 +259,11 @@ import StudioCore
     }
 
     private func currentWLEDList() -> Bool {
-        guard let defaults, wledStorageProblem == nil else { return true }
+        guard let defaults, !temporaryWLEDOnly else { return true }
+        guard canConnectWLED else { return false }
         guard defaults.lightingMatches(SavedWLED.key, expected: savedWLED, missing: []) else {
             status = "Saved WLED controllers changed elsewhere. Reopen the app to load the latest addresses."
+            wledStorageProblem = status
             return false
         }
         return true
@@ -254,6 +276,10 @@ import StudioCore
             return
         }
         defaults.set(data, forKey: SavedWLED.key)
+        guard defaults.data(forKey: SavedWLED.key) == data else {
+            wledStorageProblem = "Couldn’t verify the saved WLED controllers. Reopen the app to check the addresses."
+            return
+        }
         savedWLED = items
     }
 

@@ -122,6 +122,78 @@ import Testing
     #expect(rig.lamps.isEmpty && prefs.data(forKey: "LEDLYD.devices.v1") == invalid)
 }
 
+@MainActor @Test func lightingLEDLYDUnverifiedFirstSaveRemainsTemporary() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(RejectingLightingDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.rejectedKey = "LEDLYD.devices.v1"
+    let fixture = LampFixture(), rig = fixture.rig(prefs)
+    await rig.scan()
+    await rig.add(fixture.key)
+    let lamp = try #require(rig.selected)
+    #expect(lamp.reading != nil && !rig.isSaved(lamp) && rig.storageProblem != nil)
+    rig.disconnectAll()
+    #expect(rig.lamps.isEmpty && fixture.rig(prefs).lamps.isEmpty)
+    #expect(fixture.links.count == 1 && fixture.links.first?.writes == 0)
+}
+
+@MainActor @Test func lightingLEDLYDFailedMinimumSaveAndResetWarnWithoutWritingToLamp() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(RejectingLightingDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), rig = fixture.rig(prefs)
+    let key = "LEDLYD.minimumKelvin.\(fixture.key.id.uuidString)"
+    fixture.report[3] = 27
+    await rig.scan()
+    await rig.add(fixture.key)
+    let lamp = try #require(rig.selected)
+    prefs.rejectedKey = key
+    lamp.useReportedMinimum()
+    #expect(lamp.minimumProblem != nil && !lamp.minimumIsSaved)
+    #expect(lamp.kelvinRange.lowerBound == 2500 && prefs.object(forKey: key) == nil)
+
+    rig.disconnectAll()
+    prefs.rejectedKey = nil
+    prefs.set(2700, forKey: key)
+    prefs.rejectedKey = key
+    rig.reconnect(lamp)
+    let deadline = ContinuousClock.now + .seconds(1)
+    while lamp.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+    try #require(lamp.minimumIsSaved)
+    lamp.resetTemperatureRange()
+    #expect(lamp.minimumProblem != nil && !lamp.minimumIsSaved)
+    #expect(lamp.kelvinRange.lowerBound == 2500 && prefs.integer(forKey: key) == 2700)
+    #expect(fixture.links.allSatisfy { $0.writes == 0 })
+    rig.disconnectAll()
+}
+
+@MainActor @Test func lightingLEDLYDMalformedMinimumIsPreservedAtStartupAndWhileConnected() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), rig = fixture.rig(prefs)
+    let key = "LEDLYD.minimumKelvin.\(fixture.key.id.uuidString)"
+    fixture.report[3] = 27
+    prefs.set("2600", forKey: key)
+    await rig.scan()
+    await rig.add(fixture.key)
+    let lamp = try #require(rig.selected)
+    #expect(lamp.minimumProblem != nil && !lamp.minimumIsSaved && lamp.kelvinRange.lowerBound == 2500)
+    lamp.useReportedMinimum()
+    #expect(prefs.object(forKey: key) as? String == "2600")
+    rig.disconnectAll()
+    prefs.removeObject(forKey: key)
+    rig.reconnect(lamp)
+    let deadline = ContinuousClock.now + .seconds(1)
+    while lamp.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+    try #require(lamp.suggestedMinimum == 2700 && lamp.minimumProblem == nil)
+    prefs.set(2900, forKey: key)
+    lamp.useReportedMinimum()
+    #expect(lamp.minimumProblem != nil && !lamp.minimumIsSaved && prefs.integer(forKey: key) == 2900)
+    #expect(fixture.links.allSatisfy { $0.writes == 0 })
+    rig.disconnectAll()
+}
+
 @MainActor @Test func lightingLEDLYDStaleRangeChangesPreserveNewerMinimum() async throws {
     let suite = "LEDLYDTests.\(UUID())"
     let prefs = try #require(UserDefaults(suiteName: suite))
@@ -266,6 +338,30 @@ import Testing
     #expect(other.storageProblem != nil && other.selected === saved)
     #expect(fixture.rig(prefs).lamps.compactMap(\.device) == [fixture.key, fixture.fill])
     first.disconnectAll()
+}
+
+@MainActor @Test func lightingLEDLYDFailedRenamesPresetChangesAndRemovalKeepVerifiedValues() throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(RejectingLightingDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), library = LEDLYDPresets(defaults: prefs)
+    library.nickname(for: fixture.key).wrappedValue = "Softbox"
+    library.name = "Morning"
+    let report = try LEDLYDReport(fixture.report)
+    library.save(report)
+
+    prefs.rejectedKey = "LEDLYD.lightNames"
+    library.nickname(for: fixture.key).wrappedValue = "Window"
+    #expect(library.namesProblem != nil && library.name(for: fixture.key) == "Softbox")
+    prefs.rejectedKey = "LEDLYD.presets"
+    fixture.report[2] = 10
+    library.save(try LEDLYDReport(fixture.report))
+    #expect(library.presetsProblem != nil && library.values["Morning"] == report.setting)
+    let reopened = LEDLYDPresets(defaults: prefs)
+    reopened.remove("Morning")
+    #expect(reopened.presetsProblem != nil && reopened.values == library.values)
+    let final = LEDLYDPresets(defaults: prefs)
+    #expect(final.name(for: fixture.key) == "Softbox" && final.values == library.values)
 }
 
 @MainActor @Test func lightingLEDLYDConflictingNamesAndPresetsProtectNewerChoices() throws {

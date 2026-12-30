@@ -38,7 +38,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 12) {
             Label("Profiles stay on this Mac. Switching profiles leaves device settings unchanged.", systemImage: "info.circle")
                 .foregroundStyle(.secondary)
-            if let message = lighting.profileProblem ?? editor.problem {
+            if let message = lighting.profileFreshnessProblem ?? editor.problem {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
             } else if locked {
                 Text("Finish the current operation before changing profiles.").foregroundStyle(.secondary)

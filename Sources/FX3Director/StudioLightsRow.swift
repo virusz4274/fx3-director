@@ -27,6 +27,7 @@ extension StudioLighting {
 
     var body: some View {
         let endpoints = lighting.endpoints
+        let profileWarning = lighting.profileFreshnessProblem
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -46,8 +47,16 @@ extension StudioLighting {
                     .help("Reapply confirmed values from before the last lighting scene")
                     .disabled(locked)
             }
-            if !lighting.status.isEmpty {
+            if !lighting.status.isEmpty && lighting.status != profileWarning && lighting.status != lighting.wledStorageProblem {
                 Text(lighting.status).font(.callout).textSelection(.enabled)
+            }
+            if let profileWarning {
+                Label(profileWarning, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem = lighting.wledStorageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if let problem = lighting.ledlyd.storageProblem {
                 Label(problem, systemImage: "exclamationmark.triangle")
@@ -133,7 +142,7 @@ extension StudioLighting {
 
     private func reconnectButton(_ item: SavedWLED) -> some View {
         Button("Reconnect") { Task { await lighting.reconnectWLED(item) } }
-            .disabled(lighting.connecting || locked || lighting.isLocked())
+            .disabled(lighting.connecting || locked || lighting.isLocked() || lighting.wledStorageProblem != nil)
             .help("Check the saved WLED controller at \(item.address)")
     }
 
@@ -147,7 +156,8 @@ extension StudioLighting {
                 Button("Connect") {
                     let target = address.trimmingCharacters(in: .whitespaces)
                     Task { await lighting.connectWLED(address: target) }
-                }.disabled(lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty || locked || lighting.isLocked())
+                }.disabled(!lighting.canConnectWLED || lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty ||
+                           locked || lighting.isLocked())
             }
             if let problem = lighting.wledStorageProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -164,7 +174,7 @@ extension StudioLighting {
                     Spacer()
                     reconnectButton(item)
                     Button("Remove") { setup.removing = item }
-                        .disabled(lighting.connecting || locked || lighting.isLocked())
+                        .disabled(lighting.connecting || locked || lighting.isLocked() || lighting.wledStorageProblem != nil)
                 }
             }
             ForEach(lighting.wled) { controller in
@@ -182,7 +192,9 @@ extension StudioLighting {
                     }
                 }
             }
-            if !lighting.status.isEmpty { Text(lighting.status).font(.caption) }
+            if !lighting.status.isEmpty && lighting.status != lighting.wledStorageProblem {
+                Text(lighting.status).font(.caption)
+            }
         }.frame(width: 390).padding(16)
         .confirmationDialog("Remove the saved WLED controller?", isPresented: Binding(
             get: { setup.removing != nil }, set: { if !$0 { setup.removing = nil } }
@@ -223,6 +235,9 @@ extension StudioLighting {
                 }.font(.callout)
                 LEDLYDAdjustments(lamp: lamp, compact: true)
                     .disabled(locked || lighting.isLocked())
+                if let problem = lamp.minimumProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+                }
                 if let error = lamp.error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.callout)
                 }

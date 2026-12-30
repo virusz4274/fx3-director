@@ -89,6 +89,50 @@ import Testing
     func close() {}
 }
 
+@MainActor @Test func equipmentProfilesFailedWriteKeepsSelectionAndRevokesAIForThisSession() async throws {
+    let suite = "EquipmentTests.\(UUID())"
+    let prefs = try #require(RejectingLightingDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let studio = StudioLighting(amaran: Amaran(), demo: false, defaults: prefs)
+    defer { studio.shutdown() }
+    let lamp = ProfileLamp()
+    studio.register(lamp)
+    studio.bind("key", to: lamp.target.id)
+    studio.allowAI(true, for: "key")
+    let plan = try studio.plan([.init(role: "key", change: .init(brightness: 30))], automated: true)
+    let original = studio.activeProfile
+    prefs.rejectedKey = EquipmentProfiles.key
+    #expect(throws: LightingError.self) { try studio.changeProfile(.duplicate("Other studio")) }
+    #expect(studio.profiles == [original])
+    studio.allowAI(false, for: "key")
+    #expect(studio.profileFreshnessProblem != nil && !studio.canEditProfiles)
+    #expect(studio.bindings["key"]?.allowsAI == false && studio.baseline.bindings.isEmpty)
+    let report = await studio.apply(plan)
+    #expect(throws: LightingError.self) { try report.requireSuccess() }
+    #expect(lamp.writes == 0)
+    #expect(try EquipmentProfiles.load(prefs).active == original)
+}
+
+@MainActor @Test func equipmentProfilesCheckCameraPinAndSelectionAcrossWindows() throws {
+    let suite = "EquipmentTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let old = StudioLighting(amaran: Amaran(), demo: false, defaults: prefs)
+    let current = StudioLighting(amaran: Amaran(), demo: false, defaults: prefs)
+    defer { old.shutdown(); current.shutdown() }
+    #expect(old.profileFreshnessProblem == nil)
+    try current.changeProfile(.camera(.init(sourceID: "fixture", identity: "body")))
+    #expect(old.activeProfile.id == current.activeProfile.id)
+    #expect(old.profileFreshnessProblem != nil && !old.canEditProfiles)
+    try current.changeProfile(.camera(nil))
+    #expect(old.profileFreshnessProblem == nil)
+    try current.changeProfile(.duplicate("Other studio"))
+    #expect(old.activeProfile.id != current.activeProfile.id && old.profileFreshnessProblem != nil)
+    #expect(current.profileFreshnessProblem == nil)
+    #expect(StudioLighting(amaran: Amaran(), demo: true, defaults: prefs).profileFreshnessProblem == nil)
+    #expect(StudioLighting(amaran: Amaran(), demo: false, defaults: nil).profileFreshnessProblem == nil)
+}
+
 @MainActor @Test func equipmentProfilesRejectStaleWritersAndRevokeLocally() throws {
     let suite = "EquipmentTests.\(UUID())"
     let prefs = try #require(UserDefaults(suiteName: suite))

@@ -612,7 +612,13 @@ extension LEDLYDSetting {
                 next = current
             }
             next[key] = String(value.prefix(40))
-            self.defaults?.set(next, forKey: self.namesKey)
+            if let defaults = self.defaults {
+                defaults.set(next, forKey: self.namesKey)
+                guard defaults.object(forKey: self.namesKey) as? [String: String] == next else {
+                    self.namesProblem = "Couldn’t verify the saved light name. Reopen the app to check the names."
+                    return
+                }
+            }
             self.nicknames = next
         })
     }
@@ -640,6 +646,10 @@ extension LEDLYDSetting {
                 return
             }
             defaults.set(data, forKey: key)
+            guard defaults.data(forKey: key) == data else {
+                presetsProblem = "Couldn’t verify the saved presets. Reopen the app to check them."
+                return
+            }
         }
         values = next
     }

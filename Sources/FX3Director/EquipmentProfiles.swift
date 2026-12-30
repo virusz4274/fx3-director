@@ -40,6 +40,7 @@ enum EquipmentChange {
 struct EquipmentProfiles: Codable, Equatable {
     static let key = "StudioLighting.profiles.v1"
     static let legacyKey = "StudioLighting.roles.v1"
+    static let changedMessage = "Equipment profiles changed elsewhere. Reopen the app to load the latest assignments."
     var active = EquipmentProfile(id: UUID(), name: "My studio", bindings: [:])
     private var others: [EquipmentProfile] = []
     var all: [EquipmentProfile] {
@@ -69,9 +70,12 @@ struct EquipmentProfiles: Codable, Equatable {
         guard let defaults else { return }
         let data = try JSONEncoder().encode(self)
         guard defaults.lightingMatches(Self.key, expected: previous) else {
-            throw LightingError("Equipment profiles changed elsewhere. Reopen the app to load the latest assignments.")
+            throw LightingError(Self.changedMessage)
         }
         defaults.set(data, forKey: Self.key)
+        guard defaults.data(forKey: Self.key) == data else {
+            throw LightingError("Couldn’t verify the saved equipment profiles. Reopen the app to check the assignments.")
+        }
     }
 
     @MainActor private func validate() throws {

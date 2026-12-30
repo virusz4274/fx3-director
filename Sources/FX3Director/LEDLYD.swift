@@ -176,13 +176,22 @@ struct LEDLYDReport: Equatable {
     private func storeMinimum(_ next: Int?) -> Bool {
         guard let defaults, let minimumKey else { return true }
         guard minimumProblem == nil else { return false }
-        let stored = defaults.integer(forKey: minimumKey)
-        guard (Self.lowStops.contains(stored) ? stored : nil) == chosenMinimum else {
+        func matches(_ expected: Int?) -> Bool {
+            guard let raw = defaults.object(forKey: minimumKey) else { return expected == nil }
+            guard let stored = raw as? Int else { return false }
+            return stored == expected
+        }
+        guard matches(chosenMinimum) else {
             minimumProblem = "The saved minimum changed elsewhere. Reconnect this light to load it."
             return false
         }
         if let next { defaults.set(next, forKey: minimumKey) }
         else if chosenMinimum != nil { defaults.removeObject(forKey: minimumKey) }
+        else { return true }
+        guard matches(next) else {
+            minimumProblem = "Couldn’t verify the saved minimum. Reconnect this light to check its limit."
+            return false
+        }
         return true
     }
 
@@ -347,10 +356,13 @@ struct LEDLYDReport: Equatable {
     }
 
     private func restoreMinimum() {
-        if let minimumKey, let minimum = defaults?.integer(forKey: minimumKey), Self.lowStops.contains(minimum) {
-            chosenMinimum = minimum
-            kelvinRange = minimum...LEDLYDSetting.whiteTemperatures.upperBound
+        guard let minimumKey, let raw = defaults?.object(forKey: minimumKey) else { return }
+        guard let minimum = raw as? Int, Self.lowStops.contains(minimum) else {
+            minimumProblem = "Couldn’t read this light’s saved minimum. The stored value is unchanged."
+            return
         }
+        chosenMinimum = minimum
+        kelvinRange = minimum...LEDLYDSetting.whiteTemperatures.upperBound
     }
 
     func connect(_ device: LEDLYDDevice) async {
