@@ -1,8 +1,8 @@
 import AppKit
 import StudioCore
 
-private struct AdvisorPreferences: Codable {
-    struct Choice: Codable {
+private struct AdvisorPreferences: Codable, Equatable {
+    struct Choice: Codable, Equatable {
         var modelID: String?
         var efforts = [String: String]()
         var permissions = AIPermissions()
@@ -73,18 +73,30 @@ private struct AdvisorPreferences: Codable {
         let raw = defaults.object(forKey: Self.key)
         if let data = raw as? Data, data == savedPreferences { return true }
         if raw == nil && savedPreferences == nil { return true }
-        preferencesProblem = "AI settings changed elsewhere. AI is off here. Reopen the app to load the latest choices. New choices here are temporary."
-        preferences = AdvisorPreferences()
-        catalog = nil
-        job = nil
+        disableSharing("AI settings changed elsewhere. AI is off here. Reopen the app to load the latest choices. New choices here are temporary.")
         return false
     }
 
+    private func disableSharing(_ message: String) {
+        preferencesProblem = message
+        preferences = AdvisorPreferences()
+        catalog = nil
+        job = nil
+    }
+
     private func save() {
-        if !offline, preferencesProblem == nil, checkPreferences(), let data = try? JSONEncoder().encode(preferences) {
+        guard !offline, preferencesProblem == nil, checkPreferences() else { return }
+        // A catalogue refresh with no changes should not invalidate other windows.
+        if let savedPreferences,
+           (try? JSONDecoder().decode(AdvisorPreferences.self, from: savedPreferences)) == preferences { return }
+        if let data = try? JSONEncoder().encode(preferences) {
             defaults.set(data, forKey: Self.key)
-            savedPreferences = data
+            if defaults.data(forKey: Self.key) == data {
+                savedPreferences = data
+                return
+            }
         }
+        disableSharing("Couldn’t save AI settings. AI is off here. New choices are temporary. Check sharing permissions after reopening because previous choices may return.")
     }
 
     func select(provider id: String) {

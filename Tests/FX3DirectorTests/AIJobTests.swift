@@ -87,6 +87,44 @@ private struct DemoAnswer: Decodable {
     #expect(await first.calls.count == 2)
 }
 
+private final class AdvisorTestPreferences: UserDefaults {
+    var reject = false
+    var attempts = 0
+    override func set(_ value: Any?, forKey key: String) {
+        if key == "advisor.preferences.v1" {
+            attempts += 1
+            if reject { return }
+        }
+        super.set(value, forKey: key)
+    }
+}
+
+@Test @MainActor func failedAIRevocationWarnsImmediatelyAndDisablesSharingLocally() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(AdvisorTestPreferences(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let provider = ControlledProvider("fixture")
+    let registry = AIProviderRegistry(providers: [provider])
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    advisor.select(provider: provider.id)
+    await advisor.refresh()
+    advisor.permit(\.text, true)
+    advisor.permit(\.stills, true)
+    advisor.permit(\.background, true)
+    let count = prefs.attempts
+    await advisor.refresh()
+    #expect(prefs.attempts == count)
+    prefs.reject = true
+    advisor.permit(\.text, false)
+    #expect(advisor.preferencesProblem != nil && advisor.providerID.isEmpty)
+    #expect(advisor.permissions == AIPermissions() && !advisor.allowsBackground)
+    await #expect(throws: AIError.disabled) { try await DemoAnswer.get(advisor) }
+    #expect(await provider.calls.isEmpty)
+    // The rejected write left the old permissions in storage. The warning must
+    // appear before quitting, even if the user makes no further requests.
+    #expect(StudioAdvisor(registry: registry, defaults: prefs).permissions.text)
+}
+
 @Test @MainActor func restoredSharingCanBeRevokedBeforeFirstRefresh() async throws {
     let suite = UUID().uuidString
     let prefs = UserDefaults(suiteName: suite)!
