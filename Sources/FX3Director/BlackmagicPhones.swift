@@ -32,8 +32,7 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     private var snapshot: Data?
     let makeChannel: () -> (any BlackmagicChannel)?
     @Published private var entries: [Entry] = []
-    // Connect Once leaves preferences intact, even when a guest proves
-    // that a saved address is no longer usable for the rest of this session.
+    // Keep confirmed address conflicts in memory until a verified save.
     @Published private var reassigned = Set<String>()
     var saved: [SavedBlackmagicPhone] {
         entries.map { entry in
@@ -149,6 +148,15 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
         return password
     }
 
+    /// A different paired UUID is evidence of an address change. A timeout
+    /// or a missing identifier alone must leave one-click retry available.
+    func addressMismatch(host: String, expectedID: UUID) {
+        guard var phone = saved.first(where: { $0.remoteID == expectedID && $0.host == host }) else { return }
+        reassigned.insert(host)
+        phone.host = nil
+        attempt = .form(.init(host: "", name: phone.title, automaticTitle: false, replacing: phone))
+    }
+
     /// The caller has already checked the paired ID and the initial phone readings.
     func paired(host: String, title: String, automaticTitle: Bool, remoteID: UUID?, password: String, remember: Bool,
                 reusing savedPhone: SavedBlackmagicPhone?) {
@@ -208,7 +216,7 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     }
 }
 
-private extension UUID {
+extension UUID {
     static let zeroPhoneID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 }
 
@@ -309,6 +317,11 @@ extension Camera {
             }
             self.phones.paired(host: host, title: title, automaticTitle: automaticTitle, remoteID: remoteID,
                                password: verifiedPassword, remember: remember, reusing: phone)
+        }
+        if let expectedID {
+            adapter.onIdentityMismatch = { [weak phones] in
+                phones?.addressMismatch(host: host, expectedID: expectedID)
+            }
         }
         tether.connect(.phone(adapter), demo: false, preview: wantsLiveView)
     }

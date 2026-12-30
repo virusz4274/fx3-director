@@ -579,19 +579,23 @@ private struct StoredPhone: Codable, Equatable {
         camera.showPhoneConnection = false
         #expect(f.defaults.data(forKey: f.legacyKey) == legacy && f.defaults.object(forKey: f.key) == nil)
 
-        func connect(_ id: UUID, remember: Bool) {
+        func connect(_ id: UUID, remember: Bool, replacing row: SavedBlackmagicPhone) {
             f.pending = [PhoneFixture(phoneID: id, expected: (f.address, f.secret))]
             camera.connectPhone(host: f.address, password: f.secret, title: desk.title,
-                                remember: remember, replacing: desk)
+                                remember: remember, replacing: row)
         }
-        connect(f.first, remember: false)
+        connect(f.first, remember: false, replacing: desk)
         try await waitFor { camera.isReady }
         await camera.tether.shutdown()
         #expect(f.defaults.data(forKey: f.legacyKey) == legacy && f.defaults.object(forKey: f.key) == nil)
-        connect(f.second, remember: true)
+        connect(f.second, remember: true, replacing: desk)
         try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
         #expect(f.defaults.data(forKey: f.legacyKey) == legacy && f.defaults.object(forKey: f.key) == nil)
-        connect(f.first, remember: true)
+        camera.reconnect()
+        let updatedRow = try #require(camera.phoneToEdit)
+        #expect(updatedRow.id == desk.id && updatedRow.host == nil && f.launches == 2)
+        camera.showPhoneConnection = false
+        connect(f.first, remember: true, replacing: updatedRow)
         try await waitFor { camera.isReady }
         await camera.finish()
         #expect(f.defaults.object(forKey: f.legacyKey) == nil)
@@ -606,6 +610,39 @@ private struct StoredPhone: Codable, Equatable {
         #expect(try f.records() == [StoredPhone(phone: second, password: nil)])
         let fresh = await f.camera()
         #expect(fresh.savedPhones == [second])
+    }
+
+    @Test func wrongPhoneAtSavedAddressRequiresCorrectionBeforeRetry() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        f.pair(camera)
+        try await waitFor { camera.isReady }
+        let saved = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+        let bytes = try #require(f.defaults.data(forKey: f.key))
+        let wrong = PhoneFixture(phoneID: f.second)
+        f.pending = [wrong]
+        camera.reconnect()
+        try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
+        #expect(await wrong.actions == ["open", "close"])
+        camera.reconnect()
+        #expect(f.launches == 2 && camera.showPhoneConnection)
+        let row = try #require(camera.phoneToEdit)
+        #expect(row.id == saved.id && row.host == nil && row.remoteID == f.first)
+        let draft = BlackmagicConnectionDraft(saved: camera.savedPhones, editing: row, retry: camera.phoneRetryForm)
+        #expect(draft.address.isEmpty && draft.password.isEmpty && draft.name == saved.title)
+        #expect(f.defaults.data(forKey: f.key) == bytes)
+        camera.showPhoneConnection = false
+
+        let corrected = "10.12.13.17"
+        f.pending = [PhoneFixture(phoneID: f.first, expected: (corrected, "fresh"))]
+        camera.connectPhone(host: corrected, password: "fresh", title: saved.title, remember: true, replacing: row)
+        try await waitFor { camera.isReady }
+        await camera.finish()
+        let reopened = await f.camera()
+        #expect(reopened.retryPhone?.id == saved.id && reopened.retryPhone?.host == corrected)
+        #expect(try f.records().map(\.password) == ["fresh"])
     }
 
     @Test func uncertainPhoneStopRejectsAnotherDeviceAndNeverReplaysCommands() async throws {
@@ -626,10 +663,15 @@ private struct StoredPhone: Codable, Equatable {
         try await waitFor { f.launches == 2 && camera.tether.phase == .idle }
         #expect(camera.recordingUnknown && !camera.isReady && !camera.canRecord)
         #expect(await other.actions == ["open", "close"])
-        #expect(camera.savedPhones == [saved])
+        camera.reconnect()
+        #expect(camera.showPhoneConnection && camera.recordingUnknown && f.launches == 2)
+        let original = try #require(camera.phoneToEdit)
+        #expect(original.id == saved.id && original.host == nil)
+        camera.showPhoneConnection = false
         let same = PhoneFixture(phoneID: f.first, rolling: true)
         f.pending = [same]
-        camera.reconnect()
+        camera.connectPhone(host: "10.12.13.17", password: f.secret, title: original.title,
+                            remember: true, replacing: original)
         try await waitFor { camera.isReady }
         #expect(camera.recording && !camera.recordingUnknown)
         #expect(await first.actions.filter { $0 == "stop" }.count == 1)

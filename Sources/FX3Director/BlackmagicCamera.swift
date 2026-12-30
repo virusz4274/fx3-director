@@ -65,6 +65,7 @@ extension TetherModel {
 
     private let client: (any BlackmagicChannel)?
     private var expectedID: UUID?
+    var onIdentityMismatch: (() -> Void)?
     private var verified: ((UUID?, String) -> Void)?
     private(set) var localIdentity: String?
     private var pairing: (host: String, password: String)?
@@ -151,7 +152,7 @@ extension TetherModel {
     }
 
     func open() async throws {
-        defer { pairing = nil; verified = nil }
+        defer { pairing = nil; verified = nil; onIdentityMismatch = nil }
         guard let pair = pairing, !connected, !finished, Self.localHost(pair.host),
               Self.validPassword(pair.password) else {
             throw TetherError("Select a local phone and enter its remote password.")
@@ -160,7 +161,11 @@ extension TetherModel {
         connected = true
         try Task.checkCancellation()
         if let expectedID, reply.phoneID != expectedID {
-            throw TetherError("The phone at this address doesn’t match the saved phone. Check the address in Saved phones.")
+            guard let actual = reply.phoneID, actual != .zeroPhoneID else {
+                throw TetherError("Couldn’t verify the phone’s identity. Check Blackmagic Camera and reconnect.")
+            }
+            onIdentityMismatch?()
+            throw TetherError("A different phone answered. Check the original phone’s Wi-Fi address before trying again.")
         }
         try accept(reply)
         localIdentity = reply.phoneID.map { "blackmagic.\($0.uuidString)" }

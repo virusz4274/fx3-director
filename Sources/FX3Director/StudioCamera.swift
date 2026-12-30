@@ -57,7 +57,9 @@ import StudioCore
             let needsAddress = name != phone.title || savedPhones.contains { $0.id != phone.id && $0.title == name }
             return "Reconnect \(name)" + (needsAddress ? " · \(phone.addressLabel)" : "")
         }
-        if let retry = phoneRetryForm { return "Retry \(retry.host)…" }
+        if let retry = phoneRetryForm {
+            return retry.host.isEmpty ? "Update phone details…" : "Retry \(retry.host)…"
+        }
         if recordingUnknown { return "Reconnect to check status" }
         if isPhone { return "Connect phone…" }
         return usesTether ? "Connect in standby" : "Connect"
