@@ -26,6 +26,7 @@ import SwiftUI
 struct ExposureStrip: View {
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
+    @ObservedObject var obs: OBS
     @ObservedObject var ui: UIState
 
     static func fields(_ settings: [CameraReadout], compact: Bool) -> [CameraReadout] {
@@ -53,11 +54,15 @@ struct ExposureStrip: View {
                     CameraControl(field: field, director: director, inline: false,
                                   balanceMode: Self.balanceMode(for: field, in: settings))
                 }
-                if !ui.inspector || ui.section != .studio {
-                    Button { ui.show(.studio) } label: {
-                        Label("All camera settings", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
-                    }.help("Show all camera settings")
+                // Keep the same column widths when switching inspector sections.
+                let showing = ui.inspector && ui.section == .studio
+                Toggle(isOn: Binding(get: { showing }, set: { show in
+                    if show { ui.show(.studio) } else { ui.inspector = false }
+                })) {
+                    Label("Camera settings", systemImage: "slider.horizontal.3")
                 }
+                .toggleStyle(.button).labelStyle(.iconOnly).controlSize(.large).fixedSize()
+                .help(showing ? "Hide the Studio inspector" : "Show all camera settings")
             }
             .padding(.horizontal, 16)
             .frame(height: size.size.height)
@@ -72,8 +77,19 @@ struct CameraControl: View {
     let director: Director
     let inline: Bool
     var balanceMode: CameraReadout? = nil
+    private let locked: Bool
+
+    init(field: CameraReadout, director: Director, inline: Bool, balanceMode: CameraReadout? = nil) {
+        self.field = field
+        self.director = director
+        self.inline = inline
+        self.balanceMode = balanceMode
+        // A recorder transition can lock a menu without changing its reading.
+        locked = director.editsLocked || director.busy != nil
+    }
 
     var editable: Bool { !field.choices.isEmpty || balanceMode?.choices.isEmpty == false }
+    var canAdjust: Bool { editable && !locked }
 
     var guidance: String {
         if director.uncertain { return "Check recorder status before changing settings." }
@@ -96,8 +112,8 @@ struct CameraControl: View {
     }
 
     private var title: String {
+        if balanceMode != nil || field.key == "whiteBalance" { return "White balance" }
         if inline { return field.title }
-        if balanceMode != nil { return "White balance" }
         switch field.key {
         case "program": return "Mode"
         case "focus": return "Focus"
@@ -140,10 +156,10 @@ struct CameraControl: View {
         HStack(spacing: 5) {
             Text(field.value).font(inline ? .body : .system(size: 16, weight: .medium))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-            if editable {
-                Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
-            } else if inline {
-                Image(systemName: "lock").font(.caption2).foregroundStyle(.secondary)
+            if inline || canAdjust {
+                Image(systemName: canAdjust ? "chevron.down" : "lock")
+                    .font(.caption2.bold()).foregroundStyle(.secondary)
+                    .frame(width: 10).accessibilityHidden(true)
             }
         }
     }
@@ -165,7 +181,7 @@ struct CameraControl: View {
 
     var body: some View {
         Group {
-            if !editable {
+            if !canAdjust {
                 reading.accessibilityElement(children: .combine)
             } else {
                 Menu {
@@ -175,7 +191,6 @@ struct CameraControl: View {
                     } else { options(for: field) }
                 } label: { reading.accessibilityElement(children: .ignore) }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .disabled(director.editsLocked || director.busy != nil)
                 .accessibilityLabel(title).accessibilityValue(field.value)
             }
         }
@@ -228,7 +243,7 @@ struct CameraConnection: View {
                             director.select(candidate, hdmi: hdmi, connect: false)
                         }.disabled(camera.simulatedOnly && !candidate.supportsDemo)
                     }
-                }.fixedSize().disabled(director.editsLocked)
+                }.controlSize(.large).fixedSize().disabled(director.editsLocked)
             }
         }
         .multilineTextAlignment(.center).lineSpacing(3).padding(20)

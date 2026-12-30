@@ -124,6 +124,37 @@ struct RecordingCommands: Commands {
     }
 }
 
+/// Align the clock to the picture whenever both sides fit. At narrow widths
+/// keep it between the two button groups without clipping either one.
+struct RecordingRow: Layout {
+    let gap: CGFloat
+
+    static func clockCenter(width: CGFloat, leading: CGFloat, trailing: CGFloat, clock: CGFloat) -> CGFloat {
+        let space = (width - leading - trailing - clock) / 2
+        let inset = min(space, 32)
+        let left = leading + inset + clock / 2
+        let right = width - trailing - inset - clock / 2
+        return min(max(width / 2, left), right)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let minimum = sizes.map(\.width).reduce(2 * gap, +)
+        let width = proposal.width ?? minimum
+        return CGSize(width: width.isFinite ? max(width, minimum) : minimum, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let x = Self.clockCenter(width: bounds.width, leading: widths[0], trailing: widths[2],
+                                 clock: widths[1])
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .center, proposal: .unspecified)
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    }
+}
+
 @MainActor struct RecordingBar: View {
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
@@ -136,38 +167,43 @@ struct RecordingCommands: Commands {
         ViewThatFits(in: .horizontal) {
             row(state, compact: false)
             row(state, compact: true)
+            row(state, compact: true, iconOnly: true)
         }
-        .padding(.horizontal, 14)
+        .controlSize(.large)
+        .buttonBorderShape(.capsule)
+        .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .focusedSceneObject(director)
         .focusedSceneValue(\.recordingBar, allowShortcuts ? state : nil)
     }
 
-    private func row(_ state: RecordingBarState, compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 12) {
-            if !compact && !camera.demo { Text("Destination").font(.callout) }
-            destinationMenu(state).fixedSize()
-            if !compact && camera.demo {
-                Text("Demo · No video saved").font(.callout).foregroundStyle(Color.primary.opacity(0.75))
+    private func row(_ state: RecordingBarState, compact: Bool, iconOnly: Bool = false) -> some View {
+        RecordingRow(gap: compact ? 10 : 16) {
+            HStack(spacing: 10) {
+                if !compact && !camera.demo { Text("Destination").font(.callout) }
+                destinationMenu(state)
+                if !compact && camera.demo {
+                    Text("Demo · No video saved").font(.callout).foregroundStyle(Color.primary.opacity(0.75))
+                }
             }
-            Spacer(minLength: 0)
-            clocks(state, compact: compact).fixedSize()
-            Spacer(minLength: 0)
-            let timed = Button {
-                state.perform(on: director, timed: true)
-            } label: { Label(state.timedAction, systemImage: "timer") }
+            clocks(state, compact: compact)
+            HStack(spacing: 10) {
+                Button {
+                    state.perform(on: director, timed: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "timer")
+                        if !iconOnly { Text(state.timedAction) }
+                    }
+                }
                 .disabled(!state.canTime)
+                .accessibilityLabel(state.timedAction)
                 .help(state.timedHelp(for: director))
                 .accessibilityHint(state.timedHelp(for: director))
-            if compact && state.destination == .obs && state.stopping {
-                timed.labelStyle(.iconOnly)
-            } else {
-                timed.buttonBorderShape(.capsule).fixedSize()
+                // System red brightens behind glass. Keep white text readable in both appearances.
+                recordButton(state).tint(Color(.sRGB, red: 0.66, green: 0.04, blue: 0.13))
             }
-            // System red brightens behind glass. Keep the white action readable in both appearances.
-            recordButton(state).tint(Color(.sRGB, red: 0.66, green: 0.04, blue: 0.13)).fixedSize()
         }
-        .controlSize(compact ? .regular : .large)
     }
 
     private func destinationMenu(_ state: RecordingBarState) -> some View {
@@ -184,8 +220,13 @@ struct RecordingCommands: Commands {
             Divider()
             Button(obs.isReady ? "Show Output" : "OBS setup…", action: showOutput)
         } label: {
-            Label(inOBS ? "OBS" : "Camera card", systemImage: inOBS ? "desktopcomputer" : "sdcard")
+            HStack(spacing: 6) {
+                Image(systemName: inOBS ? "desktopcomputer" : "sdcard")
+                Text(inOBS ? "OBS" : "Camera card")
+                Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+            }
         }
+        .menuStyle(.button).buttonStyle(.bordered).menuIndicator(.hidden)
         .accessibilityLabel("Recording destination")
         .accessibilityValue(inOBS ? "OBS" : "Camera card")
         .help(camera.demo ? "Demo takes are simulated. No video is saved." : "Choose where to record or open Output to set up OBS.")
@@ -211,7 +252,7 @@ struct RecordingCommands: Commands {
                     .accessibilityLabel(state.unknown ? "Recorder status unknown" : "No active recording")
             }
         }
-        .font((compact || (state.cameraStart != nil && state.obsSeconds != nil) ? Font.body : .title2).weight(.medium))
+        .font((state.cameraStart != nil && state.obsSeconds != nil ? Font.body : compact ? .title3 : .title2).weight(.medium))
         .monospacedDigit()
     }
 
@@ -219,8 +260,11 @@ struct RecordingCommands: Commands {
         let button = Button {
             state.perform(on: director, timed: false)
         } label: {
-            Label(state.action, systemImage: state.stopping ? "stop.fill" : "circle.fill")
-                .fontWeight(.semibold).frame(minWidth: 112)
+            HStack(spacing: 6) {
+                Image(systemName: state.stopping ? "stop.fill" : "circle.fill")
+                    .frame(width: 14).accessibilityHidden(true)
+                Text(state.action)
+            }.fontWeight(.semibold).frame(minWidth: 112)
         }
         .disabled(!state.canRecord)
         .help(recordHelp(state))

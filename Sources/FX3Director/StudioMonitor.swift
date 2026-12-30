@@ -265,8 +265,8 @@ struct ActivityRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let task = director.busy {
-                HStack {
-                    ProgressView().controlSize(.small)
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).frame(width: 16)
                     Text(task == "Recording" ? "Timed take" : task).lineLimit(1)
                     Spacer()
                     Button("Cancel task") { director.stopEverything() }
@@ -281,16 +281,17 @@ struct ActivityRow: View {
                 warning("Check recording and streaming in OBS before continuing.")
             }
             if let problem = hdmi.error {
-                HStack {
-                    warning(problem)
-                    Button("Dismiss") { hdmi.error = nil }.padding(.trailing)
-                }
+                HStack(spacing: 8) {
+                    warningLabel(problem)
+                    Button("Dismiss") { hdmi.error = nil }
+                }.padding(.horizontal, 16).padding(.vertical, 6)
             } else if camera.usesTether, let problem = camera.tether.problem, hdmi.activeID != nil || camera.isReady {
                 warning(problem)
             }
             if let note = director.activityNote, note.id != ui.dismissedNote {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: note.kind == .problem ? "exclamationmark.triangle.fill" : "info.circle")
+                        .frame(width: 16)
                         .foregroundStyle(note.kind == .problem ? Color.orange : Color.secondary)
                     Text(note.text).lineLimit(2).help(note.text)
                     Spacer(minLength: 0)
@@ -303,7 +304,8 @@ struct ActivityRow: View {
                         if note.kind == .take { director.takeFeedback = nil }
                     } label: {
                         Label("Dismiss", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
-                    }.buttonStyle(.plain)
+                            .frame(width: 20, height: 24).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Dismiss this note")
                 }.padding(.horizontal, 16).padding(.vertical, 6)
                 Divider()
             }
@@ -319,10 +321,13 @@ struct ActivityRow: View {
     }
 
     private func warning(_ message: String) -> some View {
-        Label {
+        warningLabel(message).padding(.horizontal, 16).padding(.vertical, 7)
+    }
+
+    private func warningLabel(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).frame(width: 16)
             Text(message).lineLimit(3).help(message).frame(maxWidth: .infinity, alignment: .leading)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-        }.padding(.horizontal, 16).padding(.vertical, 7)
+        }
     }
 }

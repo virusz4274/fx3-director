@@ -84,6 +84,21 @@ import Testing
     #expect(RecordingBarState.timecode(360000) == "100:00:00")
 }
 
+@Test @MainActor func recordingClockClearsControlsAndCentresWhenThereIsRoom() {
+    let groups: [(CGFloat, CGFloat, CGFloat)] = [(144, 268, 112), (282, 268, 74), (86, 315, 125)]
+    for (leading, trailing, clock) in groups {
+        let minimum = leading + trailing + clock + 20
+        for width in stride(from: minimum, through: 1250, by: 8) {
+            let x = RecordingRow.clockCenter(width: width, leading: leading, trailing: trailing, clock: clock)
+            #expect(x - clock / 2 >= leading + 10)
+            #expect(x + clock / 2 <= width - trailing - 10)
+            if width >= 2 * max(leading, trailing) + clock + 64 {
+                #expect(x == width / 2)
+            }
+        }
+    }
+}
+
 @Test @MainActor func timedHelpExplainsTheCountdownAndExtraSeconds() throws {
     let d = makeRecordingDirector()
     let standard = RecordingBarState(d).timedHelp(for: d)

@@ -153,23 +153,45 @@ struct CorrectView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text("Colour correction").font(.headline)
-            HStack {
-                Button("Match a picture\u{2026}") {
+            HStack(spacing: 8) {
+                Button {
                     let p = NSOpenPanel(); p.allowedContentTypes = [.image]; p.prompt = "Match"
                     if p.runModal() == .OK, let u = p.url { d.match(NSImage(contentsOf: u)) }
+                } label: {
+                    Text("Match a picture…").frame(maxWidth: .infinity)
                 }
-                Button("Match copied picture") { d.match(NSImage(pasteboard: .general)) }.help("Copy a picture anywhere, then click this.")
+                Button {
+                    d.match(NSImage(pasteboard: .general))
+                } label: {
+                    Text("Match copied picture").frame(maxWidth: .infinity)
+                }.help("Copy a picture anywhere, then click this.")
             }
             ForEach(Adjust.sliders, id: \.name) { s in
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack { Text(s.name).font(.callout); Spacer(); Text("\(Int(frames.adjust[keyPath: s.path]))").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                    HStack {
+                        Text(s.name).font(.callout)
+                        Spacer()
+                        Text("\(Int(frames.adjust[keyPath: s.path]))").font(.callout.monospacedDigit())
+                    }
                     Slider(value: Binding(get: { frames.adjust[keyPath: s.path] }, set: { v in var a = frames.adjust; a[keyPath: s.path] = v.rounded(); d.correct(a) }),
-                           in: (s.path == \.fade ? 0 : -100)...100) { Text(s.name) } minimumValueLabel: { Text(s.low).font(.caption).foregroundStyle(.secondary).frame(width: 48, alignment: .leading) } maximumValueLabel: { Text(s.high).font(.caption).foregroundStyle(.secondary).frame(width: 48, alignment: .trailing) }
-                        .labelsHidden().controlSize(.small)
+                           in: (s.path == \.fade ? 0 : -100)...100) {
+                        Text(s.name)
+                    } minimumValueLabel: {
+                        endpoint(s.low, alignment: .leading)
+                    } maximumValueLabel: {
+                        endpoint(s.high, alignment: .trailing)
+                    }
+                    .labelsHidden().controlSize(.small)
                 }
             }
             HStack { Button("Reset") { d.correct(.none) }.disabled(frames.adjust == .none); Spacer(); Button("Done") { d.correcting = false }.keyboardShortcut(.defaultAction) }
-            Text("To keep it, use the \u{2026} menu beside a set and save what you have now.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(14).frame(width: 330)
+            Text("To keep it, use the \u{2026} menu beside a set and save what you have now.")
+                .font(.caption).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
+        }.padding(16).frame(width: 360)
+    }
+
+    private func endpoint(_ text: String, alignment: Alignment) -> some View {
+        Text(text).font(.caption).foregroundStyle(Color.primary.opacity(0.76))
+            .frame(width: 48, alignment: alignment)
     }
 }

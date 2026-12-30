@@ -234,13 +234,13 @@ struct SetsRow: View {
         return HStack(spacing: 10) {
             Button { d.use(slot) } label: {
                 HStack(spacing: 10) {
-                    Text(slot.title).font(.callout.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.76))
+                    Text(slot.title).font(.callout.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.76)).fixedSize()
                     if d.persists && !camera.demo {
                         Reference(url: recipe.picture, revision: sets.pictures).equatable()
                     }
                     Text(recipe.name).lineLimit(1)
                     Spacer(minLength: 0)
-                    Text("Apply").foregroundStyle(.tint)
+                    Text("Apply").foregroundStyle(.tint).fixedSize()
                 }
                 .frame(minHeight: 34).contentShape(Rectangle())
             }

@@ -64,6 +64,25 @@ import Testing
     await camera.finish()
 }
 
+@Test @MainActor func unchangedCameraReadingReflectsTheCurrentRecorderLock() async throws {
+    let frames = FrameStore()
+    let camera = Camera(frames: frames, simulatedOnly: true)
+    let d = Director(camera: camera, frames: frames)
+    camera.wantsLiveView = false
+    camera.startDemo()
+    let iso = try #require(camera.row("iso"))
+    func control() -> CameraControl { CameraControl(field: iso, director: d, inline: true) }
+    #expect(control().canAdjust)
+    d.obs.streaming = true
+    #expect(!control().canAdjust)
+    d.obs.streaming = false
+    d.obs.recordingUnknown = true
+    #expect(!control().canAdjust)
+    d.obs.recordingUnknown = false
+    #expect(control().canAdjust)
+    await camera.finish()
+}
+
 @Test @MainActor func openingInspectorPreservesUnsentRequestAndGuides() {
     let ui = UIState()
     ui.ask = "unsent"

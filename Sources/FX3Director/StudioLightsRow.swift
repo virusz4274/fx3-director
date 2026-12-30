@@ -33,7 +33,9 @@ extension StudioLighting {
                     Spacer()
                     Button { openWindow(id: "ledlyd") } label: {
                         Label(lighting.demo ? "Demo lights" : "Add LEDLYD", systemImage: "plus")
-                    }.help("Open LEDLYD Integration to find and manage lights")
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help("Open LEDLYD Integration to find and manage lights")
                 }
                 Text(lighting.activeProfile.name + (lighting.demo ? " · Simulated lights" : ""))
                     .foregroundStyle(Color.primary.opacity(0.76))
@@ -126,8 +128,8 @@ extension StudioLighting {
                     }
                 }
             }
-            Text(lighting.status).font(.caption)
-        }.frame(width: 390).padding()
+            if !lighting.status.isEmpty { Text(lighting.status).font(.caption) }
+        }.frame(width: 390).padding(16)
     }
 
     private func controls(for endpoint: LightEndpoint) -> some View {
@@ -135,22 +137,28 @@ extension StudioLighting {
         let lamp = lighting.ledlyd.lamps.first { $0.endpoint?.id == endpoint.id }
         let name = lighting.demo ? endpoint.name : lighting.name(for: endpoint)
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(spacing: 8) {
                 if let setting = lamp?.reading?.setting {
                     Circle().fill(setting.swatch).frame(width: 12, height: 12)
                         .overlay { Circle().stroke(.primary.opacity(0.25)) }
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
                 }
                 Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                roleMenu(endpoint, role: role).fixedSize().disabled(locked || !lighting.canEditProfiles)
+                roleMenu(endpoint, role: role)
+                    .fixedSize()
+                    .disabled(locked || !lighting.canEditProfiles)
             }
             if let lamp, let reading = lamp.reading {
-                Label {
-                    Text("\(lampState(lamp)) · \(reading.setting.label)").monospacedDigit()
-                } icon: {
+                HStack(spacing: 8) {
                     Image(systemName: lamp.phase == .ready ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
                         .foregroundStyle(lamp.phase == .ready ? Color.green : Color.secondary)
-                }.font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text("\(lampState(lamp)) · \(reading.setting.label)").monospacedDigit()
+                        .foregroundStyle(Color.primary.opacity(0.76))
+                }.font(.callout)
                 LEDLYDAdjustments(lamp: lamp, compact: true)
                     .disabled(locked || lighting.isLocked())
                 if let error = lamp.error {
@@ -188,7 +196,7 @@ extension StudioLighting {
     }
 
     private func roleMenu(_ endpoint: LightEndpoint, role: String?) -> some View {
-        Menu(role?.capitalized ?? "Assign role") {
+        Menu {
             ForEach(StudioLighting.roles, id: \.self) { value in
                 let occupied = lighting.bindings[value] != nil && role != value
                 Button((occupied ? "Reassign " : "") + value.capitalized) {
@@ -199,7 +207,16 @@ extension StudioLighting {
                 Divider()
                 Button("Remove assignment") { lighting.bind(nil, to: endpoint.id) }
             }
+        } label: {
+            HStack(spacing: 6) {
+                Text(role?.capitalized ?? "Assign role").lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true)
+            }.frame(width: 96)
         }
+        .menuStyle(.button).buttonStyle(.bordered).menuIndicator(.hidden)
+        .accessibilityLabel("Assign role")
+        .accessibilityValue(role?.capitalized ?? "Unassigned")
     }
 
     private func providerControls(_ endpoint: LightEndpoint) -> some View {

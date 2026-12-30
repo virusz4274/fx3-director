@@ -119,7 +119,7 @@ struct LEDLYDWindow: Scene {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(22)
+                    .padding(16)
                 }.frame(width: 478)
             }
             .frame(height: 560)
@@ -129,10 +129,10 @@ struct LEDLYDWindow: Scene {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Lights").font(.title3.bold())
+                Text("Lights").font(.title2.bold())
                 Spacer()
                 if demo { Text("Demo").foregroundStyle(.secondary).font(.callout.weight(.medium)) }
-            }
+            }.frame(minHeight: 24)
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(rig.lamps) { lamp in
@@ -148,12 +148,12 @@ struct LEDLYDWindow: Scene {
             }
             Button { Task { await rig.scan() } } label: {
                 Label("Add light", systemImage: "plus").frame(maxWidth: .infinity)
-            }.controlSize(.large).disabled(scanner.phase != .idle)
+            }.labelStyle(.titleAndIcon).controlSize(.large).disabled(scanner.phase != .idle)
             if demo { Text("Simulated lights only").font(.caption).foregroundStyle(.secondary) }
             Button(demo ? "End demo" : "Disconnect all") { rig.disconnectAll() }
                 .buttonStyle(.link)
         }
-        .padding(14).frame(width: 210).background(.regularMaterial)
+        .padding(16).frame(width: 226).background(.regularMaterial)
     }
 
     private var discovery: some View {
@@ -231,9 +231,10 @@ extension LEDLYDSetting {
     let selected: Bool
 
     var body: some View {
-        HStack(spacing: 9) {
-            Circle().fill(lamp.reading?.setting.swatch ?? .secondary).frame(width: 11, height: 11)
+        HStack(spacing: 8) {
+            Circle().fill(lamp.reading?.setting.swatch ?? .secondary).frame(width: 12, height: 12)
                 .overlay { Circle().stroke(.primary.opacity(0.25)) }
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Group {
@@ -244,7 +245,7 @@ extension LEDLYDSetting {
                     case .idle: Text("Disconnected").foregroundStyle(.orange)
                     default: Text(lamp.reading?.setting.label ?? "Reading…")
                     }
-                }.font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                }.font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }
@@ -260,19 +261,21 @@ extension LEDLYDSetting {
     let remove: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack {
-                if let device = lamp.device {
-                    VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    if let device = lamp.device {
                         TextField("Light name", text: library.nickname(for: device))
                             .textFieldStyle(.plain).font(.title2.bold())
                             .help("Give this light a name, such as Key or Backlight")
-                        Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
-                              systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
                     }
+                    Spacer(minLength: 0)
+                    Button(lamp.phase == .idle ? "Remove" : "Disconnect", action: remove)
                 }
-                Spacer()
-                Button(lamp.phase == .idle ? "Remove" : "Disconnect", action: remove)
+                if let device = lamp.device {
+                    Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
+                          systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if let reading = lamp.reading {
                 controls(reading)
@@ -288,7 +291,6 @@ extension LEDLYDSetting {
                     Button("Reconnect", action: lamp.retryConnection).buttonStyle(.borderedProminent)
                 }
             }
-            Spacer(minLength: 0)
             if lamp.reading != nil && lamp.error == nil {
                 if !lamp.target.isHSI && lamp.kelvinRange != LEDLYDSetting.whiteTemperatures {
                     HStack {
@@ -312,41 +314,42 @@ extension LEDLYDSetting {
 
     @ViewBuilder private func controls(_ reading: LEDLYDReport) -> some View {
         let editable = !lamp.isLocked() && (lamp.phase == .ready || lamp.phase == .updating)
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Last reading").font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Last reading").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
                 Text(reading.setting.label).font(.title2.weight(.medium)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.75)
-            }
-            Spacer(minLength: 0)
-            Group {
-                switch lamp.phase {
-                case .updating: Label("Updating…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange)
-                case .refreshing: Text("Reading…").foregroundStyle(.secondary)
-                case .ready:
-                    if lamp.kelvinRange != LEDLYDSetting.whiteTemperatures && reading.setting.kelvin == lamp.kelvinRange.lowerBound {
-                        Label("At minimum", systemImage: "thermometer.low")
-                    } else if lamp.usingLampReading {
-                        Label("From light", systemImage: "lightbulb")
-                            .help("The controls show the light’s latest reading. You can keep adjusting.")
-                    } else {
-                        Label { Text("Synced") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                    }
-                default: EmptyView()
+                Spacer(minLength: 0)
+                syncStatus.font(.callout).fixedSize()
+                Button { Task { await lamp.refresh() } } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
-            }.font(.callout).fixedSize()
-            Button { Task { await lamp.refresh() } } label: {
-                Image(systemName: "arrow.clockwise")
+                .disabled(lamp.phase != .ready)
+                .help("Read the light again")
+                .accessibilityLabel("Refresh reading")
             }
-            .disabled(lamp.phase != .ready)
-            .help("Read the light again")
-            .accessibilityLabel("Refresh reading")
         }
-        .padding(.vertical, 5)
         Divider()
         LEDLYDAdjustments(lamp: lamp)
         Divider()
         LEDLYDPresetRow(lamp: lamp, presets: library).disabled(!editable)
+    }
+
+    @ViewBuilder private var syncStatus: some View {
+        switch lamp.phase {
+        case .updating: Label("Updating…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange)
+        case .refreshing: Text("Reading…").foregroundStyle(.secondary)
+        case .ready:
+            if lamp.kelvinRange != LEDLYDSetting.whiteTemperatures && lamp.reading?.setting.kelvin == lamp.kelvinRange.lowerBound {
+                Label("At minimum", systemImage: "thermometer.low")
+            } else if lamp.usingLampReading {
+                Label("From light", systemImage: "lightbulb")
+                    .help("The controls show the light’s latest reading. You can keep adjusting.")
+            } else {
+                Label { Text("Synced") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+            }
+        default: EmptyView()
+        }
     }
 }
 
@@ -354,16 +357,24 @@ extension LEDLYDSetting {
 @MainActor struct LEDLYDAdjustments: View {
     @ObservedObject var lamp: LEDLYDController
     var compact = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var editable: Bool {
+        !lamp.isLocked() && lamp.sceneAllowed == nil && (lamp.phase == .ready || lamp.phase == .updating)
+    }
 
     var body: some View {
         let target = Binding(get: { lamp.target }, set: { lamp.adjust($0) })
-        let editable = !lamp.isLocked() && lamp.sceneAllowed == nil && (lamp.phase == .ready || lamp.phase == .updating)
         VStack(alignment: .leading, spacing: compact ? 8 : 13) {
             if lamp.supportsColour && lamp.supportsWhite {
-                Picker("Mode", selection: Binding(get: { lamp.target.isHSI }, set: { lamp.selectColour($0) })) {
-                    Text("White").tag(false)
-                    Text("Colour · HSI").tag(true)
-                }.pickerStyle(.segmented).labelsHidden()
+                HStack(spacing: 8) {
+                    heading("Mode", icon: "circle.lefthalf.filled").accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    Picker("Mode", selection: Binding(get: { lamp.target.isHSI }, set: { lamp.selectColour($0) })) {
+                        Text("White").tag(false)
+                        Text("Colour · HSI").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
             }
             adjustment("Brightness", icon: "sun.max", value: target.brightness, range: 1...100, step: 1, unit: "%")
             if lamp.target.isHSI {
@@ -422,6 +433,13 @@ extension LEDLYDSetting {
         }.padding(.vertical, 3)
     }
 
+    private func heading(_ title: String, icon: String) -> some View {
+        HStack(spacing: 8) {
+            if !compact { Image(systemName: icon).frame(width: 16).accessibilityHidden(true) }
+            Text(title)
+        }
+    }
+
     private func adjustment(_ title: String, icon: String, value: Binding<Int>,
                             range: ClosedRange<Int>, step: Int, unit: String, spectrum: [Color]? = nil) -> some View {
         // Snap to the protocol's units without drawing a tick for every percentage.
@@ -429,10 +447,10 @@ extension LEDLYDSetting {
             value.wrappedValue = Int(($0 / Double(step)).rounded()) * step
         })
         return VStack(spacing: 4) {
-            HStack {
-                if compact { Text(title) } else { Label(title, systemImage: icon) }
-                Spacer()
-                Text("\(String(value.wrappedValue))\(unit)").monospacedDigit().fontWeight(.medium)
+            HStack(spacing: 8) {
+                heading(title, icon: icon)
+                Spacer(minLength: 0)
+                Text("\(String(value.wrappedValue))\(unit)").monospacedDigit().fontWeight(.medium).fixedSize()
                 Stepper(title, value: value, in: range, step: step).labelsHidden().controlSize(.small)
             }
             Slider(value: slider, in: Double(range.lowerBound)...Double(range.upperBound)) {
@@ -443,7 +461,7 @@ extension LEDLYDSetting {
             .background {
                 if let spectrum {
                     Capsule().fill(LinearGradient(colors: spectrum, startPoint: .leading, endPoint: .trailing))
-                        .frame(height: 5).padding(.horizontal, 3).allowsHitTesting(false)
+                        .frame(height: 6).opacity(isEnabled && editable ? 1 : 0.4).allowsHitTesting(false)
                 }
             }
             .accessibilityValue("\(String(value.wrappedValue))\(unit)")

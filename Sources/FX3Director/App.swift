@@ -205,7 +205,7 @@ struct RootView: View {
             StudioMonitor(camera: camera, director: director, hdmi: hdmi, obs: obs, ui: ui)
             ActivityRow(camera: camera, director: director, obs: obs, hdmi: hdmi, ui: ui)
             if !camera.settings.isEmpty {
-                ExposureStrip(camera: camera, director: director, ui: ui)
+                ExposureStrip(camera: camera, director: director, obs: obs, ui: ui)
                 Divider()
             }
             RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary) {

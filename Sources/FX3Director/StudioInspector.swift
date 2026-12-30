@@ -15,7 +15,8 @@ struct StudioInspector: View {
                     Text(section.rawValue).tag(section)
                 }
             }
-            .labelsHidden().pickerStyle(.segmented).controlSize(.large).padding(14)
+            .labelsHidden().pickerStyle(.segmented).controlSize(.large)
+            .padding(.horizontal, 16).padding(.vertical, 14)
             ScrollViewReader { scroll in
                 ScrollView {
                     content
@@ -48,7 +49,7 @@ struct StudioInspector: View {
 
     @ViewBuilder private var studio: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Studio").font(.title2.bold())
+            Text("Studio").font(.title2.bold()).frame(minHeight: 24)
             StudioProfile(lighting: d.lighting, show: { ui.showLibrary = true })
                 .disabled(d.libraryLocked)
         }
@@ -83,7 +84,7 @@ struct StudioInspector: View {
     }
 
     @ViewBuilder private var output: some View {
-        Text("Output").font(.title2.bold())
+        Text("Output").font(.title2.bold()).frame(minHeight: 24)
         VStack(alignment: .leading, spacing: 8) {
             Label("OBS Studio", systemImage: "desktopcomputer").font(.headline)
             if camera.demo || StudioStorage.offline {
@@ -101,12 +102,7 @@ struct StudioInspector: View {
             }
         }
         Divider()
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Video cleanup").font(.headline)
-            Text("Make a separate copy of a Mac video. Camera originals stay on the card.")
-                .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
-            CleanRow(c: d.cleaner, folder: d.obs.folder)
-        }
+        CleanRow(c: d.cleaner, folder: d.obs.folder)
     }
 }
 
@@ -118,7 +114,7 @@ private struct StudioProfile: View {
             HStack {
                 Label(lighting.activeProfile.name, systemImage: "camera.aperture").lineLimit(1)
                 Spacer()
-                Text("Scenes & profiles…")
+                Text("Scenes & profiles…").fixedSize()
             }.contentShape(Rectangle())
         }.buttonStyle(.link)
     }
@@ -129,6 +125,8 @@ private struct DirectionTools: View {
     @ObservedObject var camera: Camera
     @ObservedObject var advisor: StudioAdvisor
     @ObservedObject var ui: UIState
+    @ScaledMetric private var shotRowHeight: CGFloat = 48
+    private let shotSpacing: CGFloat = 4
 
     private var off: Bool { !advisor.offline && advisor.providerID.isEmpty }
 
@@ -148,53 +146,80 @@ private struct DirectionTools: View {
             HearingLine(d: d, l: d.listener, big: false)
             Toggle("Tell me when the light changes", isOn: $d.watchLight)
                 .help("Also requires sharing stills and automatic lighting advice in the provider menu.")
-            HStack {
-                TextField(d.directing ? "Reply to the Director" : "Describe a look", text: $ui.ask)
-                    .textFieldStyle(.roundedBorder).onSubmit { send() }
-                Button(d.directing ? "Reply" : "Set the look") { send() }
+            TextField(d.directing ? "Reply to the Director" : "Describe a look", text: $ui.ask)
+                .textFieldStyle(.roundedBorder).onSubmit { send() }
+            HStack(spacing: 8) {
+                action(d.directing ? "Reply" : "Set the look") { send() }
                     .disabled(d.directing ? ui.ask.isEmpty : off || d.busy != nil || d.editsLocked)
+                action("Direct me") { d.directMe() }
+                    .disabled(off || d.busy != nil || d.editsLocked || (!camera.isReady && camera.wantsLiveView))
             }
-            Button("Direct me") { d.directMe() }
-                .disabled(off || d.busy != nil || d.editsLocked || (!camera.isReady && camera.wantsLiveView))
         }
         Divider()
         VStack(alignment: .leading, spacing: 8) {
             Text("Script").font(.headline)
             TextField("What are you making?", text: $d.brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
-            Button(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
-                .disabled(off || d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
             if let script = d.script {
+                writeScript
                 Text(script.title).font(.headline).padding(.top, 6)
                 ScrollViewReader { scroll in
+                    let rows = CGFloat(min(4, script.shots.count))
                     ScrollView {
-                        VStack(spacing: 4) {
+                        VStack(spacing: shotSpacing) {
                             ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
                                 shotRow(shot, index: index).id(index)
                             }
                         }
                     }
-                    .frame(height: min(225, CGFloat(script.shots.count * 58)))
+                    .frame(height: rows * shotRowHeight + max(0, rows - 1) * shotSpacing)
                     .onAppear { scroll.scrollTo(d.shotIndex) }
-                    .onChange(of: d.shotIndex) { scroll.scrollTo(d.shotIndex) }
+                    .onChange(of: d.shot) { scroll.scrollTo(d.shotIndex) }
+                }
+                runShot
+            } else {
+                HStack(spacing: 8) {
+                    writeScript
+                    runShot
                 }
             }
-            Button("Run this shot") { d.runShot() }
-                .disabled(off || d.busy != nil || camera.busy || !camera.isReady || !d.canStartTake)
-                .help("Use the Director to set up and review the take when preview frames are available.")
         }
         Divider()
-        Text("Notes").font(.headline).id("notes")
-        if d.notes.isEmpty {
-            Text("Camera updates, take details and replies appear here.")
-                .foregroundStyle(Color.primary.opacity(0.76))
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Notes").font(.headline).id("notes")
+            if d.notes.isEmpty {
+                Text("Camera updates, take details and replies appear here.")
+                    .foregroundStyle(Color.primary.opacity(0.76))
+            }
+            ForEach(d.notes.reversed()) { note in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if note.kind == .problem {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .accessibilityLabel("Warning")
+                    }
+                    Text(note.text).font(note.kind == .change ? .callout : .body)
+                }
+                    .frame(maxWidth: .infinity, alignment: note.kind == .you ? .trailing : .leading)
+                    .textSelection(.enabled)
+            }
         }
-        ForEach(d.notes.reversed()) { note in
-            Text(note.text).font(note.kind == .change ? .callout : .body)
-                .foregroundStyle(note.kind == .problem ? Color.orange : Color.primary)
-                .frame(maxWidth: .infinity, alignment: note.kind == .you ? .trailing : .leading)
-                .textSelection(.enabled)
+    }
+
+    private func action(_ title: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title).frame(maxWidth: .infinity)
         }
+    }
+
+    private var writeScript: some View {
+        action(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
+            .disabled(off || d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
+    }
+
+    private var runShot: some View {
+        action("Run this shot") { d.runShot() }
+            .disabled(off || d.busy != nil || camera.busy || !camera.isReady || !d.canStartTake)
+            .help("Use the Director to set up and review the take when preview frames are available.")
     }
 
     private func send() {
@@ -212,19 +237,22 @@ private struct DirectionTools: View {
     private func shotRow(_ shot: Shot, index: Int) -> some View {
         let selected = index == d.shotIndex
         return Button { d.shotIndex = index } label: {
-            HStack(alignment: .top) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: shot.good ? "checkmark.circle.fill" : selected ? "circle.inset.filled" : "circle")
                     .foregroundStyle(shot.good ? Color.green : selected ? Color.accentColor : Color.secondary)
+                    .frame(width: 16)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(shot.title).fontWeight(.medium)
+                    Text(shot.title).fontWeight(.medium).lineLimit(selected ? 3 : 1)
                     Text(shot.framing).font(.caption).foregroundStyle(Color.primary.opacity(0.76)).lineLimit(selected ? 4 : 1)
                 }
-                Spacer()
-                Text(shot.takes > 0 ? "\(shot.takes)×" : "\(shot.seconds)s").font(.caption.monospacedDigit())
+                Spacer(minLength: 0)
+                Text(shot.takes > 0 ? "\(shot.takes)×" : "\(shot.seconds)s")
+                    .font(.caption.monospacedDigit()).fixedSize().padding(.trailing, 8)
             }
-            .padding(8).contentShape(Rectangle())
+            .padding(8).frame(minHeight: shotRowHeight).contentShape(Rectangle())
             .background(selected ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain).disabled(d.busy != nil)
+        .help([shot.title, shot.framing].filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -239,24 +267,30 @@ struct OBSRow: View {
     @StateObject private var dialog = StreamDialog()
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Format", selection: Binding(get: { obs.format }, set: { d.choose($0) })) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.menu).disabled(d.editsLocked || d.busy != nil)
+            HStack {
+                Text("Format").accessibilityHidden(true)
+                Spacer()
+                Picker("Format", selection: Binding(get: { obs.format }, set: { d.choose($0) })) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }
+                    .labelsHidden().pickerStyle(.menu).disabled(d.editsLocked || d.busy != nil)
+            }
             switch obs.state {
             case .ready:
-                HStack {
-                    Label("OBS connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    Spacer()
-                    if !obs.active && obs.format != .live {
-                        Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
+                Label {
+                    Text("OBS connected")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }.font(.callout)
+                HStack(spacing: 8) {
+                    if !obs.active {
+                        Button { d.connectOBS() } label: { Text("Set up inputs").frame(maxWidth: .infinity) }
+                            .disabled(d.busy != nil || d.editsLocked)
                     }
                     if obs.format == .live || obs.streaming {
                         let choice = obs.streamConfirmation
-                        Button(obs.streaming ? "End stream" : "Go live") { dialog.choice = choice }
-                            .disabled(choice == nil || d.busy != nil || obs.commandInFlight || (!obs.streaming && d.editsLocked))
+                        Button { dialog.choice = choice } label: {
+                            Text(obs.streaming ? "End stream" : "Go live").frame(maxWidth: .infinity)
+                        }.disabled(choice == nil || d.busy != nil || obs.commandInFlight || (!obs.streaming && d.editsLocked))
                     }
-                }.font(.callout)
-                if !obs.active && obs.format == .live {
-                    Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
                 }
                 Meters(s: obs.sound, call: obs.format == .call)
                 .confirmationDialog(
@@ -277,7 +311,8 @@ struct OBSRow: View {
             case .connecting: Label("Connecting to OBS", systemImage: "record.circle").font(.callout).foregroundStyle(Color.primary.opacity(0.76))
             case .off, .problem:
                 if case .problem(let t) = obs.state { Text(t).font(.callout).foregroundStyle(.orange) }
-                Button("Connect and set up OBS") { d.connectOBS() }.disabled(d.busy != nil || d.camera.recording)
+                Button { d.connectOBS() } label: { Text("Connect and set up OBS").frame(maxWidth: .infinity) }
+                    .disabled(d.busy != nil || d.camera.recording)
             }
         }
     }
@@ -305,15 +340,18 @@ struct CleanRow: View {
     @ObservedObject var c: CleanQueue
     let folder: URL
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Clean up skin in new OBS videos", isOn: $c.auto).help("Makes a cleaned copy after each video or reel. Calls and streams are cleaned only when you choose them.")
-
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Video cleanup").font(.headline)
+                Spacer()
                 Button("Clean a video\u{2026}") {
                     let p = NSOpenPanel(); p.allowedContentTypes = [.movie]; p.allowsMultipleSelection = true; p.directoryURL = folder; p.prompt = "Clean"
                     if p.runModal() == .OK { c.add(p.urls) }
                 }
             }
+            Text("Make a separate copy of a Mac video. Camera originals stay on the card.")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+            Toggle("Clean up skin in new OBS videos", isOn: $c.auto).help("Makes a cleaned copy after each video or reel. Calls and streams are cleaned only when you choose them.")
             if let n = c.current {
                 HStack {
                     ProgressView(value: c.progress) { Text("Cleaning \(n)\(c.waiting > 0 ? ", \(c.waiting) more" : "")").font(.caption).lineLimit(1) }
@@ -328,8 +366,11 @@ struct GradeRow: View {
     @ObservedObject var d: Director
     @ObservedObject var frames: FrameStore
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
+            Text("Look").accessibilityHidden(true)
+            Spacer(minLength: 0)
             Picker("Look", selection: Binding(get: { frames.grade }, set: { g in Task { await d.use(g) } })) { ForEach(Grade.allCases) { Text($0.rawValue).tag($0) } }
+                .labelsHidden()
             Button(frames.adjust == .none ? "Correct\u{2026}" : "Corrected\u{2026}") { d.correcting.toggle() }
                 .help("Colour correction, or match the colours of any picture")
                 .popover(isPresented: $d.correcting, arrowEdge: .trailing) { CorrectView(d: d, frames: frames) }

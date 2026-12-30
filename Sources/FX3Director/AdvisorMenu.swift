@@ -31,13 +31,9 @@ struct AdvisorMenu: View {
                 if let catalog = advisor.catalog {
                     if catalog.defaultOnly { Text("Catalogue unavailable · CLI default only") }
                     if advisor.selection.modelID != nil && advisor.model == nil { Text("Saved model unavailable") }
-                    Button(advisor.selection.modelID == nil ? "✓ Follow provider default" : "Follow provider default") {
-                        advisor.select(model: nil)
-                    }
+                    modelChoice("Follow provider default", id: nil)
                     ForEach(catalog.models.filter { $0.invocation != nil }, id: \.id) { model in
-                        Button((advisor.selection.modelID == model.id ? "✓ " : "") + model.label + " · " + model.id) {
-                            advisor.select(model: model.id)
-                        }
+                        modelChoice(model.label + " · " + model.id, id: model.id)
                     }
                     if let model = advisor.model, !model.efforts.isEmpty || advisor.selection.effort != nil {
                         Menu("Effort · " + (advisor.selection.effort ?? "Default")) {
@@ -59,7 +55,18 @@ struct AdvisorMenu: View {
         } label: {
             Text(title).lineLimit(1).truncationMode(.tail)
         }
-        .frame(maxWidth: 165)
+        .frame(maxWidth: 165, alignment: .trailing)
+        .help(title)
         .disabled(advisor.offline || advisor.active)
+    }
+
+    private func modelChoice(_ name: String, id: String?) -> some View {
+        Button { advisor.select(model: id) } label: {
+            if advisor.selection.modelID == id {
+                Label(name, systemImage: "checkmark")
+            } else {
+                Text(name)
+            }
+        }
     }
 }
