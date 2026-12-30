@@ -43,6 +43,7 @@ public struct PrompterPlayback: Sendable {
     }
 
     public mutating func previous() {
+        guard finished || section > 0 || index > 0 else { return }
         move(to: finished ? section : max(0, section - 1))
     }
 
@@ -57,7 +58,7 @@ public struct PrompterPlayback: Sendable {
 
     /// A large forward nudge first lands on the last word so the end remains readable.
     public mutating func step(_ delta: Int) {
-        guard !finished, !words.isEmpty, delta != 0 else { return }
+        guard !finished, !words.isEmpty, delta != 0, delta > 0 || index > 0 else { return }
         let last = words.count - 1
         if delta > 0, index == last { next(); return }
         index += max(-index, min(last - index, delta))
@@ -239,13 +240,10 @@ private struct SpeechCursor: Sendable {
     mutating func match(_ passage: Passage) -> Bool {
         let keys = passage.keys
         guard expected < keys.count, let word = recent.last else { return false }
-        if word == keys[expected] {
-            expected += 1
-            return true
-        }
-        // A distinctive sentence opening can restart a nearby line. Multiple equal
-        // openings wait for the next word that distinguishes them.
-        if fresh >= 3 {
+        let matchesNext = word == keys[expected]
+        // A clear retake outweighs one matching word, but a phrase that also
+        // fits the current line should keep advancing through repeated text.
+        if fresh >= 3, !matchesNext || !keys[...expected].suffix(3).elementsEqual(recent.suffix(3)) {
             let nearby = (max(0, expected - 80)..<min(keys.count, expected + 12)).filter(passage.starts.contains)
             for count in (3...fresh).reversed() {
                 let phrase = recent.suffix(count)
@@ -258,6 +256,10 @@ private struct SpeechCursor: Sendable {
                 }
                 break
             }
+        }
+        if matchesNext {
+            expected += 1
+            return true
         }
         // Require two consecutive words to recover after a missed or altered word.
         guard recent.count >= 2, recent.dropLast().last != word else { return false }

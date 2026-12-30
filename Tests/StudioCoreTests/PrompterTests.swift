@@ -83,6 +83,30 @@ struct PrompterTests {
         #expect(r.kind == "end" && r.paused)
     }
 
+    @Test(arguments: [false, true])
+    func navigatingBackAtTheStartKeepsTheFirstSpokenWord(bySection: Bool) throws {
+        var r = try PrompterPlayback(text: "One two three.")
+        r.play()
+        r.hear("one")
+        r.hear("")
+        if bySection { r.previous() } else { r.step(-1) }
+        r.hear("two")
+        #expect(r.index == 1)
+    }
+
+    @Test func pausingACueDiscardsAnIncompleteResumePhrase() throws {
+        var r = try PrompterPlayback(text: "[CUE]\nDemonstration\n[SCRIPT]\nBack to the topic.")
+        r.play()
+        r.hear("back to")
+        r.pause()
+        r.play()
+        r.hear("the topic")
+        #expect(r.kind == "cue")
+        r.hear("")
+        r.hear("back to the")
+        #expect(r.kind == "script" && r.index == 2)
+    }
+
     @Test func cueCannotSkipACardOrPause() throws {
         var r = try PrompterPlayback(text: "[CUE]\nFirst\n[CUE]\nSecond\n[PAUSE]\nHere we go.")
         r.play()
@@ -213,6 +237,29 @@ struct PrompterTests {
         #expect(r.index == 10)
         r.hear("start with the red")
         #expect(r.index == 3)
+    }
+
+    @Test func clearRetakeOutweighsOneMatchingFinalWord() throws {
+        var r = try PrompterPlayback(text: "Blue birds flew home. Watch how they flew.")
+        r.play()
+        r.hear("blue birds flew home watch how they")
+        r.hear("")
+        r.hear("blue birds flew")
+        #expect(r.kind == "script" && r.index == 2 && !r.paused)
+        r.hear("blue birds flew home")
+        #expect(r.index == 3)
+    }
+
+    @Test func repeatedPhrasesInTheCurrentLineKeepAdvancing() throws {
+        var r = try PrompterPlayback(text: "Blue birds flew home. Blue birds flew north. Then blue birds flew home.")
+        r.play()
+        r.hear("blue birds flew home")
+        r.pause()
+        r.play()
+        r.hear("blue birds flew")
+        #expect(r.index == 6)
+        r.hear("blue birds flew north then blue birds flew home")
+        #expect(r.kind == "end")
     }
 
     @Test func ambiguousRetakeCannotLeapToALaterSentence() throws {
