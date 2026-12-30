@@ -17,6 +17,30 @@ extension StudioLighting {
     }
 }
 
+@MainActor struct ReconnectSavedLightsButton: View {
+    @ObservedObject var lighting: StudioLighting
+    let locked: Bool
+    var minimumCount = 1
+
+    var body: some View {
+        let count = lighting.offlineSavedLightCount
+        if lighting.reconnectingSavedLights {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Reconnecting lights…")
+            }
+        } else if count >= minimumCount {
+            Button { Task { await lighting.reconnectSavedLights() } } label: {
+                Label(count == 1 ? "Reconnect saved light" : "Reconnect saved lights (\(count))",
+                      systemImage: "arrow.clockwise")
+            }
+            .labelStyle(.titleAndIcon)
+            .disabled(locked || !lighting.canReconnectSavedLights)
+            .help("Read the current settings of saved LEDLYD and WLED lights without changing them")
+        }
+    }
+}
+
 /// Manual adjustments share the same devices, readings and role assignments as scene recall.
 @MainActor struct StudioLightsRow: View {
     @ObservedObject var lighting: StudioLighting
@@ -33,14 +57,18 @@ extension StudioLighting {
                 HStack {
                     Text("Lights").font(.title2.bold())
                     Spacer()
-                    Button { openWindow(id: "ledlyd") } label: {
-                        Label(lighting.demo ? "Demo lights" : "Add LEDLYD", systemImage: "plus")
+                    Button {
+                        if !lighting.demo { lighting.ledlyd.showingDiscovery = true }
+                        openWindow(id: "ledlyd")
+                    } label: {
+                        Label(lighting.demo ? "Demo lights" : "Add LEDLYD light", systemImage: "plus")
                     }
                     .labelStyle(.titleAndIcon)
                     .help("Open LEDLYD Integration to find and manage lights")
                 }
                 Text(lighting.activeProfile.name + (lighting.demo ? " · Simulated lights" : ""))
                     .foregroundStyle(Color.primary.opacity(0.76))
+                ReconnectSavedLightsButton(lighting: lighting, locked: locked, minimumCount: 2)
             }
             if lighting.canRestore {
                 Button("Restore lights") { Task { await lighting.restore() } }
@@ -65,7 +93,7 @@ extension StudioLighting {
             if endpoints.isEmpty && lighting.ledlyd.lamps.isEmpty && lighting.savedWLED.isEmpty {
                 Divider()
                 Text(lighting.demo ? "Open Demo lights to try a white key light and a colour backlight." :
-                    "Connect a light, then assign its role to include it in scenes.")
+                    "Choose Add LEDLYD light, then Find lamps. You can adjust the light here and save it with your setup.")
                     .foregroundStyle(Color.primary.opacity(0.76))
             }
             if !endpoints.isEmpty {
@@ -97,7 +125,7 @@ extension StudioLighting {
                             Text("Disconnected").foregroundStyle(.secondary)
                             Spacer()
                             Button("Reconnect") { lighting.ledlyd.reconnect(lamp) }
-                                .disabled(locked || lighting.isLocked() || lighting.ledlyd.storageProblem != nil)
+                                .disabled(locked || lighting.isLocked() || lighting.reconnectingSavedLights || lighting.ledlyd.storageProblem != nil)
                         }
                     } else if lamp.error == nil {
                         Text(lamp.phase == .reconnecting ? "Reconnecting…" : "Waiting for a reading…")
@@ -142,7 +170,7 @@ extension StudioLighting {
 
     private func reconnectButton(_ item: SavedWLED) -> some View {
         Button("Reconnect") { Task { await lighting.reconnectWLED(item) } }
-            .disabled(lighting.connecting || locked || lighting.isLocked() || lighting.wledStorageProblem != nil)
+            .disabled(lighting.connecting || lighting.reconnectingSavedLights || locked || lighting.isLocked() || lighting.wledStorageProblem != nil)
             .help("Check the saved WLED controller at \(item.address)")
     }
 
@@ -156,7 +184,8 @@ extension StudioLighting {
                 Button("Connect") {
                     let target = address.trimmingCharacters(in: .whitespaces)
                     Task { await lighting.connectWLED(address: target) }
-                }.disabled(!lighting.canConnectWLED || lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty ||
+                }.disabled(!lighting.canConnectWLED || lighting.connecting || lighting.reconnectingSavedLights ||
+                           address.trimmingCharacters(in: .whitespaces).isEmpty ||
                            locked || lighting.isLocked())
             }
             if let problem = lighting.wledStorageProblem {

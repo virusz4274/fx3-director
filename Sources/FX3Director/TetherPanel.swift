@@ -199,6 +199,42 @@ struct CameraControl: View {
     }
 }
 
+extension Director {
+    /// A reconnect may be needed to check an unknown camera tally. It must
+    /// never switch the monitor input or run during another recorder command.
+    var canConnectCamera: Bool {
+        !camera.simulatedOnly && !camera.isReady && !camera.connecting && !camera.busy &&
+        !camera.showPhoneConnection && busy == nil && countdown == nil && !isRecording &&
+        !recorderBusy && !obs.commandInFlight && !obs.recordingUnknown
+    }
+
+    func connectCamera(_ expectedSource: CameraSource) {
+        guard canConnectCamera, camera.source == expectedSource else { return }
+        camera.reconnect()
+    }
+}
+
+struct ConnectCameraButton: View {
+    @ObservedObject var director: Director
+    @ObservedObject var camera: Camera
+    @ObservedObject var obs: OBS
+
+    init(_ director: Director) {
+        self.director = director
+        camera = director.camera
+        obs = director.obs
+    }
+
+    var body: some View {
+        let source = camera.source
+        Button(camera.retryPhone == nil ? camera.connectTitle : "Reconnect") {
+            director.connectCamera(source)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!director.canConnectCamera)
+    }
+}
+
 struct CameraConnection: View {
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
@@ -218,18 +254,20 @@ struct CameraConnection: View {
                 ProgressView()
                 Text("Connecting to \(camera.source.rawValue)…").font(.title2.bold())
             } else {
+                if !compact {
+                    Text("Choose your camera").font(.title2.bold())
+                }
+                cameraChoice
                 if compact {
                     // Keep the device and action above the scrollable instructions
                     // even when the teleprompter occupies the top of the preview.
-                    Text(verbatim: camera.retryPhone?.label ?? camera.source.rawValue)
-                        .font(.headline).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    if let phone = camera.retryPhone {
+                        Text(verbatim: phone.label).font(.headline).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    }
                     if camera.isPhone && camera.recordingUnknown {
                         Text("Check recording on the phone before reconnecting.").foregroundStyle(.orange)
                     }
                     actions.controlSize(.regular)
-                } else {
-                    Image(systemName: camera.isPhone ? "iphone" : "camera").font(.system(size: 36)).foregroundStyle(.secondary)
-                    Text(camera.isPhone ? "Connect Blackmagic Camera" : "Connect your \(camera.source.rawValue)").font(.title2.bold())
                 }
                 if let error = camera.phoneError { Text(error).foregroundStyle(.orange) }
                 if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
@@ -240,6 +278,15 @@ struct CameraConnection: View {
                             ? "Check recording on this phone first. Reconnect to refresh its status."
                             : "Open Blackmagic Camera on the same trusted Wi-Fi network.")
                     }
+                } else if camera.isFuji {
+                    Text("Turn the dial to the movie icon and open **Network/USB Setting** on the X-S20.")
+                    VStack(spacing: 4) {
+                        Text("Connection Mode → **USB Tether Shooting Auto**")
+                        Text("USB Power Supply/Comm Setting → **Auto**")
+                    }
+                    Text("With the camera off, connect a USB data cable. Turn it on and close the menus. Leave recording stopped (standby).")
+                    Text("Requires firmware 3.30. Close other camera control apps. Allow removable volume access if macOS asks.")
+                        .font(.callout).foregroundStyle(.secondary)
                 } else if let model = camera.source.model {
                     Text(model.setup)
                     if !camera.isPhone {
@@ -249,25 +296,33 @@ struct CameraConnection: View {
                     Text("Choose USB Remote Shooting (PC Remote) on the FX3 and connect a USB-C data cable. Close Imaging Edge and Photos.")
                 }
                 if !compact { actions.controlSize(.large) }
-                Menu("Choose another camera") {
-                    ForEach(CameraSource.allCases.filter { $0 != camera.source }) { candidate in
-                        Button(candidate.rawValue) {
-                            director.select(candidate, hdmi: hdmi, connect: false)
-                        }.disabled(camera.simulatedOnly && !candidate.supportsDemo)
-                    }
-                }.controlSize(compact ? .regular : .large).fixedSize().disabled(director.editsLocked)
             }
         }
         .multilineTextAlignment(.center).lineSpacing(3).padding(compact ? 8 : 20)
         .disabled(camera.busy || director.busy != nil || director.isRecording)
     }
 
+    private var cameraChoice: some View {
+        let sources = CameraSource.allCases.filter { !camera.simulatedOnly || $0.supportsDemo }
+        let picker = Picker("Camera", selection: Binding(get: { camera.source }, set: { source in
+            guard source != camera.source, hdmi.activeID == nil, !camera.connecting, !camera.isReady else { return }
+            director.select(source, hdmi: hdmi, connect: false)
+        })) {
+            ForEach(sources) { source in
+                Text(source.rawValue).tag(source)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            picker.labelsHidden().pickerStyle(.segmented).fixedSize()
+            picker.pickerStyle(.menu)
+        }
+        .disabled(director.editsLocked)
+    }
+
     private var actions: some View {
         HStack {
             if !camera.simulatedOnly {
-                Button(camera.retryPhone == nil ? camera.connectTitle : "Reconnect") {
-                    camera.reconnect()
-                }.buttonStyle(.borderedProminent)
+                ConnectCameraButton(director)
                 if camera.retryPhone != nil {
                     Button(camera.recordingUnknown ? "Update details…" : "Saved phones…") {
                         camera.choosePhone()

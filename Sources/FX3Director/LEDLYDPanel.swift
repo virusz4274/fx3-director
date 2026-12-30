@@ -132,7 +132,7 @@ private struct StudioLEDLYD: View {
                 Divider()
                 ScrollView {
                     Group {
-                        if scanner.phase != .idle || scanner.error != nil {
+                        if rig.showingDiscovery || scanner.phase != .idle || scanner.error != nil {
                             discovery
                         } else if let lamp = rig.selected {
                             LEDLYDControls(lamp: lamp, library: library, rig: rig)
@@ -162,7 +162,7 @@ private struct StudioLEDLYD: View {
                             rig.selectedID = lamp.id
                         } label: {
                             LEDLYDRow(lamp: lamp, name: library.name(for: lamp.device),
-                                      selected: rig.selectedID == lamp.id && scanner.phase == .idle && scanner.error == nil)
+                                      selected: !rig.showingDiscovery && rig.selectedID == lamp.id && scanner.phase == .idle && scanner.error == nil)
                         }.buttonStyle(.plain)
                     }
                 }

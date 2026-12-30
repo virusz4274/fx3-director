@@ -16,11 +16,13 @@ Press **Try demo** to look around first. **Simulate take** runs the camera timer
 
 ## 3. Camera
 
+Choose your camera above the instructions or in the top-left camera menu. Selecting a model leaves it disconnected until you click its connection button. If you already see an HDMI picture, the button below it connects the selected camera for control and keeps the HDMI preview.
+
 ### Fujifilm X-S20
 
 1. Check for **firmware 3.30**. Select the movie dial position, **Network/USB Setting → Connection Mode → USB Tether Shooting Auto** and **USB Power Supply/Comm Setting → Auto**.
-2. Close other tethering apps. Connect one powered-off X-S20 to the Mac with a USB data cable. Turn it on and leave it in movie standby. No Wi-Fi connection is needed.
-3. Choose **Fujifilm X-S20** in the top-left camera menu, then **Connect in standby**. Allow removable volume access if prompted. The [USB Camera.command](../USB%20Camera.command) shortcut opens this same workspace with Fujifilm selected when the app is closed.
+2. Close other camera control apps. Connect one powered-off X-S20 to the Mac with a USB data cable. Turn it on, close its menus and leave recording stopped. This is movie standby. No Wi-Fi connection is needed.
+3. Choose **Fujifilm X-S20**, then **Connect in standby**. Allow removable volume access if prompted. The [USB Camera.command](../USB%20Camera.command) shortcut opens this same workspace with Fujifilm selected when the app is closed.
 4. Check the preview and readings against the body. Menu selections change camera settings immediately. Select **White balance → Kelvin** before choosing a temperature. See [the X-S20 guide](USB-CAMERA.md) for verified settings and recording limits.
 
 ### Sony FX3
@@ -53,7 +55,7 @@ Choose **Lights → WLED controllers…** and enter the controller’s private I
 
 ### LEDLYD Integration
 
-Choose **Lights → Add LEDLYD** or **Window → LEDLYD Integration**. For just the light, quit FX3 Director and double-click [LEDLYD Integration.command](../LEDLYD%20Integration.command). This opens the standalone window without starting camera, microphone, amaran, AI or OBS services. Quit and reopen the main app to return to the full director.
+Choose **Lights → Add LEDLYD light** or **Window → LEDLYD Integration**. For just the light, quit FX3 Director and double-click [LEDLYD Integration.command](../LEDLYD%20Integration.command). This opens the standalone window without starting camera, microphone, amaran, AI or OBS services. Quit and reopen the main app to return to the full director.
 
 **Try demo** simulates a white key light and an HSI colour backlight in memory. For the same demo from Terminal, run `"./FX3 Director.app/Contents/MacOS/FX3Director" --ledlyd --demo`.
 

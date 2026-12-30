@@ -293,6 +293,9 @@ struct LEDLYDReport: Equatable {
         startRecovery(device, manual: true)
     }
 
+    /// A group reconnect waits for this lamp's first reading or failure before opening the next link.
+    func waitForReconnect() async { await recovery?.value }
+
     /// Never repeat a write after losing its acknowledgement. A replacement
     /// connection must supply a fresh report before accepting a new edit.
     private func startRecovery(_ device: LEDLYDDevice, manual: Bool = false) {

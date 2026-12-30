@@ -55,7 +55,7 @@ open "FX3 Director.app"
 
 No camera yet? Choose **Try demo**, then **Simulate take** to practise without saving video. Use the camera menu at the top left to switch models.
 
-USB discovery is passive. Choose **Connect** for Sony. Microphone listening and OBS setup require separate actions. **Timed take** uses the selected shot length or a default duration and skips AI.
+Choose your camera above the setup instructions. USB discovery is passive. Choose **Connect** for Sony. If you already have an HDMI picture, use the connection button below it to add controls for the selected camera. Microphone listening and OBS setup require separate actions. **Timed take** uses the selected shot length or a default duration and skips AI.
 
 For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujifilm X-S20** and click **Connect in standby**. [USB Camera.command](USB%20Camera.command) opens the same workspace with Fujifilm selected on a fresh launch. No Wi-Fi or Fujifilm SDK is required.
 
@@ -70,7 +70,7 @@ For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujif
 
 ### LEDLYD Integration
 
-For lighting alone, double-click [LEDLYD Integration.command](LEDLYD%20Integration.command) with FX3 Director closed. In the main app, choose **Lights → Add LEDLYD** or **Window → LEDLYD Integration**. Choose **Try demo** to practise with a simulated white key light and colour backlight without Bluetooth.
+For lighting alone, double-click [LEDLYD Integration.command](LEDLYD%20Integration.command) with FX3 Director closed. In the main app, choose **Lights → Add LEDLYD light** or **Window → LEDLYD Integration**. Choose **Try demo** to practise with a simulated white key light and colour backlight without Bluetooth.
 
 Connect a lamp, name it, then choose **Add light** for another. Select the light you want to adjust. **Controls are live** and each lamp has its own confirmed reading and status. Colour controls appear after the lamp reports HSI mode during this connection. See [light setup](docs/SETUP.md#ledlyd-integration) for compatibility and hardware checks.
 

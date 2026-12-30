@@ -5,9 +5,9 @@ The X-S20 shares the main viewer, settings, guides, prompter, looks and Director
 ## Connect in movie standby
 
 1. Set the dial to the movie icon. Under **Network/USB Setting**, choose **Connection Mode → USB Tether Shooting Auto** and **USB Power Supply/Comm Setting → Auto**. See [Fujifilm’s tethering guide](https://fujifilm-dsc.com/en/manual/x-s20/connections/tethere/).
-2. Close other tethering apps. Connect one powered-off X-S20 to the Mac by USB. Turn it on, close the menus and confirm the camera is in movie standby.
-3. Choose **Fujifilm X-S20** in the camera menu at the top left. The app can select it automatically when it detects an X-S20 without a Sony. With both connected, Sony takes priority during discovery.
-4. Click **Connect in standby**. Allow **Removable Volumes** if prompted. If the connection times out, finish the prompt and try again. Check **System Settings → Privacy & Security → Files & Folders → FX3 Director** if needed.
+2. Close other camera control apps. Connect one powered-off X-S20 to the Mac by USB. Turn it on, close the menus and leave recording stopped. This is movie standby.
+3. Choose **Fujifilm X-S20** above the setup instructions or in the top-left camera menu. The app can select it automatically when it detects an X-S20 without a Sony. With both connected, Sony takes priority during discovery.
+4. Click **Connect in standby**. If you already have an HDMI picture with the X-S20 selected, use the same button below the picture to keep that preview. Allow **Removable Volumes** if prompted. If the connection times out, finish the prompt and try again. Check **System Settings → Privacy & Security → Files & Folders → FX3 Director** if needed.
 5. Compare the settings with the camera. The preview starts automatically when available. Use **Disconnect** before switching to another tethering app.
 
 **Launch shortcut.** With FX3 Director closed, double-click [USB Camera.command](../USB%20Camera.command) or launch with `--fujifilm`. Both open the main workspace with Fujifilm selected, microphone off and automatic OBS connection skipped. Normal startup also leaves OBS and microphone listening off for all cameras. If the app is running, use its camera menu. **Try demo** simulates the camera, including the timer.

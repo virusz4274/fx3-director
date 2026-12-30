@@ -7,6 +7,7 @@ import Combine
     @Published private(set) var lamps: [LEDLYDController] = []
     @Published private(set) var scanner: LEDLYDController
     @Published var selectedID: UUID?
+    @Published var showingDiscovery = false
     @Published private(set) var storageProblem: String?
     @Published private var saved: [LEDLYDDevice] = []
     let library: LEDLYDPresets?
@@ -97,6 +98,7 @@ import Combine
 
     func add(_ device: LEDLYDDevice) async {
         guard available.contains(device) else { return }
+        showingDiscovery = false
         let lamp = scanner
         scanner = makeController()
         if let index = lamps.firstIndex(where: { $0.device?.id == device.id }) {
@@ -140,7 +142,10 @@ import Combine
         if selectedID == lamp.id { selectedID = lamps.last?.id }
     }
 
-    func cancelScan() { scanner.disconnect() }
+    func cancelScan() {
+        showingDiscovery = false
+        scanner.disconnect()
+    }
 
     func disconnectAll() {
         cancelScan()

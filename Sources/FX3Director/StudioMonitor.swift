@@ -47,7 +47,12 @@ struct StudioMonitor: View {
                 if camera.demo {
                     Text("Simulated camera")
                 } else if !camera.isReady && hdmi.activeID != nil {
-                    Text("Monitor only")
+                    if camera.connecting || camera.simulatedOnly {
+                        Text("Monitor only")
+                    } else {
+                        Text(verbatim: connectionHint).truncationMode(.middle)
+                        ConnectCameraButton(director).controlSize(.small).fixedSize()
+                    }
                 } else if camera.isReady && !camera.canRecord && !director.uncertain && !camera.busy {
                     Text("Use the camera to record")
                 } else if ui.portrait {
@@ -64,6 +69,13 @@ struct StudioMonitor: View {
             }
         }
         .environment(\.colorScheme, .dark)
+    }
+
+    private var connectionHint: String {
+        if let phone = camera.retryPhone { return phone.label }
+        if camera.isPhone { return "Use Wi-Fi to control the phone" }
+        if camera.source.id == "gphoto" { return "Use USB to read settings" }
+        return "Use USB to control \(camera.source.rawValue)"
     }
 
     static func batterySymbol(_ level: Int) -> String {
@@ -95,7 +107,7 @@ struct StudioMonitor: View {
                 Image(systemName: "checkmark.circle").foregroundStyle(.green)
             }
         } else {
-            Label("Camera disconnected", systemImage: "cable.connector")
+            Label(hdmi.activeID == nil ? "Camera disconnected" : "Camera controls disconnected", systemImage: "cable.connector")
         }
     }
 
@@ -320,6 +332,10 @@ struct ActivityRow: View {
                     warningLabel(problem)
                     Button("Dismiss") { hdmi.error = nil }
                 }.padding(.horizontal, 16).padding(.vertical, 6)
+            } else if hdmi.activeID != nil, let problem = camera.phoneError, !camera.showPhoneConnection {
+                warning(problem)
+            } else if hdmi.activeID != nil, !camera.usesTether, case .problem(let problem) = camera.link {
+                warning(problem)
             } else if camera.usesTether, let problem = camera.tether.problem, hdmi.activeID != nil || camera.isReady {
                 warning(problem)
             }

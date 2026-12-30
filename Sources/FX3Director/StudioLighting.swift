@@ -36,6 +36,7 @@ import StudioCore
     }
     @Published var status = ""
     @Published private(set) var connecting = false
+    @Published var reconnectingSavedLights = false
     @Published private var previousScene: LightReport?
     private var sessions: [any LightSession] = []
     private var observations = Set<AnyCancellable>()
@@ -45,7 +46,8 @@ import StudioCore
     @Published private var pendingScenes = 0
     static let roles = ["key", "fill", "background", "rim", "hair", "accent", "practical", "ambient"]
 
-    init(amaran: Amaran, demo: Bool, defaults: UserDefaults? = .standard,
+    init(amaran: Amaran, makeLEDLYD: @escaping @MainActor () -> LEDLYDTransport = { LEDLYDBluetooth() },
+         demo: Bool, defaults: UserDefaults? = .standard,
          makeWLED: @escaping @MainActor (String) throws -> WLEDController = { try WLEDController(address: $0) }) {
         self.amaran = amaran
         self.demo = demo
@@ -54,7 +56,7 @@ import StudioCore
         ledlyd = LEDLYDRig(defaults: self.defaults) {
             LEDLYDController(makeTransport: {
                 if demo { return DemoLEDLYD() }
-                return LEDLYDBluetooth()
+                return makeLEDLYD()
             }, defaults: demo ? nil : defaults)
         }
         do { savedWLED = try SavedWLED.load(self.defaults) }

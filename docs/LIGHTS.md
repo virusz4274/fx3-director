@@ -14,7 +14,7 @@ A scene applies one light at a time. A failed required update stops later work. 
 
 ## LEDLYD
 
-In **Lights**, choose **Add LEDLYD** to open **LEDLYD Integration**. Disconnect other controllers, including the phone app, then choose **Find lamps**. After the first valid reading, **Saved on this Mac** confirms that the lamp will stay in the list. Lamps added in an older build need to be connected once to create that entry. The studio and standalone window share this local list across equipment profiles. The demo uses simulated lamps and temporary preferences.
+In **Lights**, choose **Add LEDLYD light** to open **LEDLYD Integration**. Disconnect other controllers, including the phone app, then choose **Find lamps**. After the first valid reading, **Saved on this Mac** confirms that the lamp will stay in the list. Lamps added in an older build need to be connected once to create that entry. The studio and standalone window share this local list across equipment profiles. The demo uses simulated lamps and temporary preferences.
 
 After a restart, choose **Reconnect** beside a saved lamp in **Lights** or select it in **LEDLYD Integration**. The app uses the lamp’s Bluetooth identifier and reads its current settings. It waits for that reading before showing controls or including the lamp in a scene. If reconnecting fails, check power and other controllers, then use **Add light** to search again. Use **Save reading…** to save brightness and colour as a preset, or [save a scene](SCENES.md) for several lights.
 
