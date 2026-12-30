@@ -25,7 +25,19 @@ if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
 else
     rm -f "$APP/Contents/Helpers/StudioGPhoto"
 fi
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Credits.html LICENSE ACKNOWLEDGEMENTS.md "$APP/Contents/Resources/"
+# Include the installed library's own notice when supplied by its package.
+notice="$APP/Contents/Resources/libgphoto2-COPYING"
+copying=""
+if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
+    copying="$(pkg-config --variable=prefix libgphoto2)/share/doc/libgphoto2/COPYING"
+fi
+if [[ -f "$copying" ]]; then
+    cp "$copying" "$notice"
+else
+    rm -f "$notice"
+fi
 # Keep any running instance mapped to its original executable.
 cp .build/release/FX3Director "$APP/Contents/MacOS/FX3Director.new"
 mv -f "$APP/Contents/MacOS/FX3Director.new" "$APP/Contents/MacOS/FX3Director"
@@ -36,6 +48,7 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>FX3Director</string>
 <key>CFBundleIdentifier</key><string>com.saadsells.fx3director</string>
 <key>CFBundleName</key><string>FX3 Director</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Saad Sells</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

@@ -20,6 +20,8 @@ WITH_GPHOTO=1 zsh ./build.sh
 
 The helper's version command reads library metadata without opening a camera. The regular `zsh ./build.sh` restores the native-only bundle. The optional variant depends on the local installation and modules. Before redistributing, resolve the [module and library paths](https://github.com/gphoto/libgphoto2/blob/v2.5.34/README.packaging), review the [license and notices](https://github.com/gphoto/libgphoto2/blob/v2.5.34/COPYING) and dependency terms, sign nested code and test on a clean Mac.
 
+When updating the helper, compare the installed version with the [latest stable libgphoto2 release](https://github.com/gphoto/libgphoto2/releases/latest). Review USB and PTP changes, rebuild the helper with the updated library and modules, and compare its version output with `pkg-config`. Repeat the offline provider tests below. Keep the [gPhoto credits](../ACKNOWLEDGEMENTS.md) and library notices with the build.
+
 ## Select one camera
 
 Add the following keys to your private `~/Library/Application Support/FX3 Director/rig.json`, preserving the existing settings. Replace the examples with the exact model and current address returned by your libgphoto2 installation. An address can change after reconnecting. Leave only one camera of that model connected.
