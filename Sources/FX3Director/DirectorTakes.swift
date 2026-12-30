@@ -160,7 +160,12 @@ extension Director {
         }
         guard record.id != manualTakeWithMarkers, let id = record.shotID,
               let index = script?.shots.firstIndex(where: { $0.id == id }),
-              let count = script?.shots[index].takes, count < Int.max else { return }
+              let count = script?.shots[index].takes else { return }
+        // The script loader rejects Int.max. Keep the last readable count.
+        guard count < Int.max - 1 else {
+            say(.problem, "This shot has reached the take count limit. Its saved count is unchanged.")
+            return
+        }
         script?.shots[index].takes = count + 1
     }
 

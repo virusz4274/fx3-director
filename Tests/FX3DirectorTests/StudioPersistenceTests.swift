@@ -329,6 +329,24 @@ import Testing
     #expect(f.director().shot?.takes == 2)
 }
 
+@Test @MainActor func lastValidTakeCountRemainsReadableAfterAnotherSection() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let line = #"{"title":"A","line":"","framing":"","light":"","seconds":5,"takes":\#(Int.max - 1)}"#
+    let data = Data(#"{"title":"Test","look":"","shots":[\#(line)]}"#.utf8)
+    let d = f.director()
+    d.script = try JSONDecoder().decode(Script.self, from: data)
+    let start = Date()
+    let route = RecordingRoute(destination: .obs, camera: UUID(), recorder: UUID(), format: "test", since: start)
+    var take = TakeCoordinator(route: route, owner: .timed, shotID: d.shot?.id, title: "A")
+    _ = try take.arm(current: route, cancelled: false)
+    try take.confirm(route, at: start, offset: 2)
+    _ = try take.requestStop(route, at: Date())
+    d.countCompletedTake(take)
+    #expect(d.shot?.takes == Int.max - 1)
+    #expect(f.director().shot?.takes == Int.max - 1)
+}
+
 @Test @MainActor func savedScriptNeedsConfirmationAndInvalidProgressIsPreserved() throws {
     let f = RestartFixture()
     defer { f.clean() }
