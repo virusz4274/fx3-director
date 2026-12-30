@@ -51,8 +51,12 @@ def phone_id(info):
     return None
 
 
+def stoppable(state):
+    return state.is_recording or state.is_recording_paused
+
+
 def busy(state):
-    return state.is_recording or state.is_writing_to_storage or state.is_recording_paused
+    return stoppable(state) or state.is_writing_to_storage
 
 
 def iso_menu(props):
@@ -177,12 +181,26 @@ class Phone(CameraSession):
         super().__init__(host, 2222, password, controller_name="FX3 Director")
         self.frames = Frames()
         self.on_video = self.frames.receive
+        self.on_event = self._recording_reply
         self.waiting = set()
         self.updated = asyncio.Event()
         self.failed = None
         self.last_menu = None
         self.uncertain_start = False
         self.uncertain_iso = False
+
+    def _recording_reply(self, kind, reply):
+        # A matching tally could belong to a take started or stopped on the phone.
+        # A rejection invalidates this session even if it arrives during a later read.
+        if kind == "start_recording_response":
+            status = pm.enum_name("StartRecordingStatus", reply.status)
+            if status == "START_RECORDING_STATUS_FAILED_STORAGE_IS_FULL":
+                self.failed = "Recording failed because the phone’s storage is full. Check the phone."
+            elif status == "START_RECORDING_STATUS_FAILED":
+                self.failed = "The phone rejected Start. Check recording on the phone."
+        elif (kind == "stop_recording_response" and
+              pm.enum_name("StopRecordingStatus", reply.status) == "STOP_RECORDING_STATUS_FAILED"):
+            self.failed = "The phone rejected Stop. Check recording on the phone immediately."
 
     def _send(self, subordinate_message_id=None, **request):
         # The only non-passive packets are constructed in set_iso_value and record below.
@@ -245,13 +263,15 @@ class Phone(CameraSession):
 
     def snapshot(self):
         self.check_link()
-        active = busy(self.props["recording_state"])
+        state = self.props["recording_state"]
+        active = busy(state)
         control = self.full_control()
         self.last_menu = iso_menu(self.props)[0]
         # Withhold further starts after an unconfirmed write. A newly observed
         # recording still needs a stop button while the phone allows control.
         ready = control and not self.uncertain_start and not self.uncertain_iso
-        return dict(recording=active, canRecord=control if active else ready,
+        # Finalizing a file still locks edits, but there is no recording to stop.
+        return dict(recording=active, canRecord=(control and stoppable(state)) if active else ready,
                     rows=readings(self.props, ready and not active))
 
     async def preview(self):
@@ -314,7 +334,7 @@ class Phone(CameraSession):
             self.uncertain_start = True
             super()._send(start_recording_request=pm.msg("StartRecordingRequest")(dim_screen=False))
         else:
-            if not (state.is_recording or state.is_recording_paused):
+            if not stoppable(state):
                 raise Problem("No active recording to stop. Check the phone.")
             super()._send(stop_recording_request=pm.msg("StopRecordingRequest")())
         # Recording is independent of the preview. Keep receiving frames during the transition.

@@ -27,6 +27,7 @@ class Channel:
     readyState = "open"
     ignore = False
     lose = None
+    record_status = 1
 
     def __init__(self, camera):
         self.camera = camera
@@ -75,7 +76,7 @@ class Channel:
             if not self.ignore:
                 running = kind == "start_recording_request"
                 self.props[18] = dict(is_recording=running, is_writing_to_storage=running)
-            getattr(msg, kind.replace("request", "response")).status = 1
+            getattr(msg, kind.replace("request", "response")).status = self.record_status
         elif kind == "start_preview_request":
             fps = out.start_preview_request.frame_rate
             assert (fps.num, fps.den) == (24000, 1001)
@@ -183,6 +184,40 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         await self.run_command("stop", False)
         self.assertTrue((await self.run_command("status"))["recording"])
         self.assertEqual(self.phone.commands, ["stop_recording_request"])
+
+    async def rejected_with_matching_tally(self, action, status):
+        # The phone changes state independently while rejecting the Mac's command.
+        self.phone.props[18] = dict(is_recording=action == "stop")
+        self.phone.record_status = status
+        result = await self.run_command(action, False)
+        self.assertEqual(self.phone.props[18]["is_recording"], action == "start")
+        self.assertNotIn("recording", result)
+        await self.run_command("stop", False)
+        await self.run_command("start", False)
+        self.assertEqual(self.phone.commands, [action + "_recording_request"])
+        return result["error"]
+
+    async def test_failed_start_does_not_claim_an_external_recording(self):
+        await self.rejected_with_matching_tally("start", 2)
+
+    async def test_storage_full_start_does_not_claim_an_external_recording(self):
+        error = await self.rejected_with_matching_tally("start", 3)
+        self.assertIn("storage", error.lower())
+
+    async def test_failed_stop_is_not_confirmed_by_an_idle_tally(self):
+        await self.rejected_with_matching_tally("stop", 2)
+
+    async def test_storage_finalization_locks_controls_without_offering_stop(self):
+        self.phone.props[18] = dict(is_writing_to_storage=True)
+        status = await self.run_command("status")
+        self.assertTrue(status["recording"])
+        self.assertFalse(status["canRecord"])
+        self.assertFalse(any(row["choices"] for row in status["rows"]))
+        await self.run_command("stop", False)
+        self.assertEqual(self.phone.commands, [])
+        for state in (dict(is_recording=True), dict(is_recording_paused=True), {}):
+            self.phone.props[18] = state
+            self.assertTrue((await self.run_command("status"))["canRecord"])
 
     async def test_defer_media_while_recording_paused_or_writing(self):
         for key in ("is_recording", "is_writing_to_storage", "is_recording_paused"):
