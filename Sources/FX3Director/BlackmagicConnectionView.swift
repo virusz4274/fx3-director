@@ -204,7 +204,6 @@ struct BlackmagicPhone: Hashable {
                 Text(draft.replacing == nil ? "Connect Blackmagic Camera" : "Update phone details")
                     .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if camera.phoneWorking { ProgressView().controlSize(.small) }
                 if draft.replacing != nil && !camera.recordingUnknown {
                     Button("Back to saved phones") { draft.method = .saved }
                 }
@@ -228,15 +227,11 @@ struct BlackmagicPhone: Hashable {
                 }
             }
         }
-        .disabled(camera.phoneWorking)
         .padding(20)
         .frame(width: 560)
         .frame(maxHeight: 570)
         .onChange(of: draft.method, initial: true) { _, method in
             if method == .nearby { discovery.start() } else { discovery.stop() }
-        }
-        .onChange(of: camera.phoneToEdit) { _, phone in
-            if let phone { draft.edit(phone) }
         }
         .onDisappear { reset() }
         .confirmationDialog("Forget this phone?", isPresented: Binding(
@@ -248,7 +243,7 @@ struct BlackmagicPhone: Hashable {
             }
             Button("Cancel", role: .cancel) {}
         } message: { phone in
-            Text("Remove “\(phone.title)” (\(phone.host)) from this Mac and delete its password from Keychain?")
+            Text("Remove “\(phone.title)” (\(phone.host)) and its password from app settings?")
         }
     }
 
@@ -290,7 +285,7 @@ struct BlackmagicPhone: Hashable {
 
     private var savedPhones: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Keep Blackmagic Camera open on the same trusted Wi-Fi network. Reconnect uses the password in Keychain.")
+            Text("Keep Blackmagic Camera open on the same trusted Wi-Fi network. Reconnect uses the saved password.")
             List(camera.savedPhones) { phone in
                 HStack {
                     VStack(alignment: .leading) {
@@ -301,6 +296,7 @@ struct BlackmagicPhone: Hashable {
                     Button("Reconnect") {
                         guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
                         camera.reconnectPhone(phone)
+                        if let editing = camera.phoneToEdit { draft.edit(editing) }
                     }.accessibilityLabel("Reconnect to \(phone.title)")
                     Button("Update details…") {
                         guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
@@ -339,13 +335,13 @@ struct BlackmagicPhone: Hashable {
             if let problem = draft.passwordProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            Text("**Save & Connect** remembers this phone on this Mac and stores its password in Keychain after pairing. **Connect Once** leaves saved details unchanged.")
+            Text("**Save & Connect** saves this phone and its password in plain text in app settings on this Mac. **Connect Once** leaves saved details unchanged.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
     private func connect(remember: Bool) {
-        guard !camera.phoneWorking, !remember || camera.phoneStorageProblem == nil,
+        guard !remember || camera.phoneStorageProblem == nil,
               !camera.recordingUnknown || draft.replacing == camera.phoneToEdit,
               let host = draft.destination(in: discovery.phones) else { return }
         let password = draft.password, title = draft.title, replacing = draft.replacing

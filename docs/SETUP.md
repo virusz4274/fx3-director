@@ -33,7 +33,7 @@ Press **Try demo** to look around first. **Simulate take** runs the camera timer
 
 ### Blackmagic Camera on a phone
 
-In a [phone-enabled build](BLACKMAGIC.md), open Blackmagic Camera on the same trusted Wi-Fi network. Choose **Blackmagic Camera → Connect phone…**, select your phone and enter its Remote Camera password. **Save & Connect** remembers the phone and puts its password in the Mac Keychain. Choose **Reconnect** after a drop or restart. **Connect Once** leaves saved details unchanged.
+In a [phone-enabled build](BLACKMAGIC.md), open Blackmagic Camera on the same trusted Wi-Fi network. Choose **Blackmagic Camera → Connect phone…**, select your phone and enter its Remote Camera password. **Save & Connect** remembers the phone and saves its password in plain text in app preferences on this Mac. Choose **Reconnect** after a drop or restart. **Connect Once** leaves saved details unchanged.
 
 ### Other cameras
 

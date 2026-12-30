@@ -1,8 +1,7 @@
 import Foundation
 import Combine
 
-/// Only these fields are written to preferences. Each Keychain item has an
-/// independent local identifier, never a mutable address or display name.
+/// Phone details shown in the picker. Passwords stay out of the view model.
 struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     let id: UUID
     let host: String
@@ -17,14 +16,21 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
 }
 
 @MainActor final class BlackmagicPhones: ObservableObject {
-    private static let key = "studio.blackmagic.phones.v1"
+    /// Save the phone and its plain-text password in one preferences write.
+    /// Older entries have only the phone details until the next Save & Connect.
+    private struct Entry: Codable {
+        let phone: SavedBlackmagicPhone
+        let password: String?
+    }
+    private static let key = "studio.blackmagic.phones.v2"
+    private static let legacyKey = "studio.blackmagic.phones.v1"
     private let defaults: UserDefaults?
-    private let passwords: any BlackmagicPasswordStore
+    private var snapshot: Data?
     let makeChannel: () -> (any BlackmagicChannel)?
-    @Published private(set) var saved: [SavedBlackmagicPhone] = []
+    @Published private var entries: [Entry] = []
+    var saved: [SavedBlackmagicPhone] { entries.map(\.phone) }
     @Published private(set) var storageProblem: String?
     @Published var notice: String?
-    @Published var working = false
     @Published var editing: SavedBlackmagicPhone?
 
     // This is the last actual peer, which can differ from the first saved row
@@ -37,59 +43,79 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     var peer: Peer?
     // Keep a failed attempt selected without treating it as the verified peer.
     var requestedID: UUID?
-    var lookup: Task<Void, Never>?
-    private var pendingWrite: Task<Void, Never>?
 
-    func finishSaving() async {
-        await pendingWrite?.value
-    }
-
-    init(defaults: UserDefaults? = nil, passwords: any BlackmagicPasswordStore = BlackmagicKeychain(),
+    init(defaults: UserDefaults? = nil,
          makeChannel: @escaping () -> (any BlackmagicChannel)? = {
              guard let runtime = BlackmagicRuntime.locate() else { return nil }
              return BlackmagicPipe(python: runtime.python, script: runtime.script)
          }) {
         self.defaults = defaults
-        self.passwords = passwords
         self.makeChannel = makeChannel
-        guard let defaults, defaults.object(forKey: Self.key) != nil else { return }
-        guard let data = defaults.data(forKey: Self.key),
-              let list = try? JSONDecoder().decode([SavedBlackmagicPhone].self, from: data),
-              Set(list.map(\.id)).count == list.count, Set(list.map(\.remoteID)).count == list.count,
-              Set(list.map(\.host)).count == list.count,
-              list.allSatisfy({ BlackmagicCamera.localHost($0.host) &&
-                  $0.title == SavedBlackmagicPhone.displayName($0.title) && $0.remoteID != UUID.zeroPhoneID }) else {
+        guard let defaults else { return }
+        let legacy = defaults.object(forKey: Self.key) == nil
+        guard let raw = defaults.object(forKey: legacy ? Self.legacyKey : Self.key) else { return }
+        guard let data = raw as? Data, let stored = Self.decode(data, legacy: legacy) else {
             storageProblem = "Couldn’t read the saved phones. The list is unchanged. Connect Once is still available."
             return
         }
-        saved = list
+        snapshot = data
+        entries = stored
+    }
+
+    private static func decode(_ data: Data, legacy: Bool) -> [Entry]? {
+        let decoder = JSONDecoder()
+        let stored: [Entry]
+        do {
+            if legacy {
+                stored = try decoder.decode([SavedBlackmagicPhone].self, from: data).map { Entry(phone: $0, password: nil) }
+            } else {
+                stored = try decoder.decode([Entry].self, from: data)
+            }
+        } catch { return nil }
+        let phones = stored.map(\.phone)
+        guard Set(phones.map(\.id)).count == phones.count, Set(phones.map(\.remoteID)).count == phones.count,
+              Set(phones.map(\.host)).count == phones.count,
+              phones.allSatisfy({ BlackmagicCamera.localHost($0.host) &&
+                  $0.title == SavedBlackmagicPhone.displayName($0.title) && $0.remoteID != UUID.zeroPhoneID })
+        else { return nil }
+        return stored
     }
 
     private func current() -> Bool {
         guard let defaults, storageProblem == nil else { return false }
-        let raw = defaults.object(forKey: Self.key)
-        if raw == nil && saved.isEmpty { return true }
-        if let data = raw as? Data, (try? JSONDecoder().decode([SavedBlackmagicPhone].self, from: data)) == saved { return true }
+        let raw = defaults.object(forKey: Self.key) ?? defaults.object(forKey: Self.legacyKey)
+        if raw == nil && snapshot == nil { return true }
+        if let data = raw as? Data, data == snapshot { return true }
         storageProblem = "Saved phones changed elsewhere. Reopen the app to load the latest addresses."
         return false
     }
 
-    private func commit(_ list: [SavedBlackmagicPhone]) -> Bool {
-        guard let defaults, current(), let data = try? JSONEncoder().encode(list) else { return false }
+    private func commit(_ list: [Entry]) -> Bool {
+        guard let defaults, current() else { return false }
+        guard let data = try? JSONEncoder().encode(list) else {
+            storageProblem = "Couldn’t save the phone list on this Mac."
+            return false
+        }
         defaults.set(data, forKey: Self.key)
-        saved = list
+        guard defaults.data(forKey: Self.key) == data else {
+            storageProblem = "Couldn’t verify the phone list on this Mac. Reopen the app and check Saved phones."
+            return false
+        }
+        if let snapshot, defaults.data(forKey: Self.legacyKey) == snapshot {
+            defaults.removeObject(forKey: Self.legacyKey)
+        }
+        snapshot = data
+        entries = list
         return true
     }
 
-    func password(for phone: SavedBlackmagicPhone) async -> String? {
-        guard current(), saved.contains(phone) else { return nil }
-        do {
-            if let password = try await passwords.password(for: phone.id),
-               !Task.isCancelled, current(), saved.contains(phone) { return password }
-        } catch { }
-        guard !Task.isCancelled, storageProblem == nil else { return nil }
-        notice = "Couldn’t read this password from Keychain. Enter the Remote Camera password to reconnect."
-        return nil
+    func password(for phone: SavedBlackmagicPhone) -> String? {
+        guard current(), let entry = entries.first(where: { $0.phone == phone }) else { return nil }
+        guard let password = entry.password, BlackmagicCamera.validPassword(password) else {
+            notice = "Enter this phone’s Remote Camera password once and choose Save & Connect to remember it."
+            return nil
+        }
+        return password
     }
 
     /// The caller has already checked the paired ID and the initial phone readings.
@@ -98,8 +124,11 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
         requestedID = nil
         peer = Peer(host: host, remoteID: remoteID, savedID: savedPhone?.id)
         if let savedPhone {
-            if saved.first != savedPhone, saved.contains(savedPhone) {
-                _ = commit([savedPhone] + saved.filter { $0 != savedPhone })
+            if let index = entries.firstIndex(where: { $0.phone == savedPhone }), index != 0 {
+                var reordered = entries
+                let lastUsed = reordered.remove(at: index)
+                reordered.insert(lastUsed, at: 0)
+                guard commit(reordered) else { notice = storageProblem; return }
             }
             notice = nil
             return
@@ -115,51 +144,23 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
             notice = "Phone not saved. A different saved phone uses this address. Check Saved phones."
             return
         }
-        // Stage the password in a new account. An interrupted or stale update
-        // must leave the previous entry usable until the new row is committed.
-        let phone = SavedBlackmagicPhone(id: UUID(), host: host,
+        let phone = SavedBlackmagicPhone(id: existing?.id ?? UUID(), host: host,
                                          title: SavedBlackmagicPhone.displayName(title), remoteID: remoteID)
-        working = true
-        notice = "Saving phone in Keychain…"
-        pendingWrite = Task {
-            defer { pendingWrite = nil; working = false }
-            do {
-                try await passwords.save(password, for: phone.id)
-            } catch {
-                notice = "Couldn’t save the password in Keychain. Check Keychain access and try again."
-                return
-            }
-            guard commit([phone] + saved.filter { $0.remoteID != remoteID }) else {
-                notice = "The phone list changed. Reopen the app and check Saved phones."
-                do { try await passwords.remove(phone.id) }
-                catch { notice = "Phone not saved. Couldn’t remove its new password from Keychain." }
-                return
-            }
-            peer = Peer(host: host, remoteID: remoteID, savedID: phone.id)
-            notice = "\(phone.title) saved on this Mac. Password saved in Keychain."
-            if let existing {
-                do { try await passwords.remove(existing.id) }
-                catch { notice = "Phone updated. Keychain still has a copy of the previous password." }
-            }
+        let entry = Entry(phone: phone, password: password)
+        guard commit([entry] + entries.filter { $0.phone.remoteID != remoteID }) else {
+            notice = storageProblem
+            return
         }
+        peer = Peer(host: host, remoteID: remoteID, savedID: phone.id)
+        notice = "\(phone.title) and its password are saved on this Mac."
     }
 
     func forget(_ phone: SavedBlackmagicPhone) {
-        guard !working, current(), saved.contains(phone) else { return }
-        working = true
-        pendingWrite = Task {
-            defer { pendingWrite = nil; working = false }
-            do {
-                try await passwords.remove(phone.id)
-                guard commit(saved.filter { $0.id != phone.id }) else { return }
-                if requestedID == phone.id { requestedID = nil }
-                if peer?.savedID == phone.id { peer = nil }
-                if editing == phone { editing = nil }
-                notice = "Removed the saved phone and its Keychain password from this Mac."
-            } catch {
-                notice = "Couldn’t remove the Keychain password. The saved phone is still listed."
-            }
-        }
+        guard saved.contains(phone), commit(entries.filter { $0.phone != phone }) else { return }
+        if requestedID == phone.id { requestedID = nil }
+        if peer?.savedID == phone.id { peer = nil }
+        if editing == phone { editing = nil }
+        notice = "Removed the phone and its password from app settings."
     }
 }
 
@@ -171,7 +172,6 @@ extension Camera {
     var savedPhones: [SavedBlackmagicPhone] { phones.saved }
     var phoneStorageProblem: String? { phones.storageProblem }
     var phoneNotice: String? { phones.notice }
-    var phoneWorking: Bool { phones.working }
     var phoneToEdit: SavedBlackmagicPhone? { phones.editing }
 
     var retryPhone: SavedBlackmagicPhone? {
@@ -184,7 +184,7 @@ extension Camera {
     }
 
     private var canPair: Bool {
-        isPhone && !simulatedOnly && !busy && !recording && !phoneWorking && tether.phase == .idle
+        isPhone && !simulatedOnly && !busy && !recording && tether.phase == .idle
     }
 
     func choosePhone() {
@@ -202,26 +202,18 @@ extension Camera {
 
     func reconnectPhone(_ phone: SavedBlackmagicPhone) {
         guard canPair, savedPhones.contains(phone), !recordingUnknown || retryPhone == phone else { return }
-        let session = tether.sessionID
         phones.requestedID = phone.id
         phoneError = nil
         phones.notice = nil
         phones.editing = nil
-        phones.working = true
-        phones.lookup = Task { [weak self, phones] in
-            let password = await phones.password(for: phone)
-            phones.lookup = nil
-            phones.working = false
-            guard let self, !Task.isCancelled, self.canPair, self.tether.sessionID == session else { return }
-            guard let password else {
-                if phones.storageProblem == nil { phones.editing = phone }
-                self.showPhoneConnection = true
-                return
-            }
-            self.showPhoneConnection = false
-            self.openPhone(host: phone.host, password: password, title: phone.title,
-                           remember: false, expectedID: phone.remoteID, reusing: phone)
+        guard let password = phones.password(for: phone) else {
+            if phones.storageProblem == nil { phones.editing = phone }
+            showPhoneConnection = true
+            return
         }
+        showPhoneConnection = false
+        openPhone(host: phone.host, password: password, title: phone.title,
+                  remember: false, expectedID: phone.remoteID, reusing: phone)
     }
 
     func connectPhone(host: String, password: String, title: String, remember: Bool,
@@ -243,8 +235,7 @@ extension Camera {
 
     private func openPhone(host: String, password: String, title: String, remember: Bool,
                            expectedID: UUID?, reusing phone: SavedBlackmagicPhone?) {
-        guard BlackmagicCamera.localHost(host), (1...256).contains(password.utf8.count),
-              password.rangeOfCharacter(from: .controlCharacters) == nil else {
+        guard BlackmagicCamera.localHost(host), BlackmagicCamera.validPassword(password) else {
             phoneError = "Check the local address and Remote Camera password."
             return
         }

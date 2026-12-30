@@ -98,6 +98,10 @@ extension TetherModel {
         return n >> 24 == 10 || n >> 20 == 0xac1 || n >> 16 == 0xc0a8 || n >> 16 == 0xa9fe
     }
 
+    nonisolated static func validPassword(_ password: String) -> Bool {
+        (1...256).contains(password.utf8.count) && password.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
     private func request(_ action: String, value: String? = nil, timeout: Duration = .seconds(10)) async throws -> Reply {
         guard let client, !finished, connected || action == "open" else {
             throw TetherError("Connect to Blackmagic Camera again.")
@@ -149,8 +153,7 @@ extension TetherModel {
     func open() async throws {
         defer { pairing = nil; verified = nil }
         guard let pair = pairing, !connected, !finished, Self.localHost(pair.host),
-              (1...256).contains(pair.password.utf8.count),
-              pair.password.rangeOfCharacter(from: .controlCharacters) == nil else {
+              Self.validPassword(pair.password) else {
             throw TetherError("Select a local phone and enter its remote password.")
         }
         let reply = try await request("open", timeout: .seconds(45))

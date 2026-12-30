@@ -92,7 +92,7 @@ With sharing enabled, a direction request sends the selected provider a still, l
 - **Automatic lighting advice is opt-in.** In **Director**, look for **Tell me when the light changes**. Earlier releases enabled it by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.
 - Camera recordings stay on the card or phone. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.
-- **Save & Connect** remembers a Blackmagic phone’s name, address and identifiers on this Mac and stores the password in Keychain. **Connect Once** skips saving. Use [Saved phones](docs/BLACKMAGIC.md#reconnect-a-saved-phone) to update or forget a phone.
+- **Save & Connect** stores a Blackmagic phone’s name, address, identifiers and plain-text Remote Camera password in this Mac’s app preferences. **Connect Once** skips saving. Use [Saved phones](docs/BLACKMAGIC.md#reconnect-a-saved-phone) to update or forget a phone.
 - Recording a call? Tell the other person first. In many places that is the law.
 
 ## What has been tested

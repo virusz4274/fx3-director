@@ -74,12 +74,12 @@ import StudioCore
         return identity
     }
     var demo: Bool { driver.demo }
-    var busy: Bool { switching || writing || driver.busy || (isPhone && phoneWorking && !isReady) }
+    var busy: Bool { switching || writing || driver.busy }
     var controlsLocked: Bool { busy || recording || recordingUnknown }
     var props: [UInt16: SonyProp] { usesTether ? [:] : sony.props }
     var connecting: Bool { if case .connecting = link { return true }; return false }
     var isReady: Bool { if case .ready = link { return true }; return false }
-    var link: Link { switching || (isPhone && phones.lookup != nil) ? .connecting(source.rawValue) : driver.link }
+    var link: Link { switching ? .connecting(source.rawValue) : driver.link }
     var recording: Bool { recordingSince != nil }
     var recordingUnknown: Bool { driver.recordingUnknown }
     var recordingSince: Date? { driver.recordingSince }
@@ -255,7 +255,6 @@ import StudioCore
     }
 
     func disconnect() {
-        if isPhone { phones.lookup?.cancel() }
         guard !busy, !recording else { return }
         autoDetect = false
         driver.disconnect()
@@ -263,19 +262,16 @@ import StudioCore
     }
 
     func shutdown() {
-        phones.lookup?.cancel()
         if usesTether { tether.disconnect() } else { sony.shutdown() }
     }
 
     func finish() async {
-        phones.lookup?.cancel()
         // macOS can invalidate the open PTP session when either device
         // browser stops. Drain preview and close its session first.
         await tether.shutdown()
         await sony.drain()
         sony.shutdown()
         frames.clear()
-        await phones.finishSaving()
     }
 
     func startRecording() async throws {
