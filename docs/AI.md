@@ -11,6 +11,8 @@ AI starts **off**. Preview, manual camera and light controls, saved looks and ti
 
 The app stores provider preferences and an opaque fingerprint of the reported account and runtime in local defaults. A detected change clears that provider's sharing permissions. Some authentication methods expose only the kind of login, so a switch between two keys may be indistinguishable. Turn off sharing before changing accounts. **AI off** disables requests while retaining saved settings for later use.
 
+After reopening, the provider menu shows the saved model, effort and sharing choices even before a refresh. You can turn sharing off while offline. Refresh the models before enabling new permissions. Turning off stills also turns off script images and automatic lighting advice. If the app detects that another window changed the saved preferences, it pauses sharing here. Reopen the app to see the latest choices.
+
 A job keeps its model and effort through follow-ups and review. A removed model or unsupported effort blocks the request until you change the selection. The last response shows the requested and reported model, or **unknown** when the runtime supplies no evidence. A detected reroute discards the answer. Model lists expire after five minutes. Availability, cost and access limits depend on your provider.
 
 ## What leaves the Mac

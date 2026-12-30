@@ -7,6 +7,13 @@ private struct AdvisorPreferences: Codable {
         var efforts = [String: String]()
         var permissions = AIPermissions()
         var scope: String?
+
+        mutating func validateSharing() {
+            // Never bind an unscoped saved grant to the next account we discover.
+            if (scope ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { scope = nil }
+            if scope == nil || !permissions.text { permissions = AIPermissions() }
+            if !permissions.stills { permissions.background = false; permissions.scriptImage = false }
+        }
     }
     var provider = ""
     var choices = [String: Choice]()
@@ -18,7 +25,8 @@ private struct AdvisorPreferences: Codable {
     let registry: AIProviderRegistry
     let offline: Bool
     private let defaults: UserDefaults
-    private(set) var preferencesProblem: String?
+    private var savedPreferences: Data?
+    @Published private(set) var preferencesProblem: String?
     @Published private var preferences: AdvisorPreferences
     @Published private(set) var catalog: AIModelCatalog?
     @Published private(set) var loading = false
@@ -35,8 +43,10 @@ private struct AdvisorPreferences: Codable {
         self.registry = offline ? .init(providers: []) : registry
         self.defaults = defaults
         if !offline, let data = defaults.data(forKey: Self.key),
-           let settings = try? JSONDecoder().decode(AdvisorPreferences.self, from: data) {
+           var settings = try? JSONDecoder().decode(AdvisorPreferences.self, from: data) {
+            for id in settings.choices.keys { settings.choices[id]?.validateSharing() }
             preferences = settings
+            savedPreferences = data
         } else {
             preferences = AdvisorPreferences()
             if !offline, defaults.object(forKey: Self.key) != nil {
@@ -56,9 +66,24 @@ private struct AdvisorPreferences: Codable {
     var includeScriptImage: Bool { permissions.scriptImage && permissions.stills }
     var allowsBackground: Bool { !offline && permissions.allows(.drift, images: 1) }
 
+    /// A stale window must not re-enable sharing revoked elsewhere, including
+    /// during a catalogue refresh. Never silently switch the active job to a new account.
+    private func checkPreferences() -> Bool {
+        guard !offline, preferencesProblem == nil else { return true }
+        let raw = defaults.object(forKey: Self.key)
+        if let data = raw as? Data, data == savedPreferences { return true }
+        if raw == nil && savedPreferences == nil { return true }
+        preferencesProblem = "AI settings changed elsewhere. AI is off here. Reopen the app to load the latest choices. New choices here are temporary."
+        preferences = AdvisorPreferences()
+        catalog = nil
+        job = nil
+        return false
+    }
+
     private func save() {
-        if !offline, preferencesProblem == nil, let data = try? JSONEncoder().encode(preferences) {
+        if !offline, preferencesProblem == nil, checkPreferences(), let data = try? JSONEncoder().encode(preferences) {
             defaults.set(data, forKey: Self.key)
+            savedPreferences = data
         }
     }
 
@@ -88,13 +113,21 @@ private struct AdvisorPreferences: Codable {
         save()
     }
 
+    func canChangePermission(_ key: WritableKeyPath<AIPermissions, Bool>) -> Bool {
+        guard !active, !offline, !providerID.isEmpty else { return false }
+        if permissions[keyPath: key] { return true } // Revocation never needs a provider connection.
+        guard !loading, let catalog, catalog.scope == choice.scope else { return false }
+        if key == \AIPermissions.text { return true }
+        if key == \AIPermissions.stills { return permissions.text }
+        return permissions.stills
+    }
+
     func permit(_ key: WritableKeyPath<AIPermissions, Bool>, _ enabled: Bool) {
-        guard !active, catalog != nil else { return }
-        var options = choice.permissions
-        options[keyPath: key] = enabled
-        if !options.text { options = AIPermissions() }
-        if !options.stills { options.background = false; options.scriptImage = false }
-        preferences.choices[providerID, default: .init()].permissions = options
+        guard permissions[keyPath: key] != enabled, canChangePermission(key) else { return }
+        var next = choice
+        next.permissions[keyPath: key] = enabled
+        next.validateSharing()
+        preferences.choices[providerID] = next
         save()
     }
 
@@ -121,6 +154,10 @@ private struct AdvisorPreferences: Codable {
         }
         try Task.checkCancellation()
         guard request == refreshID, providerID == fresh.provider else { throw CancellationError() }
+        guard !fresh.scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            catalog = nil
+            throw AIError.catalog
+        }
         let changed = choice.scope != nil && choice.scope != fresh.scope
         var next = choice
         if changed { next.permissions = AIPermissions() }
@@ -158,6 +195,7 @@ private struct AdvisorPreferences: Codable {
         if offline {
             return try AdvisorOutput.decode(type, data: AdvisorOutput.demo(task, text: text), schema: schema)
         }
+        guard checkPreferences() else { throw AIError.permission }
         guard let route = frozen else { throw AIError.disabled }
         let provider = try registry.provider(route.provider)
         guard permissions.allows(task, images: images.count) else { throw AIError.permission }
@@ -177,6 +215,7 @@ private struct AdvisorPreferences: Codable {
             let reply = try await provider.answer(query)
             try Task.checkCancellation()
             guard token == generation else { throw CancellationError() }
+            guard checkPreferences() else { throw AIError.permission }
             lastAnswer = "\(provider.label) · requested \(pinned.model.invocation ?? "default") · reported \(reply.model ?? "unknown")" +
                 (reply.tokens.map { " · \($0) tokens" } ?? "")
             try pinned.accept(reported: reply.model)
@@ -188,6 +227,10 @@ private struct AdvisorPreferences: Codable {
             guard token == generation else { throw CancellationError() }
             let issue = error as? AIError ?? .request
             if [.retired, .request, .rerouted, .accountChanged, .signedOut, .missing].contains(issue) { catalog = nil }
+            if issue == .accountChanged, choice.scope == pinned.scope {
+                preferences.choices[providerID]?.permissions = AIPermissions()
+                save()
+            }
             status = issue.localizedDescription
             throw issue
         }

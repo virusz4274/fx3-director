@@ -12,7 +12,7 @@ private actor ControlledProvider: AIProvider {
     private var pause = false
     private var release: CheckedContinuation<Void, Never>?
     init(_ id: String) { self.id = id }
-    func changeAccount() { account = "other account" }
+    func changeAccount(to value: String = "other account") { account = value }
     func pauseNext() { pause = true }
     func resume() { release?.resume(); release = nil }
     func isWaiting() -> Bool { release != nil }
@@ -33,6 +33,7 @@ private actor ControlledProvider: AIProvider {
     }
 
     func answer(_ query: AIQuery) async throws -> AIReply {
+        guard query.job.scope == account else { throw AIError.accountChanged }
         calls.append(query)
         await waitIfNeeded()
         return AIReply(answer: Data(#"{"answer":"accepted"}"#.utf8), model: "resolved", tokens: 10)
@@ -84,6 +85,118 @@ private struct DemoAnswer: Decodable {
     #expect(!restored.permissions.text)
     await #expect(throws: AIError.permission) { try await DemoAnswer.get(restored) }
     #expect(await first.calls.count == 2)
+}
+
+@Test @MainActor func restoredSharingCanBeRevokedBeforeFirstRefresh() async throws {
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first")
+    let registry = AIProviderRegistry(providers: [first])
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    advisor.select(provider: first.id)
+    await advisor.refresh()
+    advisor.select(model: "id")
+    advisor.select(effort: "new")
+    advisor.permit(\.text, true)
+    advisor.permit(\.stills, true)
+    advisor.permit(\.background, true)
+    advisor.permit(\.scriptImage, true)
+
+    let restored = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(restored.catalog == nil && restored.selection == advisor.selection)
+    #expect(restored.allowsBackground && restored.includeScriptImage)
+    #expect(restored.canChangePermission(\.stills))
+    restored.permit(\.stills, false)
+    #expect(!restored.canChangePermission(\.stills))
+    restored.permit(\.stills, true)
+    let next = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(next.permissions.text && !next.permissions.stills)
+    #expect(!next.permissions.background && !next.permissions.scriptImage)
+    next.permit(\.text, false)
+    next.permit(\.text, true)
+    let revoked = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(revoked.permissions == AIPermissions())
+    #expect(await first.refreshes == 1)
+    await revoked.refresh()
+    #expect(revoked.permissions == AIPermissions())
+    #expect(revoked.canChangePermission(\.text))
+    #expect(!revoked.canChangePermission(\.stills))
+}
+
+@Test(arguments: [nil, "", " \n"] as [String?])
+@MainActor func missingScopeCannotAuthorizeTheNextAccount(scope: String?) async throws {
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first"), second = ControlledProvider("second")
+    let registry = AIProviderRegistry(providers: [first, second])
+    var choice: [String: Any] = ["modelID": "id", "efforts": ["id": "new"],
+                                 "permissions": ["text": true, "stills": true, "background": true, "scriptImage": true]]
+    if let scope { choice["scope"] = scope }
+    var valid = choice
+    valid["scope"] = "original"
+    let settings: [String: Any] = ["provider": second.id, "choices": [first.id: choice, second.id: valid]]
+    prefs.set(try JSONSerialization.data(withJSONObject: settings), forKey: "advisor.preferences.v1")
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(advisor.allowsBackground)
+    advisor.select(provider: first.id)
+    #expect(advisor.selection.modelID == "id" && advisor.selection.effort == "new")
+    #expect(advisor.permissions == AIPermissions())
+    await #expect(throws: AIError.permission) { try await DemoAnswer.get(advisor) }
+    await advisor.refresh()
+    #expect(advisor.permissions == AIPermissions())
+    await #expect(throws: AIError.permission) { try await DemoAnswer.get(advisor) }
+    #expect(await first.calls.isEmpty)
+    let restored = StudioAdvisor(registry: registry, defaults: prefs)
+    restored.select(provider: second.id)
+    #expect(restored.allowsBackground && restored.includeScriptImage)
+}
+
+@Test @MainActor func invalidDiscoveryBlocksSharingAndConfirmedAccountSwitchRevokesIt() async throws {
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first")
+    let registry = AIProviderRegistry(providers: [first])
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    advisor.select(provider: first.id)
+    await advisor.refresh()
+    advisor.permit(\.text, true)
+    await first.changeAccount(to: " ")
+    await advisor.refresh()
+    #expect(advisor.catalog == nil && advisor.permissions.text)
+    advisor.permit(\.stills, true)
+    #expect(!advisor.permissions.stills)
+    await #expect(throws: AIError.catalog) { try await DemoAnswer.get(advisor) }
+    await first.changeAccount(to: "original")
+    await advisor.refresh()
+    #expect(advisor.permissions.text)
+    await first.changeAccount()
+    await #expect(throws: AIError.accountChanged) { try await DemoAnswer.get(advisor) }
+    #expect(!advisor.permissions.text)
+    #expect(!StudioAdvisor(registry: registry, defaults: prefs).permissions.text)
+    #expect(await first.calls.isEmpty)
+}
+
+@Test @MainActor func staleAdvisorCannotReuseRevokedSharingOrOverwriteNewChoices() async throws {
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first")
+    let registry = AIProviderRegistry(providers: [first])
+    let original = StudioAdvisor(registry: registry, defaults: prefs)
+    original.select(provider: first.id)
+    await original.refresh()
+    original.permit(\.text, true)
+    let stale = StudioAdvisor(registry: registry, defaults: prefs)
+    let current = StudioAdvisor(registry: registry, defaults: prefs)
+    current.permit(\.text, false)
+    await #expect(throws: AIError.permission) { try await DemoAnswer.get(original) }
+    #expect(await first.calls.isEmpty)
+    await stale.refresh()
+    #expect(stale.preferencesProblem != nil && stale.permissions == AIPermissions())
+    #expect(StudioAdvisor(registry: registry, defaults: prefs).permissions == AIPermissions())
 }
 
 @Test @MainActor func lateCataloguesAndCancelledRequestsCannotPublishResults() async throws {
