@@ -60,11 +60,11 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSLocalNetworkUsageDescription</key><string>Read and adjust WLED controllers you select on your local network.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Show your prompter in a local browser when you choose Browser, and read and adjust WLED controllers you select.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Find and connect to LEDLYD lights you select. Adjust brightness, white temperature and supported colours live.</string>
 <key>NSCameraUsageDescription</key><string>Connect to your camera to read settings and show the live picture.</string>
-<key>NSMicrophoneUsageDescription</key><string>Lets you talk to the director. Your voice is turned into text on this Mac and the sound is never saved.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say to the director into text, on this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>Test your prompter microphone, follow your voice while reading or talk to the Director. Audio is processed on this Mac.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Follow your script as you speak or recognise Director commands on this Mac.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -82,7 +82,7 @@ if [[ -n "${BLACKMAGIC_PYTHON:-}" ]]; then
     plist="$APP/Contents/Info.plist"
     plutil -insert StudioBlackmagicPython -string "$BLACKMAGIC_PYTHON" "$plist"
     plutil -insert NSBonjourServices -json '["_bmd-cam-control._tcp"]' "$plist"
-    plutil -replace NSLocalNetworkUsageDescription -string "Find and connect to Blackmagic Camera phones and adjust WLED controllers on your local network." "$plist"
+    plutil -replace NSLocalNetworkUsageDescription -string "Show the prompter in a local browser when selected, connect to Blackmagic Camera phones and adjust WLED controllers." "$plist"
 fi
 codesign --force -s - "$APP"
 echo "Built $APP"

@@ -4,12 +4,14 @@ import AVFoundation
 @MainActor final class Store: ObservableObject {
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
+    let prompter: PrompterSession
     init() {
         let offline = StudioStorage.offline
         camera = Camera(frames: frames, simulatedOnly: offline,
                         phones: offline ? nil : BlackmagicPhones(defaults: .standard))
         hdmi = HDMI(camera: camera)
         director = Director(camera: camera, frames: frames, amaran: amaran)
+        prompter = PrompterSession(director: director, directory: offline ? nil : StudioStorage.directory)
     }
 }
 
@@ -115,6 +117,7 @@ struct DirectorApp: App {
     var body: some Scene {
         Window("FX3 Director", id: "main") {
             RootView(camera: store.camera, director: store.director, hdmi: store.hdmi, obs: store.director.obs)
+                .environmentObject(store.prompter)
                 .frame(minWidth: 960, minHeight: 610)
                 .onAppear {
                     NSApp.setActivationPolicy(.regular); NSApp.activate()
@@ -137,10 +140,12 @@ struct DirectorApp: App {
                     if !fuji || demo { Tests.snapshotIfAsked() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    store.prompter.end(resumeDirector: false)
                     store.director.lighting.shutdown()
-                    store.director.listener.close()
+                    store.director.listening = false
                 }
                 .onDisappear {
+                    store.prompter.end(resumeDirector: false)
                     if store.camera.usesTether && !store.camera.demo && store.director.busy == nil { store.camera.disconnect() }
                 }
         }
@@ -173,6 +178,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     @Published var ask = ""
     @Published var wledAddress = ""
     @Published var showLibrary = false
+    @Published var showingPrompter = false
     @Published var colourReplacement: CameraSource?
     @Published var replacingScript: Script?
     @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
@@ -202,6 +208,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
 
     func show(_ section: InspectorSection) {
+        showingPrompter = false
         self.section = section
         inspector = true
     }
@@ -225,6 +232,8 @@ struct StudioCommands: Commands {
 }
 
 struct RootView: View {
+    @EnvironmentObject private var prompter: PrompterSession
+    @StateObject private var reader = PrompterWindow()
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
     @ObservedObject var hdmi: HDMI
@@ -245,7 +254,15 @@ struct RootView: View {
         }
         .frame(minWidth: 555, minHeight: 480)
         .focusedSceneObject(ui)
-        .onChange(of: camera.demo, initial: true) { ui.setDemo(camera.demo) }
+        .onChange(of: prompter.destination) {
+            if prompter.destination == .window { reader.show(prompter) }
+            else { reader.close() }
+        }
+        .onDisappear { reader.close() }
+        .onChange(of: camera.demo, initial: true) {
+            ui.setDemo(camera.demo)
+            prompter.setDemo(camera.demo)
+        }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
             .receive(on: RunLoop.main)) { notification in
                 if let device = notification.object as? AVCaptureDevice {
@@ -253,8 +270,13 @@ struct RootView: View {
                 }
             }
         .inspector(isPresented: $ui.inspector) {
-            StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
-                .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
+            Group {
+                if ui.showingPrompter {
+                    PrompterPanel(session: prompter, director: director) { ui.showingPrompter = false }
+                } else {
+                    StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
+                }
+            }.inspectorColumnWidth(min: 340, ideal: 368, max: 400)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) { cameraMenu }
@@ -269,15 +291,13 @@ struct RootView: View {
                     Label(ui.portrait ? "9:16 guide" : "Guides", systemImage: ui.portrait ? "rectangle.portrait" : "grid")
                         .labelStyle(.titleAndIcon)
                 }.help("Framing guides only change the monitor")
-                if let shot = director.shot, !shot.line.isEmpty {
-                    Toggle(isOn: $ui.prompter) {
-                        Label("Prompter", systemImage: "text.alignleft").labelStyle(.titleAndIcon)
-                    }.help("Show the selected shot’s lines over the picture")
-                } else {
-                    Button { ui.show(.director) } label: {
-                        Label("Prompter", systemImage: "text.alignleft").labelStyle(.titleAndIcon)
-                    }.help("Open Director to choose a shot with lines for the prompter")
-                }
+                Button {
+                    ui.showingPrompter = true
+                    ui.inspector = true
+                } label: {
+                    Label("Prompter", systemImage: prompter.active ? "text.viewfinder" : "text.alignleft")
+                        .labelStyle(.titleAndIcon)
+                }.help(prompter.active ? "Show prompter controls" : "Set up a Mac or browser teleprompter")
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { ui.showLibrary = true } label: {

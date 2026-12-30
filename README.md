@@ -27,6 +27,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **Colour** | 7 colour looks, correction sliders, and "match this picture" for a reference you like. |
 | **Records through OBS** | Landscape, vertical, sales call and live. Your mic and the other person are saved on separate tracks. |
 | **Writes the script** | Tell it what you're making. It plans the shots and shows your lines on a teleprompter. |
+| **[Teleprompter](docs/PROMPTER.md)** | Read a script or talking points in a Mac window, over the preview or on a phone via QR code. Control playback from the Mac or follow your voice in English. |
 | **Reviews the take** | With permission, the selected AI provider reviews up to three stills from a directed take. An X-S20 card take with USB alone skips this step. |
 | **Cleans up skin** | Softens spots on a copy of a local video. Automatic cleanup applies to OBS video and reel files. |
 

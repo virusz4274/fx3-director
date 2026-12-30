@@ -124,7 +124,9 @@ Quit and reopen the app. If two inputs share a name, use their platform identifi
 
 **Streaming** has its own controls in **Output**. To end a stream, choose **End stream** and confirm. If the OBS session or output changes during confirmation, check OBS and choose the action again. After a disconnect, check recording and streaming directly in OBS before continuing.
 
-With **Reduce Motion** enabled in macOS, scroll the prompter manually to follow a long shot.
+For a [teleprompter](PROMPTER.md), open **Prompter** in the toolbar. Choose a Mac window, a camera preview overlay or a phone browser on trusted Wi-Fi. With **Follow my voice**, English speech on the Mac advances the script. Playback and recording are independent.
+
+For the simpler shot preview, enable **Show shot lines over preview** under **Director**. With **Reduce Motion** enabled in macOS, scroll long shot lines manually.
 
 **Local files.** Under `~/Library/Application Support/FX3 Director/`, `sets.v2.json` keeps role-based scenes alongside the untouched `sets.json`. The first successful migration keeps existing slots and references. `Takes/` holds one JSON file per take, including its shot ID when known, outcome, observed times, optional OBS offset, available file path and optional review. Earlier take notes are preserved. An entry marked starting or recording after a crash needs a physical check. Keep these files private. To roll back, quit the app and use the previous build with the original files. Back up new sets before moving or removing the v2 archive.
 
@@ -136,7 +138,8 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 | --- | --- |
 | Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Select **Reconnect** for current readings. amaran Desktop manages its own paired lights. |
 | Lighting and camera settings | Use **Save reading…** for a LEDLYD preset. Assign roles and save a [scene or Quick Set](SCENES.md) to capture a setup. Check for omissions. Reopening the app never sends the last slider values to hardware. |
-| Layout and colour | The inspector section and visibility, framing guides, prompter visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
+| Layout and colour | The inspector section and visibility, framing guides, shot preview visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
+| Prompter | Text size and mirroring for each view, named layouts and the microphone choice are in `prompter.v1.json`. The draft clears on quit. A reader, microphone or browser session requires a new action. |
 | Director | The generated script, selected shot, take counts and keep marks are in `script.json`. **Speak notes** and the lighting advice preference are remembered. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
 | Output | The selected OBS format and automatic cleanup preference return. Confirm the destination before each shoot. OBS setup, microphone listening and recording require a new action. |
 

@@ -182,7 +182,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
         let directory = (store?.url.deletingLastPathComponent() ?? StudioStorage.directory).resolvingSymlinksInPath()
         let target = url.resolvingSymlinksInPath()
         let parent = target.deletingLastPathComponent()
-        let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json"]
+        let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json", "prompter.v1.json"]
         if (parent.path == directory.path && reserved.contains(target.lastPathComponent.lowercased())) ||
             (parent.deletingLastPathComponent().path == directory.path &&
              ["takes", "scene images"].contains(parent.lastPathComponent.lowercased())) {

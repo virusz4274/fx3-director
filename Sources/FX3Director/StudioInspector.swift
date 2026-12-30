@@ -161,7 +161,11 @@ private struct DirectionTools: View {
                 Text("Choose an AI provider and sharing permissions for direction or script help. Timed takes work with AI off.")
                     .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
             }
-            Toggle("Listen for “Director”", isOn: $d.listening).disabled(StudioStorage.offline)
+            Toggle("Listen for “Director”", isOn: $d.listening).disabled(StudioStorage.offline || d.prompting)
+            if d.prompting {
+                Text("Voice commands are paused while the prompter is in use.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Toggle("Speak notes", isOn: $d.speak)
             HearingLine(d: d, l: d.listener, big: false)
             Toggle("Tell me when the light changes", isOn: $d.watchLight)
@@ -188,6 +192,7 @@ private struct DirectionTools: View {
                     "The brief stays in this session. The generated script and your progress are saved on this Mac.")
             if let script = d.script {
                 writeScript
+                Toggle("Show shot lines over preview", isOn: $ui.prompter).disabled(d.prompting)
                 Text(script.title).font(.headline).padding(.top, 6)
                 ScrollViewReader { scroll in
                     let rows = CGFloat(min(4, script.shots.count))

@@ -136,11 +136,34 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     var task: Task<Void, Never>?
     let voice = Voice()
     let listener = Listener()
+    private var openingListener: Task<Void, Never>?
+    @Published private(set) var prompting = false
+
+    // Keep the user's listening preference, but never route a reading or mic test
+    // through the Director command parser, even inside its follow-up window.
+    func setPrompting(_ enabled: Bool, resume: Bool = true) {
+        guard prompting != enabled else { return }
+        prompting = enabled
+        followUntil = .distantPast
+        if !resume { listening = false }
+        else { refreshListener() }
+    }
+
+    private func refreshListener() {
+        let previous = openingListener
+        previous?.cancel()
+        guard listening, !prompting else { listener.close(); return }
+        // A cancelled attempt may still be waiting for macOS permission or capture startup.
+        openingListener = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled, let self, listening, !prompting else { return }
+            await listener.open()
+        }
+    }
+
     /// Listening requires an explicit action each session.
     @Published var listening = false {
-        didSet {
-            if listening { Task { if listening { await listener.open() } } } else { listener.close() }
-        }
+        didSet { refreshListener() }
     }
     private var thinking: Task<Step, Error>?, later: String?, followUntil = Date.distantPast
     /// What the person has been asked to do, shown large on the picture.
@@ -179,7 +202,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         listener.deaf = { [weak self] in
             guard let self else { return true }
             // Through a speaker, the microphone hears the director too. In headphones it doesn't, so they can talk over each other.
-            return editsLocked || takeSince != nil ||
+            return prompting || editsLocked || takeSince != nil ||
                 countdown != nil || (voice.isSpeaking && !Voice.onHeadphones)
         }
         cleaner.busyRecording = { [weak self] in self?.isRecording ?? false }
@@ -356,6 +379,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
 
     /// While directing, everything said is for the director. Otherwise only what starts with its name, or follows straight after it spoke.
     func heard(_ raw: String) {
+        guard !prompting else { return }
         let named = Self.called(raw)
         guard directing || named != nil || Date() < followUntil else { return }
         let t = named ?? raw

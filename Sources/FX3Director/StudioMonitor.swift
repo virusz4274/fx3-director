@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct StudioMonitor: View {
+    @EnvironmentObject private var prompter: PrompterSession
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
     @ObservedObject var hdmi: HDMI
@@ -20,7 +21,7 @@ struct StudioMonitor: View {
                     if obs.streaming { Label("Live", systemImage: "dot.radiowaves.left.and.right").foregroundStyle(.red) }
                 }
                 Spacer()
-                if director.listening {
+                if director.listening && !director.prompting {
                     Image(systemName: "mic.fill").accessibilityLabel("Director microphone enabled")
                 }
                 if let minutes = camera.minutesLeft {
@@ -43,7 +44,16 @@ struct StudioMonitor: View {
                         .accessibilityLabel("Countdown \(n)")
                 } else if let question = director.ask {
                     direction(question)
-                } else if ui.prompter, !director.directing, let shot = director.shot,
+                } else if prompter.destination == .overlay, let frame = prompter.frame {
+                    GeometryReader { area in
+                        PrompterReader(frame: frame, overlay: true)
+                            .frame(height: min(178, max(86, area.size.height * 0.40)))
+                            .frame(maxWidth: 780)
+                            .background(.black.opacity(solidOverlays ? 1 : 0.68), in: RoundedRectangle(cornerRadius: 12))
+                            .frame(maxWidth: .infinity)
+                            .padding(12)
+                    }.allowsHitTesting(false)
+                } else if !prompter.active, !ui.showingPrompter, ui.prompter, !director.directing, let shot = director.shot,
                           !shot.line.isEmpty, camera.isReady {
                     VStack {
                         Prompter(shot: shot, since: director.takeSince ?? camera.recordingSince)
