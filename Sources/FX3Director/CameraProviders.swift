@@ -45,9 +45,11 @@ struct CameraSource: Identifiable, Hashable {
         Never infer recording status, clip quality or critical focus from a preview.
         """, supportsDemo: true)
 
+    /// A scene keeps its camera model even on a Mac missing the optional bridge.
+    static let sceneSources = [sony, fuji, blackmagic]
+
     static var allCases: [Self] {
-        var entries = [sony, fuji]
-        if BlackmagicRuntime.locate() != nil { entries.append(.blackmagic) }
+        var entries = sceneSources.filter { $0 != .blackmagic || BlackmagicRuntime.locate() != nil }
         if let provider = GPhotoCamera.configured { entries.append(provider) }
         return entries
     }

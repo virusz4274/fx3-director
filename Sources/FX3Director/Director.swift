@@ -53,7 +53,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     let camera: Camera, frames: FrameStore, amaran: Amaran, obs = OBS(), sets: Sets, cleaner: CleanQueue
     let journal: TakeJournal
     private let defaults: UserDefaults
-    private let scriptURL: URL
+    private let scriptFile: StudioStorage.ArchiveFile
     private var restoring = false
     private var canSavePreferences: Bool { persists && !camera.demo && !restoring }
     var manualTake: TakeCoordinator?
@@ -102,6 +102,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                 restoring = true
                 loadDirectionPreferences()
                 cleaner.restorePreference()
+                sets.restorePreference()
                 shotIndex = script?.shots.firstIndex { $0.id == savedShotID } ?? 0
                 restoring = false
             }
@@ -132,11 +133,11 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
          defaults: UserDefaults = .standard, directory: URL = StudioStorage.directory) {
         let offline = StudioStorage.offline || camera.simulatedOnly
         self.defaults = defaults
-        scriptURL = directory.appendingPathComponent("script.json")
+        scriptFile = StudioStorage.ArchiveFile(directory.appendingPathComponent("script.json"))
         journal = TakeJournal(directory: directory)
         cleaner = CleanQueue(defaults: offline ? nil : defaults)
         self.liveAdvisor = advisor ?? StudioAdvisor(offline: offline, defaults: defaults)
-        sets = Sets(directory: directory, enabled: !offline)
+        sets = Sets(directory: directory, enabled: !offline, defaults: defaults)
         sceneLibrary = SceneLibrary(directory: directory, enabled: !offline)
         self.camera = camera; self.frames = frames; self.amaran = amaran ?? Amaran()
         lighting = StudioLighting(amaran: self.amaran, demo: offline, defaults: defaults)
@@ -160,6 +161,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         }
         cleaner.busyRecording = { [weak self] in self?.isRecording ?? false }
         cleaner.canSavePreference = { [weak self] in self?.canSavePreferences == true }
+        sets.canSavePreference = { [weak self] in self?.canSavePreferences == true }
         cleaner.report = { [weak self] ok, t in self?.say(ok ? .change : .problem, t) }
         obs.onLost = { [weak self] t in self?.say(.problem, t) }
         guard !offline else { return }
@@ -170,9 +172,12 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         if let raw = defaults.string(forKey: "studio.outputFormat"), let format = Format(rawValue: raw) {
             obs.format = format
         }
-        guard FileManager.default.fileExists(atPath: scriptURL.path) else { return }
         do {
-            let stored = try JSONDecoder().decode(Script.self, from: Data(contentsOf: scriptURL))
+            guard let stored = try scriptFile.load(Script.self) else { return }
+            guard Set(stored.shots.map(\.id)).count == stored.shots.count,
+                  stored.shots.allSatisfy({ $0.takes >= 0 && $0.takes < Int.max }) else {
+                throw CameraError("Invalid saved shot progress.")
+            }
             script = stored
             if let id = stored.selectedShotID { shotIndex = stored.shots.firstIndex { $0.id == id } ?? 0 }
             savedShotID = shot?.id
@@ -186,9 +191,13 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         guard canSavePreferences, !scriptUnreadable, var copy = script else { return }
         copy.selectedShotID = shot?.id
         do {
-            try StudioStorage.save(copy, at: scriptURL)
+            try scriptFile.save(copy)
             savedShotID = copy.selectedShotID
             scriptProblem = nil
+        } catch let conflict as StudioStorage.Conflict {
+            scriptUnreadable = true
+            scriptProblem = conflict.localizedDescription
+            say(.problem, conflict.localizedDescription)
         } catch {
             let message = "Couldn’t save the script, selected shot and take counts. Check disk space and permissions."
             scriptProblem = message
@@ -337,6 +346,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         case .direct: say(.you, t); if busy == nil, camera.isReady { directMe() }
         case .set(let s):
             guard !editsLocked, takeSince == nil else { return }
+            guard sets.available else { say(.problem, sets.problem ?? "Quick Sets are unavailable."); return }
             say(.you, t); later = nil
             let running = task; if busy != nil { running?.cancel(); voice.stop() }
             Task { await running?.value; use(s) }
@@ -454,7 +464,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private func direct(_ slot: Slot?) {
         start(slot.map { "Setting \($0.rawValue)" } ?? "Directing you") { [self] in
             directing = true
-            let recipe = slot.map { sets[$0] }
+            let recipe = try slot.map { try sets.recipe(for: $0) }
             if let recipe { try await apply(recipe); try await Task.sleep(for: .seconds(1)) }
             let reference = canSavePreferences ? recipe.flatMap {
                 NSImage(contentsOf: $0.picture)?.cgImage(forProposedRect: nil, context: nil, hints: nil)

@@ -12,7 +12,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
 @MainActor final class SceneLibrary: ObservableObject {
     @Published private(set) var scenes: [NamedScene] = []
     @Published private(set) var problem: String?
-    private let store: URL?
+    private let store: StudioStorage.ArchiveFile?
 
     private struct Archive: Codable, Equatable {
         let version: Int
@@ -31,10 +31,9 @@ struct NamedScene: Identifiable, Codable, Equatable {
     }
 
     init(directory: URL? = StudioStorage.directory, enabled: Bool = true) {
-        store = enabled ? directory?.appendingPathComponent("scenes.v1.json") : nil
-        guard let store, FileManager.default.fileExists(atPath: store.path) else { return }
+        store = enabled ? directory.map { StudioStorage.ArchiveFile($0.appendingPathComponent("scenes.v1.json")) } : nil
         do {
-            let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: store))
+            guard let archive = try store?.load(Archive.self) else { return }
             guard archive.version == 1,
                   Set(archive.scenes.map(\.id)).count == archive.scenes.count,
                   Set(archive.scenes.map { $0.recipe.name.lowercased() }).count == archive.scenes.count
@@ -104,7 +103,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
     }
 
     private func imageURL(_ id: UUID) -> URL? {
-        store?.deletingLastPathComponent().appendingPathComponent("Scene Images", isDirectory: true)
+        store?.url.deletingLastPathComponent().appendingPathComponent("Scene Images", isDirectory: true)
             .appendingPathComponent(id.uuidString + ".jpg")
     }
 
@@ -117,7 +116,11 @@ struct NamedScene: Identifiable, Codable, Equatable {
     /// Pictures are immutable. Duplicates can share a JPEG until the last reference goes away.
     private func commit(_ updated: [NamedScene]) throws {
         if let problem { throw CameraError(problem) }
-        if let store { try StudioStorage.save(Archive(version: 1, scenes: updated), at: store) }
+        do { try store?.save(Archive(version: 1, scenes: updated)) }
+        catch let conflict as StudioStorage.Conflict {
+            problem = conflict.localizedDescription
+            throw conflict
+        }
         let unused = Set(scenes.compactMap(\.recipe.pictureID)).subtracting(updated.compactMap(\.recipe.pictureID))
         scenes = updated
         for id in unused {
@@ -181,7 +184,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
     func exportScene(_ id: UUID, to url: URL) throws {
         let scene = try find(id), recipe = scene.recipe
         guard url.isFileURL else { throw CameraError("Choose a JSON file for the shared scene.") }
-        let directory = (store?.deletingLastPathComponent() ?? StudioStorage.directory).resolvingSymlinksInPath()
+        let directory = (store?.url.deletingLastPathComponent() ?? StudioStorage.directory).resolvingSymlinksInPath()
         let target = url.resolvingSymlinksInPath()
         let parent = target.deletingLastPathComponent()
         let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json"]
@@ -190,12 +193,13 @@ struct NamedScene: Identifiable, Codable, Equatable {
              ["takes", "scene images"].contains(parent.lastPathComponent.lowercased())) {
             throw CameraError("Choose a separate file for export to protect saved studio data.")
         }
-        let profile = CameraSource.allCases.first { source in
+        let profile = CameraSource.sceneSources.first { source in
             if let id = recipe.cameraProfile { return id == source.id }
             return (recipe.cameraName ?? CameraSource.sony.rawValue) == source.rawValue
         }
-        guard profile != nil || (recipe.camera["mode"] == nil && recipe.camera["profile"] == nil) else {
-            throw CameraError("This scene uses a mode or profile from an unknown camera.")
+        guard recipe.camera.isEmpty || profile != nil ||
+                (recipe.cameraProfile == nil && recipe.camera["mode"] == nil && recipe.camera["profile"] == nil) else {
+            throw CameraError("This scene uses an unsupported camera model.")
         }
         let shared = SharedScene(version: 1, name: recipe.name, camera: recipe.camera,
                                  cameraProfile: recipe.camera.isEmpty ? nil : profile?.id,
@@ -216,13 +220,13 @@ struct NamedScene: Identifiable, Codable, Equatable {
               shared.grade != nil || shared.adjust == nil else {
             throw CameraError("This file is not a supported scene.")
         }
-        let profile = CameraSource.allCases.first { $0.id == shared.cameraProfile }
-        guard profile != nil || (shared.camera["mode"] == nil && shared.camera["profile"] == nil) else {
-            throw CameraError("This scene uses a mode or profile from an unknown camera.")
+        let profile = CameraSource.sceneSources.first { $0.id == shared.cameraProfile }
+        guard profile != nil || (shared.cameraProfile == nil && shared.camera["mode"] == nil && shared.camera["profile"] == nil) else {
+            throw CameraError("This scene uses an unsupported camera model.")
         }
         let name = shared.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipe = Recipe(name: availableName(name), about: "", room: "", camera: shared.camera,
-                            grade: shared.grade ?? .off, adjust: shared.adjust, cameraName: profile?.rawValue,
+                            grade: shared.grade ?? .off, adjust: shared.adjust, cameraName: profile?.rawValue ?? (shared.camera.isEmpty ? nil : "Generic"),
                             cameraProfile: profile?.id, lights: shared.lights)
         return try save(recipe: recipe, includesGrade: shared.grade != nil)
     }

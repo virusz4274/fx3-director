@@ -182,13 +182,14 @@ import UniformTypeIdentifiers
                 HStack(spacing: 8) {
                     Button(action: importFile) { Text("Import…").frame(maxWidth: .infinity) }
                     Menu("Copy from slot") {
-                        ForEach(Slot.allCases) { slot in
-                            Button("\(slot.rawValue) · \(director.sets[slot].name)") {
-                                ui.tell()
-                                ui.editing = SceneDraft(director.sets[slot])
+                        if director.sets.available {
+                            ForEach(Slot.allCases) { slot in
+                                Button("\(slot.rawValue) · \(director.sets[slot].name)") {
+                                    ui.attempt { ui.editing = try SceneDraft(director.sets.recipe(for: slot)) }
+                                }
                             }
                         }
-                    }.fixedSize()
+                    }.fixedSize().disabled(!director.sets.available)
                 }.disabled(locked || library.problem != nil)
             }.frame(width: 232)
             Divider()

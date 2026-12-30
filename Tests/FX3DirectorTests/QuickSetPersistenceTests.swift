@@ -68,6 +68,24 @@ private func personalSet() -> Recipe {
     #expect(try FileManager.default.contentsOfDirectory(atPath: pictures.path) == [url.lastPathComponent])
 }
 
+@MainActor @Test func staleQuickSetConfirmationKeepsNewerSlotsAndFirstSave() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sets = Sets(directory: directory, pictureDirectory: directory)
+    let initiallyEmpty = Sets(directory: directory, pictureDirectory: directory)
+    sets.request(.night1, recipe: personalSet())
+    initiallyEmpty.request(.day1, recipe: personalSet())
+    #expect(!initiallyEmpty.available && initiallyEmpty.problem != nil)
+    let stale = Sets(directory: directory, pictureDirectory: directory)
+    stale.request(.night1, recipe: Recipe.night[1])
+    let pending = try #require(stale.pending)
+    sets.request(.night3, recipe: personalSet())
+    stale.confirm(pending)
+    #expect(!stale.available && stale.problem != nil)
+    let latest = Sets(directory: directory, pictureDirectory: directory)
+    #expect(latest.recipes == sets.recipes && latest.recipes.count == 2)
+}
+
 @MainActor @Test func sceneAndQuickSetCaptureIdentifyUnassignedAndDisconnectedLights() async throws {
     let frames = FrameStore()
     let d = Director(camera: Camera(frames: frames, simulatedOnly: true), frames: frames)

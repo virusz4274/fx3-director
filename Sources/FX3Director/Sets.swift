@@ -144,40 +144,55 @@ enum Slot: String, CaseIterable, Identifiable {
     @Published private(set) var recipes: [String: Recipe] = [:]
     /// Bumped when a reference picture is saved, so the cards reload it.
     @Published var pictures = 0
-    @Published var day = Slot.isDay(Date())
-    private let store: URL?
+    @Published var day: Bool {
+        didSet { if canSavePreference() { defaults?.set(day, forKey: Self.dayKey) } }
+    }
+    private static let dayKey = "studio.quickSets.day"
+    private let defaults: UserDefaults?
+    var canSavePreference: () -> Bool = { true }
+    private let store: StudioStorage.ArchiveFile?
     private let pictureDirectory: URL
-    private var writable = true
+    @Published private(set) var available = true
     @Published private(set) var problem: String?
     private struct Archive: Codable, Equatable {
         var version: Int
         var recipes: [String: Recipe]
     }
 
-    init(directory: URL? = StudioStorage.directory, enabled: Bool = true, pictureDirectory: URL = Grade.folder) {
+    init(directory: URL? = StudioStorage.directory, enabled: Bool = true,
+         pictureDirectory: URL = Grade.folder, defaults: UserDefaults? = nil) {
         self.pictureDirectory = pictureDirectory
-        store = enabled ? directory?.appendingPathComponent("sets.v2.json") : nil
+        self.defaults = enabled ? defaults : nil
+        day = self.defaults?.object(forKey: Self.dayKey) as? Bool ?? Slot.isDay(Date())
+        store = enabled ? directory.map { StudioStorage.ArchiveFile($0.appendingPathComponent("sets.v2.json")) } : nil
         guard let store, let directory else { return }
-        let legacy = directory.appendingPathComponent("sets.json")
+        let legacy = StudioStorage.ArchiveFile(directory.appendingPathComponent("sets.json"))
         do {
-            if FileManager.default.fileExists(atPath: store.path) {
-                let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: store))
+            if let archive = try store.load(Archive.self) {
                 guard archive.version == 2 else { throw CameraError("Unsupported sets version.") }
                 recipes = archive.recipes
-            } else if FileManager.default.fileExists(atPath: legacy.path) {
-                let old = try JSONDecoder().decode([String: Recipe].self, from: Data(contentsOf: legacy))
+            } else if let old = try legacy.load([String: Recipe].self) {
                 recipes = old.mapValues(\.portable)
                 try save(recipes)
             }
         } catch {
-            writable = false
-            problem = "Could not load or migrate the saved sets. The files are unchanged. Check the files in Application Support."
+            available = false
+            problem = "Quick Sets are unavailable. Couldn’t open sets.v2.json or migrate sets.json. The original files are unchanged."
         }
     }
 
+    func restorePreference() {
+        day = defaults?.object(forKey: Self.dayKey) as? Bool ?? Slot.isDay(Date())
+    }
+
     private func save(_ updated: [String: Recipe]) throws {
-        guard let store else { return }
-        try StudioStorage.save(Archive(version: 2, recipes: updated), at: store)
+        try store?.save(Archive(version: 2, recipes: updated))
+    }
+
+    /// A failed archive load must never make a custom slot apply its factory settings.
+    func recipe(for slot: Slot) throws -> Recipe {
+        guard available else { throw CameraError(problem ?? "Quick Sets are unavailable.") }
+        return self[slot]
     }
 
     subscript(_ s: Slot) -> Recipe {
@@ -192,12 +207,12 @@ enum Slot: String, CaseIterable, Identifiable {
     }
 
     func report(_ message: String) {
-        if writable { problem = message }
+        if available { problem = message }
     }
 
     /// Hold the exact snapshot shown to the user until they confirm or cancel.
     func request(_ slot: Slot, recipe: Recipe, image: CGImage? = nil, warnings: [String] = []) {
-        guard writable else { return }
+        guard available else { return }
         let previous = recipes[slot.rawValue]
         var messages = warnings
         if let previous, !Recipe.all.contains(where: { $0.portable == previous }) {
@@ -234,7 +249,7 @@ enum Slot: String, CaseIterable, Identifiable {
     /// Stage a new reference before changing the slot. A failed archive write
     /// can then discard only this new picture and leave the old pair intact.
     private func commit(_ slot: Slot, recipe: Recipe, image: CGImage?) {
-        guard writable else { return }
+        guard available else { return }
         var updated = recipe.portable
         var staged: URL?
         if let image, store != nil {
@@ -259,12 +274,17 @@ enum Slot: String, CaseIterable, Identifiable {
             if staged != nil { pictures += 1 }
         } catch {
             if let staged { try? FileManager.default.removeItem(at: staged) }
-            report("Could not save the set. Check disk space and permissions.")
+            if let conflict = error as? StudioStorage.Conflict {
+                available = false
+                problem = conflict.localizedDescription
+            } else {
+                report("Could not save the set. Check disk space and permissions.")
+            }
         }
     }
 
     func savePicture(_ i: CGImage, for r: Recipe) {
-        guard store != nil, writable else { return }
+        guard store != nil, available else { return }
         do {
             try FileManager.default.createDirectory(at: pictureDirectory, withIntermediateDirectories: true)
             guard let jpeg = StudioJPEG.encode(i, width: 1920) else { throw CameraError("Cannot encode reference.") }
@@ -291,19 +311,21 @@ struct SetsRow: View {
                     Text("Day").tag(true)
                     Text("Night").tag(false)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(!sets.available)
             }
-            Text("Quick sets apply immediately. Use Scenes to review changes first.")
-                .font(.callout).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
             if let error = sets.problem {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 0) {
-                let slots = Slot.allCases.filter { $0.isDay == sets.day }
-                ForEach(slots) { slot in
-                    if slot != slots.first { Divider() }
-                    row(slot)
+            if sets.available {
+                Text("Quick sets apply immediately. Use Scenes to review changes first.")
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 0) {
+                    let slots = Slot.allCases.filter { $0.isDay == sets.day }
+                    ForEach(slots) { slot in
+                        if slot != slots.first { Divider() }
+                        row(slot)
+                    }
                 }
             }
         }

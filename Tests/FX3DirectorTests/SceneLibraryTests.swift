@@ -149,3 +149,42 @@ private func sceneDirectory() throws -> URL {
         #expect(try Data(contentsOf: store) == bytes)
     }
 }
+
+@Test @MainActor func staleSceneEditCannotDeleteCurrentLibraryOrItsSharedReference() throws {
+    let directory = try sceneDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = SceneLibrary(directory: directory)
+    let context = try #require(CGContext(data: nil, width: 12, height: 12, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try #require(context.makeImage())
+    let original = try first.save(recipe: Recipe.day[1], includesGrade: true, picture: image)
+    let stale = SceneLibrary(directory: directory)
+    let copy = try first.duplicate(original.id)
+    #expect(throws: StudioStorage.Conflict.self) { try stale.delete(original.id) }
+    let reopened = SceneLibrary(directory: directory)
+    #expect(reopened.scenes == first.scenes && reopened.pictureURL(for: copy) != nil)
+    #expect(stale.scenes == [original] && stale.problem != nil)
+}
+
+@Test @MainActor func sceneFilesKeepPortableCameraModelWithoutItsHelper() throws {
+    let directory = try sceneDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = SceneLibrary(directory: directory)
+    let file = directory.appendingPathComponent("phone.json")
+    let fields: [String: Any] = ["version": 1, "name": "Phone", "camera": ["iso": "400"], "lights": []]
+    for id in [CameraSource.blackmagic.id, nil] {
+        var raw = fields
+        raw["cameraProfile"] = id
+        try JSONSerialization.data(withJSONObject: raw).write(to: file)
+        let scene = try library.importScene(from: file)
+        #expect(scene.recipe.cameraProfile == id)
+        try library.exportScene(scene.id, to: file)
+        let shared = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(shared["cameraProfile"] as? String == id)
+    }
+    var unknown = fields
+    unknown["cameraProfile"] = "unknown.camera"
+    try JSONSerialization.data(withJSONObject: unknown).write(to: file)
+    #expect(throws: CameraError.self) { try library.importScene(from: file) }
+    #expect(library.scenes.count == 2)
+}

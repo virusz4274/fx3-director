@@ -69,6 +69,66 @@ import Testing
     #expect(f.defaults.data(forKey: "advisor.preferences.v1") == bad)
 }
 
+@Test @MainActor func olderWindowCannotOverwriteNewerScriptProgressOrRecreateDeletedFile() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let script = try JSONDecoder().decode(Script.self, from: Data(#"{"title":"Test","look":"","shots":[{"title":"A","line":"","framing":"","light":"","seconds":5}]}"#.utf8))
+    let first = f.director()
+    first.script = script
+    let stale = f.director()
+    first.script?.shots[0].takes = 2
+    let current = try Data(contentsOf: f.file)
+    stale.script?.shots[0].good = true
+    #expect(stale.scriptProblem?.contains("changed") == true)
+    #expect(try Data(contentsOf: f.file) == current)
+    #expect(f.director().shot?.takes == 2)
+    try FileManager.default.removeItem(at: f.file)
+    first.save()
+    #expect(first.scriptProblem != nil && !FileManager.default.fileExists(atPath: f.file.path))
+}
+
+@Test @MainActor func restartRemembersChosenQuickSetGroupAndIgnoresDemoChanges() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let d = f.director()
+    #expect(f.defaults.object(forKey: "studio.quickSets.day") == nil)
+    let chosen = !d.sets.day
+    d.sets.day = chosen
+    let next = f.director()
+    #expect(next.sets.day == chosen)
+    next.camera.startDemo()
+    next.sets.day = !chosen
+    let monitor = HDMI(camera: f.director(offline: true).camera)
+    next.select(.sony, hdmi: monitor, connect: false)
+    await next.task?.value
+    #expect(next.sets.day == chosen && f.director().sets.day == chosen)
+}
+
+@Test @MainActor func unreadableQuickSetsNeverRecallFactoryLooksByClickVoiceOrCoaching() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+    for filename in ["sets.json", "sets.v2.json"] {
+        let file = f.directory.appendingPathComponent(filename)
+        let damaged = Data("invalid".utf8)
+        try damaged.write(to: file)
+        let d = f.director()
+        d.speak = false
+        #expect(!d.sets.available && d.sets.problem != nil)
+        #expect(throws: CameraError.self) { try d.sets.recipe(for: .day1) }
+        d.use(.day1)
+        await d.task?.value
+        #expect(d.activityNote?.kind == .problem && d.frames.grade == .off)
+        d.coach(.night1)
+        await d.task?.value
+        #expect(d.activityNote?.kind == .problem && d.frames.grade == .off)
+        d.heard("Director, use set one")
+        #expect(d.notes.last?.text == d.sets.problem && d.busy == nil)
+        #expect(try Data(contentsOf: file) == damaged)
+        try FileManager.default.removeItem(at: file)
+    }
+}
+
 @Test @MainActor func restartIsolatesDemoChangesAndRestoresColourForTheSameSource() async throws {
     let f = RestartFixture()
     defer { f.clean() }

@@ -48,7 +48,7 @@ extension Director {
 
     /// Local recall is independent of coaching, OBS format and the recording destination.
     func use(_ slot: Slot) {
-        start("Applying \(slot.rawValue)") { [self] in try await apply(sets[slot]) }
+        start("Applying \(slot.rawValue)") { [self] in try await apply(sets.recipe(for: slot)) }
     }
 
     func apply(_ recipe: Recipe) async throws {
