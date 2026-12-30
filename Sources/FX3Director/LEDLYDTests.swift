@@ -3,6 +3,7 @@ import Foundation
 /// Exercise per-device settings without reading or modifying the user's preferences.
 private final class LampTestDefaults: UserDefaults {
     private var limits: [String: Int] = [:]
+    override func object(forKey key: String) -> Any? { limits[key] }
     override func integer(forKey key: String) -> Int { limits[key] ?? 0 }
     override func set(_ value: Int, forKey key: String) { limits[key] = value }
     override func removeObject(forKey key: String) { limits.removeValue(forKey: key) }
