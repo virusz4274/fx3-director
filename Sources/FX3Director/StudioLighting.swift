@@ -9,7 +9,12 @@ import StudioCore
     let ledlyd: LEDLYDRig
     let demo: Bool
     var isLocked: @MainActor () -> Bool = { false }
-    @Published private(set) var bindings: [String: LightBinding] = [:]
+    var profileBusy: @MainActor () -> Bool = { false }
+    @Published private var equipment = EquipmentProfiles()
+    @Published private(set) var profileProblem: String?
+    var activeProfile: EquipmentProfile { equipment.active }
+    var profiles: [EquipmentProfile] { equipment.all }
+    var bindings: [String: LightBinding] { activeProfile.bindings }
     @Published private(set) var wled: [WLEDController] = []
     @Published var status = ""
     @Published private(set) var connecting = false
@@ -18,9 +23,9 @@ import StudioCore
     private var observations = Set<AnyCancellable>()
     private var lampObservations = Set<AnyCancellable>()
     private let defaults: UserDefaults?
-    private let storageKey = "StudioLighting.roles.v1"
     private var closed = false
-    private var active = Set<DeviceID>()
+    @Published private var active = Set<DeviceID>()
+    @Published private var pendingScenes = 0
     static let roles = ["key", "fill", "background", "rim", "hair", "accent", "practical", "ambient"]
 
     init(amaran: Amaran, demo: Bool, defaults: UserDefaults? = .standard) {
@@ -33,9 +38,10 @@ import StudioCore
                 return LEDLYDBluetooth()
             }, defaults: demo ? nil : defaults)
         }
-        if let data = self.defaults?.data(forKey: storageKey),
-           let saved = try? JSONDecoder().decode([String: LightBinding].self, from: data) {
-            bindings = saved.filter { Self.roles.contains($0.key) }
+        do { equipment = try EquipmentProfiles.load(self.defaults) }
+        catch {
+            profileProblem = "Could not read equipment profiles. The saved data was left unchanged."
+            status = profileProblem ?? ""
         }
         register(ledlyd)
         if !demo {
@@ -79,23 +85,50 @@ import StudioCore
         bindings.first(where: { $0.value.endpoint == endpoint })?.key
     }
 
+    var canEditProfiles: Bool {
+        !closed && profileProblem == nil && !isLocked() && !profileBusy() && active.isEmpty &&
+        pendingScenes == 0 && !connecting && !ledlyd.lamps.contains { $0.phase == .updating }
+    }
+
+    func changeProfile(_ change: EquipmentChange) throws {
+        guard canEditProfiles else { throw LightingError(profileProblem ?? "Equipment profiles are locked.") }
+        var next = equipment
+        try next.change(change)
+        try next.save(defaults)
+        if next.active != activeProfile { previousScene = nil }
+        equipment = next
+    }
+
     func bind(_ role: String?, to endpoint: EndpointID) {
-        guard !isLocked(), active.isEmpty, endpoints.filter({ $0.id == endpoint }).count == 1,
+        guard canEditProfiles, endpoints.filter({ $0.id == endpoint }).count == 1,
               role.map(Self.roles.contains) ?? true else { return }
         var next = bindings.filter { $0.value.endpoint != endpoint }
         if let role { next[role] = LightBinding(endpoint: endpoint) }
-        bindings = next
-        saveBindings()
+        saveBindings(next)
+    }
+
+    func unbind(_ role: String) {
+        guard canEditProfiles else { return }
+        saveBindings(bindings.filter { $0.key != role })
     }
 
     func allowAI(_ enabled: Bool, for role: String) {
-        guard !enabled || (!isLocked() && active.isEmpty) else { return }
-        bindings[role]?.allowsAI = enabled
-        saveBindings()
+        // Revocation is allowed even while a scene is underway.
+        guard canEditProfiles || (!enabled && profileProblem == nil), bindings[role] != nil else { return }
+        var next = bindings
+        next[role]?.allowsAI = enabled
+        saveBindings(next)
     }
 
-    private func saveBindings() {
-        if let data = try? JSONEncoder().encode(bindings) { defaults?.set(data, forKey: storageKey) }
+    private func saveBindings(_ updated: [String: LightBinding]) {
+        guard updated != bindings else { return }
+        var next = equipment
+        next.active.bindings = updated
+        do {
+            try next.save(defaults)
+            if updated.mapValues(\.endpoint) != bindings.mapValues(\.endpoint) { previousScene = nil }
+            equipment = next
+        } catch { status = error.localizedDescription }
     }
 
     func plan(_ changes: [SceneLight], automated: Bool = false) throws -> LightPlan {
@@ -113,21 +146,26 @@ import StudioCore
         return owners.count == 1 ? owners[0] : nil
     }
 
-    func apply(_ plan: LightPlan) async -> LightReport {
+    func apply(_ plan: LightPlan, rememberLights: Bool = true) async -> LightReport {
+        pendingScenes += 1
+        defer { pendingScenes -= 1 }
         let result = await plan.apply(current: { self.baseline }, locked: { self.isLocked() || self.closed },
                                       sessionFor: session)
-        if !result.results.isEmpty { previousScene = result }
+        // Named scenes own a combined camera, lighting and look recovery.
+        if !result.results.isEmpty { previousScene = rememberLights ? result : nil }
         return result
     }
 
     var canRestore: Bool {
-        guard let previousScene, !closed, !isLocked(), active.isEmpty,
+        guard let previousScene, canEditProfiles,
               let plan = try? previousScene.restorePlan(current: baseline) else { return false }
         return !plan.isEmpty
     }
 
     func restore() async {
         guard let previousScene, canRestore else { return }
+        pendingScenes += 1
+        defer { pendingScenes -= 1 }
         do {
             let plan = try previousScene.restorePlan(current: baseline)
             self.previousScene = nil

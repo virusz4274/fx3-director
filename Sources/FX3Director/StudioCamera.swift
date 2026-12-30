@@ -50,6 +50,11 @@ import StudioCore
     var supportsDemo: Bool { source.supportsDemo }
     var supportsPreview: Bool { driver.supportsPreview }
     var sessionID: UUID { driver.sessionID }
+    /// Only persist identities supplied by the driver, never a session UUID.
+    var stableIdentity: String? {
+        guard isReady, let identity = driver.localIdentity, !identity.isEmpty else { return nil }
+        return identity
+    }
     var demo: Bool { driver.demo }
     var busy: Bool { switching || writing || driver.busy }
     var controlsLocked: Bool { busy || recording || recordingUnknown }

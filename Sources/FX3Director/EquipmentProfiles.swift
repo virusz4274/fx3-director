@@ -1,0 +1,100 @@
+import Foundation
+import StudioCore
+
+/// Only local preferences carry hardware identities. A portable scene has role names and settings.
+struct EquipmentProfile: Identifiable, Codable, Equatable {
+    struct CameraPin: Codable, Equatable {
+        var sourceID: String
+        var identity: String?
+    }
+
+    let id: UUID
+    var name: String
+    var camera: CameraPin?
+    var bindings: [String: LightBinding]
+    var cameraSourceID: String? { camera?.sourceID }
+    var cameraIdentity: String? { camera?.identity }
+}
+
+enum EquipmentChange {
+    case create(String, camera: EquipmentProfile.CameraPin?)
+    case duplicate(String)
+    case rename(String)
+    case camera(EquipmentProfile.CameraPin?)
+    case select(UUID)
+    case delete(UUID)
+}
+
+/// Storing the selection and bindings together avoids applying another room's
+/// assignments on restart. There is always one active profile, even on first run.
+struct EquipmentProfiles: Codable, Equatable {
+    static let key = "StudioLighting.profiles.v1"
+    static let legacyKey = "StudioLighting.roles.v1"
+    var active = EquipmentProfile(id: UUID(), name: "My studio", bindings: [:])
+    private var others: [EquipmentProfile] = []
+    var all: [EquipmentProfile] {
+        ([active] + others).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    @MainActor static func load(_ defaults: UserDefaults?) throws -> Self {
+        guard let defaults else { return Self() }
+        if defaults.object(forKey: key) != nil {
+            guard let data = defaults.data(forKey: key) else { throw LightingError("Invalid equipment profiles.") }
+            let stored = try JSONDecoder().decode(Self.self, from: data)
+            try stored.validate()
+            return stored
+        }
+        var initial = Self()
+        if defaults.object(forKey: legacyKey) != nil {
+            guard let data = defaults.data(forKey: legacyKey) else { throw LightingError("Invalid light roles.") }
+            let saved = try JSONDecoder().decode([String: LightBinding].self, from: data)
+            initial.active.bindings = saved.filter { StudioLighting.roles.contains($0.key) }
+        }
+        try initial.save(defaults)
+        return initial
+    }
+
+    @MainActor func save(_ defaults: UserDefaults?) throws {
+        try validate()
+        guard let defaults else { return }
+        defaults.set(try JSONEncoder().encode(self), forKey: Self.key)
+    }
+
+    @MainActor private func validate() throws {
+        var ids = Set<UUID>(), names = Set<String>()
+        for profile in [active] + others {
+            let name = profile.name
+            guard !name.isEmpty, name.count <= 80, !name.contains(where: \.isNewline) else {
+                throw LightingError("Enter a profile name on one line, up to 80 characters.")
+            }
+            guard names.insert(name.lowercased()).inserted else { throw LightingError("Choose a different profile name.") }
+            guard ids.insert(profile.id).inserted, profile.cameraSourceID != "", profile.cameraIdentity != "",
+                  profile.bindings.keys.allSatisfy(StudioLighting.roles.contains),
+                  Set(profile.bindings.values.map(\.endpoint)).count == profile.bindings.count else {
+                throw LightingError("Invalid equipment assignments.")
+            }
+        }
+    }
+
+    mutating func change(_ edit: EquipmentChange) throws {
+        func clean(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        switch edit {
+        case .duplicate(let name): try change(.create(name, camera: active.camera))
+        case .create(let name, let camera):
+            others.append(active)
+            let bindings = active.bindings.mapValues { LightBinding(endpoint: $0.endpoint) }
+            active = EquipmentProfile(id: UUID(), name: clean(name), camera: camera, bindings: bindings)
+        case .rename(let name): active.name = clean(name)
+        case .camera(let pin): active.camera = pin
+        case .select(let id):
+            if id == active.id { return }
+            guard let i = others.firstIndex(where: { $0.id == id }) else { throw LightingError("Profile unavailable.") }
+            swap(&active, &others[i])
+        case .delete(let id):
+            guard let i = others.firstIndex(where: { $0.id == id }) else {
+                throw LightingError("Select another profile before deleting this one.")
+            }
+            others.remove(at: i)
+        }
+    }
+}
