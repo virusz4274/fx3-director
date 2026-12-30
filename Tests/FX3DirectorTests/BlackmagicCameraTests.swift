@@ -117,11 +117,18 @@ private actor PhoneFixture: BlackmagicChannel {
         _ = try await camera.setExact(.iso, to: "Auto")
         #expect(camera.value(.iso) == "Auto")
         #expect(RecordingBarState(director).action == "Record on phone")
-        try await camera.startRecording()
+        let script = Data(#"{"title":"Test","look":"","shots":[{"title":"A","line":"","framing":"","light":"","seconds":3},{"title":"B","line":"","framing":"","light":"","seconds":5}]}"#.utf8)
+        director.script = try JSONDecoder().decode(Script.self, from: script)
+        director.toggleRecord()
+        await director.task?.value
         #expect(camera.recording && camera.options(.iso).isEmpty)
         #expect(RecordingBarState(director).action == "Stop phone")
-        try await camera.stopRecording()
+        director.shotIndex = 1
+        director.toggleRecord()
+        try await waitFor { !camera.recording && !director.recorderBusy }
         #expect(!camera.recording && !camera.recordingUnknown)
+        let saved = try JSONDecoder().decode(Script.self, from: Data(contentsOf: folder.appendingPathComponent("script.json")))
+        #expect(saved.shots.map(\.takes) == [1, 0] && saved.selectedShotID == saved.shots[1].id)
         let actions = await fixture.actions
         #expect(!actions.contains("pause"))
         #expect(actions.filter { ["setISO", "start", "stop"].contains($0) } == ["setISO", "setISO", "start", "stop"])

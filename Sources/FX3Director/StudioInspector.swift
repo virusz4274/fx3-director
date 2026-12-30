@@ -238,8 +238,19 @@ private struct DirectionTools: View {
     }
 
     private var writeScript: some View {
-        action(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
-            .disabled(off || d.scriptUnreadable || d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
+        action(d.script == nil ? "Write the script" : "Write a new script") {
+            if let script = d.script { ui.replacingScript = script }
+            else { d.writeScript() }
+        }
+        .disabled(off || d.scriptUnreadable || d.brief.isEmpty || d.busy != nil || d.editsLocked || (camera.demo && d.persists))
+        .confirmationDialog("Replace the saved script and shot progress?",
+            isPresented: Binding(get: { ui.replacingScript != nil }, set: { if !$0 { ui.replacingScript = nil } }),
+            titleVisibility: .visible, presenting: ui.replacingScript) { script in
+            Button("Write and replace", role: .destructive) { d.writeScript(replacing: script) }
+            Button("Cancel", role: .cancel) {}
+        } message: { script in
+            Text("The new script will replace “\(script.title)”, including take counts and keep marks. Recordings and individual take logs stay in place.")
+        }
     }
 
     private var runShot: some View {

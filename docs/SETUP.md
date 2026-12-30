@@ -140,6 +140,8 @@ The full offline demo uses temporary settings. **Leave demo** in the camera menu
 
 **Monitor colour** flags unreadable values and leaves those preferences alone until you choose **Replace unreadable settings…**. Check the current look and sliders for the selected camera before confirming.
 
+A manual take stopped and confirmed through the app counts toward the shot selected when recording started. A continuous OBS file with completed timed sections counts those sections once. Replacing the saved script asks for confirmation because it also replaces shot progress. Individual take logs and recordings stay in place.
+
 Use one copy of FX3 Director at a time. If you see a warning that saved data changed elsewhere, reopen the app to load the latest data. Check any edits you made after the warning.
 
 ### Shortcuts

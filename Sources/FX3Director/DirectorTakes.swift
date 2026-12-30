@@ -140,12 +140,28 @@ extension Director {
             }
             reportTakeResult(take)
             log(take.record)
+            countCompletedTake(take)
             return take.record
         } catch {
             if take.phase == .stopping { take.uncertain() }
             log(take.record)
             throw error
         }
+    }
+
+    /// A manual recording belongs to the shot selected when it began. A
+    /// continuous OBS file with counted sections is not an additional take.
+    func countCompletedTake(_ take: TakeCoordinator) {
+        let record = take.record
+        guard record.outcome == .stopped || record.outcome == .marked,
+              !camera.demo || !persists else { return }
+        if record.outcome == .marked, let manualTake, manualTake.stillRecording(take.route) {
+            manualTakeWithMarkers = manualTake.record.id
+        }
+        guard record.id != manualTakeWithMarkers, let id = record.shotID,
+              let index = script?.shots.firstIndex(where: { $0.id == id }),
+              let count = script?.shots[index].takes, count < Int.max else { return }
+        script?.shots[index].takes = count + 1
     }
 
     func cleanupTimedTake() async {
@@ -206,7 +222,6 @@ extension Director {
             runningTake = nil
             var record = try await end(take)
             if persists && !obs.active { NSSound(named: "Glass")?.play() }
-            if let id = record.shotID, shot?.id == id, !camera.demo || !persists { script?.shots[shotIndex].takes += 1 }
             try Task.checkCancellation()
             guard directed, !samples.isEmpty, camera.sessionID == route.camera else { return }
             busy = "Reviewing the take"

@@ -172,6 +172,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     @Published var wledAddress = ""
     @Published var showLibrary = false
     @Published var colourReplacement: CameraSource?
+    @Published var replacingScript: Script?
     @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
     @Published var section = InspectorSection.studio { didSet { writable?.set(section.rawValue, forKey: Key.section) } }
     @Published var notesRequest = 0
@@ -188,6 +189,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     func setDemo(_ demo: Bool) {
         writable = nil
         colourReplacement = nil
+        replacingScript = nil
         guard !demo, let defaults else { return }
         guides = defaults.object(forKey: Key.guides) as? Bool ?? true
         portrait = defaults.object(forKey: Key.portrait) as? Bool ?? false

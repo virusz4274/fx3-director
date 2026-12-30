@@ -1,4 +1,5 @@
 import Foundation
+import StudioCore
 import Testing
 @testable import FX3Director
 
@@ -230,4 +231,56 @@ import Testing
     reopened.select(.fuji, hdmi: monitor, connect: false)
     await reopened.task?.value
     #expect(reopened.frames.adjust == valid && reopened.frames.grade == .amber && reopened.colourProblem == nil)
+}
+
+@Test @MainActor func manualOBSWithTimedSectionsCountsOnlyCompletedSectionsAfterRestart() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let d = f.director()
+    let data = Data(#"{"title":"Test","look":"","shots":[{"title":"A","line":"","framing":"","light":"","seconds":3}]}"#.utf8)
+    d.script = try JSONDecoder().decode(Script.self, from: data)
+    let id = UUID(), start = Date()
+    func obs(_ since: Date?) -> RecordingRoute {
+        .init(destination: .obs, camera: id, recorder: id, format: "test", since: since)
+    }
+    var recording = TakeCoordinator(route: obs(nil), owner: .manual, shotID: d.shot?.id, title: "A")
+    _ = try recording.arm(current: obs(nil), cancelled: false)
+    try recording.confirm(obs(start), at: start, offset: 0)
+    d.manualTake = recording
+    for cancelled in [true, false, false] {
+        var section = TakeCoordinator(route: obs(start), owner: .timed, shotID: d.shot?.id, title: "A")
+        _ = try section.arm(current: obs(start), cancelled: false)
+        try section.confirm(obs(start), at: start, offset: 2)
+        _ = try section.requestStop(obs(start), at: Date(), cancelled: cancelled)
+        d.countCompletedTake(section)
+    }
+    _ = try recording.requestStop(obs(start), at: Date(), explicit: true)
+    try recording.confirmStop(obs(nil), at: Date())
+    d.countCompletedTake(recording)
+    #expect(f.director().shot?.takes == 2)
+}
+
+@Test @MainActor func savedScriptNeedsConfirmationAndInvalidProgressIsPreserved() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let line = #"{"title":"A","line":"","framing":"","light":"","seconds":5,"takes":3}"#
+    let data = Data(#"{"title":"Test","look":"","shots":[\#(line)]}"#.utf8)
+    let d = f.director()
+    d.script = try JSONDecoder().decode(Script.self, from: data)
+    let old = d.script
+    d.writeScript()
+    #expect(d.task == nil && d.shot?.takes == 3)
+    d.script?.shots[0].good = true
+    d.writeScript(replacing: old)
+    #expect(d.task == nil && d.shot?.good == true)
+    for invalid in [-1, Int.max] {
+        var broken = try #require(d.script)
+        broken.shots[0].takes = invalid
+        let bytes = try JSONEncoder().encode(broken)
+        try bytes.write(to: f.file)
+        let next = f.director()
+        #expect(next.scriptUnreadable && next.script == nil)
+        next.save()
+        #expect(try Data(contentsOf: f.file) == bytes)
+    }
 }

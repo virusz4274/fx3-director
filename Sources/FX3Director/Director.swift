@@ -57,6 +57,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private var restoring = false
     private var canSavePreferences: Bool { persists && !camera.demo && !restoring }
     var manualTake: TakeCoordinator?
+    var manualTakeWithMarkers: UUID?
     var runningTake: TakeCoordinator?
     var takeMonitor: Task<Void, Never>?
     @Published var recorderBusy = false
@@ -382,8 +383,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         task?.cancel(); takeSince = nil; voice.stop(); reply = nil; later = nil; ask = nil; countdown = nil
     }
 
-    func writeScript() {
-        guard !scriptUnreadable, !camera.demo || !persists else { return }
+    func writeScript(replacing current: Script? = nil) {
+        guard script == current, !scriptUnreadable, !editsLocked, !camera.demo || !persists else { return }
         start("Writing the script") { [self] in
             let s = try await advisor.ask(Script.self, task: .script, system: self.system, text: """
             \(today)
@@ -397,7 +398,13 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                   s.shots.allSatisfy({ (1...600).contains($0.seconds) && $0.duration <= 600 &&
                       $0.line.count <= 5000 && $0.title.count <= 250 && $0.framing.count <= 1000 && $0.light.count <= 1000 }),
                   s.shots.reduce(0, { $0 + $1.duration }) <= 3600 else { throw AIError.invalidAnswer }
-            shotIndex = 0; script = s
+            guard script == current, !editsLocked else { throw CameraError("The shoot changed. Check your script before replacing it.") }
+            // Reset selection without first writing shot zero into the previous script.
+            restoring = true
+            shotIndex = 0
+            restoring = false
+            script = s
+            guard scriptProblem == nil else { return }
             say(.director, "\(s.title) is ready, \(s.shots.count) shots. \(s.look)")
         }
     }
