@@ -206,27 +206,40 @@ struct CameraConnection: View {
 
     var body: some View {
         ViewThatFits(in: .vertical) {
-            setup.fixedSize(horizontal: false, vertical: true)
-            ScrollView { setup }
+            setup(compact: false).fixedSize(horizontal: false, vertical: true)
+            ScrollView { setup(compact: true) }
         }
         .frame(maxWidth: 470)
     }
 
-    private var setup: some View {
-        VStack(spacing: 14) {
+    private func setup(compact: Bool) -> some View {
+        VStack(spacing: compact ? 8 : 14) {
             if camera.connecting {
                 ProgressView()
                 Text("Connecting to \(camera.source.rawValue)…").font(.title2.bold())
             } else {
-                Image(systemName: camera.isPhone ? "iphone" : "camera").font(.system(size: 36)).foregroundStyle(.secondary)
-                Text(camera.isPhone ? "Connect Blackmagic Camera" : "Connect your \(camera.source.rawValue)").font(.title2.bold())
+                if compact {
+                    // Keep the device and action above the scrollable instructions
+                    // even when the teleprompter occupies the top of the preview.
+                    Text(verbatim: camera.retryPhone?.label ?? camera.source.rawValue)
+                        .font(.headline).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    if camera.isPhone && camera.recordingUnknown {
+                        Text("Check recording on the phone before reconnecting.").foregroundStyle(.orange)
+                    }
+                    actions.controlSize(.regular)
+                } else {
+                    Image(systemName: camera.isPhone ? "iphone" : "camera").font(.system(size: 36)).foregroundStyle(.secondary)
+                    Text(camera.isPhone ? "Connect Blackmagic Camera" : "Connect your \(camera.source.rawValue)").font(.title2.bold())
+                }
                 if let error = camera.phoneError { Text(error).foregroundStyle(.orange) }
                 if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
                 if let phone = camera.retryPhone {
-                    Text(verbatim: phone.label).font(.headline).monospacedDigit()
-                    Text(camera.recordingUnknown
-                        ? "Check recording on this phone first. Reconnect to refresh its status."
-                        : "Open Blackmagic Camera on the same trusted Wi-Fi network.")
+                    if !compact { Text(verbatim: phone.label).font(.headline).monospacedDigit() }
+                    if !compact || !camera.recordingUnknown {
+                        Text(camera.recordingUnknown
+                            ? "Check recording on this phone first. Reconnect to refresh its status."
+                            : "Open Blackmagic Camera on the same trusted Wi-Fi network.")
+                    }
                 } else if let model = camera.source.model {
                     Text(model.setup)
                     if !camera.isPhone {
@@ -235,31 +248,35 @@ struct CameraConnection: View {
                 } else {
                     Text("Choose USB Remote Shooting (PC Remote) on the FX3 and connect a USB-C data cable. Close Imaging Edge and Photos.")
                 }
-                HStack {
-                    if !camera.simulatedOnly {
-                        Button(camera.retryPhone == nil ? camera.connectTitle : "Reconnect") {
-                            camera.reconnect()
-                        }.buttonStyle(.borderedProminent)
-                        if camera.retryPhone != nil {
-                            Button(camera.recordingUnknown ? "Update details…" : "Saved phones…") {
-                                camera.choosePhone()
-                            }
-                        }
-                    }
-                    if camera.supportsDemo {
-                        Button("Try demo") { camera.startDemo() }.disabled(director.editsLocked)
-                    }
-                }.controlSize(.large)
+                if !compact { actions.controlSize(.large) }
                 Menu("Choose another camera") {
                     ForEach(CameraSource.allCases.filter { $0 != camera.source }) { candidate in
                         Button(candidate.rawValue) {
                             director.select(candidate, hdmi: hdmi, connect: false)
                         }.disabled(camera.simulatedOnly && !candidate.supportsDemo)
                     }
-                }.controlSize(.large).fixedSize().disabled(director.editsLocked)
+                }.controlSize(compact ? .regular : .large).fixedSize().disabled(director.editsLocked)
             }
         }
-        .multilineTextAlignment(.center).lineSpacing(3).padding(20)
+        .multilineTextAlignment(.center).lineSpacing(3).padding(compact ? 8 : 20)
         .disabled(camera.busy || director.busy != nil || director.isRecording)
+    }
+
+    private var actions: some View {
+        HStack {
+            if !camera.simulatedOnly {
+                Button(camera.retryPhone == nil ? camera.connectTitle : "Reconnect") {
+                    camera.reconnect()
+                }.buttonStyle(.borderedProminent)
+                if camera.retryPhone != nil {
+                    Button(camera.recordingUnknown ? "Update details…" : "Saved phones…") {
+                        camera.choosePhone()
+                    }
+                }
+            }
+            if camera.supportsDemo {
+                Button("Try demo") { camera.startDemo() }.disabled(director.editsLocked)
+            }
+        }
     }
 }

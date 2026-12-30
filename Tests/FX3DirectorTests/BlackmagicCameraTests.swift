@@ -539,6 +539,59 @@ private struct StoredPhone: Codable, Equatable {
         await reopened.finish()
     }
 
+    @Test func reconnectDuringPromptingPreservesReaderAndStudioProgress() async throws {
+        let f = PhoneSetup()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            f.clean()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let lamp = LEDLYDDevice(id: UUID(), name: "LTF_MWRGB")
+        f.defaults.set(try JSONEncoder().encode([lamp]), forKey: "LEDLYD.devices.v1")
+        let camera = await f.camera()
+        let director = Director(camera: camera, frames: camera.frames, defaults: f.defaults, directory: folder)
+        let script = #"{"title":"Test","look":"","shots":[{"title":"A","line":"Original","framing":"","light":"","seconds":3,"takes":2,"good":true}]}"#
+        director.script = try JSONDecoder().decode(Script.self, from: Data(script.utf8))
+        let file = folder.appendingPathComponent("script.json")
+        let original = try Data(contentsOf: file)
+        let first = PhoneFixture(phoneID: f.first)
+        f.pair(camera, fixture: first)
+        try await waitFor { camera.isReady }
+        let reader = PrompterSession(director: director, directory: folder)
+        reader.choose(.overlay)
+        reader.layout = PrompterLayout(size: 40, mirrored: true)
+        reader.savePreset("Studio")
+        reader.microphoneID = "fixture"
+        reader.draft = "[CUE]\nRehearsal only\n[SCRIPT]\nContinue reading."
+        reader.start()
+        reader.play()
+        let held = try #require(reader.frame)
+        await first.dropConnection()
+        try await waitFor { camera.tether.phase == .idle }
+        try #require(camera.recordingUnknown && camera.retryPhone?.remoteID == f.first)
+        let same = PhoneFixture(phoneID: f.first, expected: (f.address, f.secret))
+        f.pending = [same]
+        camera.reconnect()
+        try await waitFor { camera.isReady }
+        #expect(reader.frame == held && reader.destination == .overlay && director.prompting)
+        #expect(!camera.showPhoneConnection && !camera.recordingUnknown)
+        reader.end()
+        await camera.finish()
+        #expect(await same.actions.filter { $0 != "status" } == ["open", "close"])
+        #expect(try Data(contentsOf: file) == original)
+
+        let reopened = await f.camera()
+        let fresh = Director(camera: reopened, frames: reopened.frames, defaults: f.defaults, directory: folder)
+        let next = PrompterSession(director: fresh, directory: folder)
+        #expect(next.draft.isEmpty && next.presetNames == ["Studio"] && next.microphoneID == "fixture")
+        next.choose(.overlay)
+        #expect(next.layout == PrompterLayout(size: 40, mirrored: true))
+        #expect(fresh.shot?.takes == 2 && fresh.shot?.good == true && fresh.shot?.line == "Original")
+        #expect(fresh.lighting.ledlyd.selected?.device == lamp && fresh.lighting.ledlyd.selected?.phase == .idle)
+        #expect(reopened.retryPhone?.remoteID == f.first && !reopened.isReady && f.launches == 2)
+        await reopened.finish()
+    }
+
     @Test func statusLossInStandbyRequiresAFreshReadingFromThatPhone() async throws {
         let f = PhoneSetup()
         defer { f.clean() }

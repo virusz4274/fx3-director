@@ -35,33 +35,9 @@ struct StudioMonitor: View {
             }
             .font(.callout.weight(.medium)).monospacedDigit().lineLimit(1)
             .padding(.horizontal, 16).frame(height: 34)
-            ZStack {
-                Color.black
-                picture
-                if let n = director.countdown {
-                    Text("\(n)").font(.system(size: 140, weight: .semibold)).monospacedDigit()
-                        .padding(.horizontal, 40).background(.black.opacity(solidOverlays ? 1 : 0.7), in: Circle())
-                        .accessibilityLabel("Countdown \(n)")
-                } else if let question = director.ask {
-                    direction(question)
-                } else if prompter.destination == .overlay, let frame = prompter.frame {
-                    GeometryReader { area in
-                        PrompterReader(frame: frame, overlay: true)
-                            .frame(height: min(178, max(86, area.size.height * 0.40)))
-                            .frame(maxWidth: 780)
-                            .background(.black.opacity(solidOverlays ? 1 : 0.68), in: RoundedRectangle(cornerRadius: 12))
-                            .frame(maxWidth: .infinity)
-                            .padding(12)
-                    }.allowsHitTesting(false)
-                } else if !prompter.active, !ui.showingPrompter, ui.prompter, !director.directing, let shot = director.shot,
-                          !shot.line.isEmpty, camera.isReady {
-                    VStack {
-                        Prompter(shot: shot, since: director.takeSince ?? camera.recordingSince)
-                        Spacer()
-                    }.padding(12)
-                }
-            }
-            .clipped()
+            GeometryReader { area in
+                monitor(height: area.size.height)
+            }.clipped()
             HStack {
                 Label(hdmi.activeID == nil ? camera.previewTransport + " preview" : "HDMI preview", systemImage: "display")
                 if camera.usesTether, camera.isReady, hdmi.activeID == nil {
@@ -123,46 +99,86 @@ struct StudioMonitor: View {
         }
     }
 
-    @ViewBuilder private var picture: some View {
+    private func monitor(height: CGFloat) -> some View {
+        let frame = prompter.destination == .overlay ? prompter.frame : nil
+        let readerHeight = min(178, height * 0.40)
+        let inset = frame == nil ? 0 : readerHeight + 12
+        let remaining = max(0, height - inset)
+        return ZStack {
+            Color.black
+            picture(inset: inset)
+            if let frame {
+                PrompterReader(frame: frame, overlay: true)
+                    .frame(height: readerHeight)
+                    .frame(maxWidth: 780)
+                    .background(.black.opacity(solidOverlays ? 1 : 0.68), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false)
+            }
+            // Playback continues through countdowns and questions. Keep both visible.
+            if let n = director.countdown {
+                let diameter = min(170, max(1, remaining - 24))
+                Text("\(n)").font(.system(size: diameter * 0.82, weight: .semibold)).monospacedDigit()
+                    .frame(width: diameter, height: diameter)
+                    .background(.black.opacity(solidOverlays ? 1 : 0.7), in: Circle())
+                    .accessibilityLabel("Countdown \(n)")
+                    .padding(.top, inset)
+            } else if let question = director.ask {
+                direction(question, compact: remaining < 220).padding(.top, inset)
+            } else if !prompter.active, !ui.showingPrompter, ui.prompter, !director.directing, let shot = director.shot,
+                      !shot.line.isEmpty, camera.isReady {
+                VStack {
+                    Prompter(shot: shot, since: director.takeSince ?? camera.recordingSince)
+                    Spacer()
+                }.padding(12)
+            }
+        }
+    }
+
+    // Keep video full size. Connection controls and camera messages go below the reader.
+    @ViewBuilder private func picture(inset: CGFloat) -> some View {
         if hdmi.activeID == nil && !camera.isReady {
             CameraConnection(camera: camera, director: director, hdmi: hdmi)
+                .padding(.top, inset)
         } else if hdmi.activeID == nil && camera.usesTether && !camera.isPhone && camera.tether.transition != nil {
-            ProgressView().controlSize(.small)
+            ProgressView().controlSize(.small).padding(.top, inset)
         } else if hdmi.activeID == nil && camera.isPhone && camera.recording && camera.frames.stamp == nil {
             Text("Recording on the phone. If preview hasn’t started, it will connect after the take.")
-                .multilineTextAlignment(.center).padding()
+                .multilineTextAlignment(.center).padding().padding(.top, inset)
         } else if hdmi.activeID == nil && camera.recording && camera.pausesPreviewForTake {
             if !camera.recordingUnknown {
                 VStack(spacing: 8) {
                     Label("USB preview paused", systemImage: "pause.circle").font(.title2.bold())
                     Text("Preview resumes when the camera confirms the stop.").foregroundStyle(.secondary)
-                }.multilineTextAlignment(.center).padding()
+                }.multilineTextAlignment(.center).padding().padding(.top, inset)
             }
         } else if hdmi.activeID == nil && camera.usesTether && !camera.isPhone && camera.tether.applying {
-            ProgressView("Checking camera settings…")
+            ProgressView("Checking camera settings…").padding(.top, inset)
         } else if hdmi.activeID == nil && !camera.supportsPreview {
-            Text("USB preview unavailable. Choose an HDMI input in Monitor.").padding()
+            Text("USB preview unavailable. Choose an HDMI input in Monitor.").padding().padding(.top, inset)
         } else {
-            Viewer(frames: camera.frames, guides: ui.guides, portrait: ui.portrait, hdmi: hdmi.source)
+            Viewer(frames: camera.frames, guides: ui.guides, portrait: ui.portrait, hdmi: hdmi.source,
+                   messageInset: inset)
         }
     }
 
-    private func direction(_ prompt: String) -> some View {
-        VStack {
-            Spacer()
-            VStack(spacing: 12) {
+    private func direction(_ prompt: String, compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: compact ? 6 : 12) {
                 ScrollView {
-                    Text(prompt).font(.title.weight(.semibold)).multilineTextAlignment(.center)
+                    Text(prompt).font((compact ? Font.title3 : .title).weight(.semibold)).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxHeight: 130)
                 HStack {
                     Button("Done") { director.answer("Done") }.buttonStyle(.borderedProminent)
                     Button("I can’t do that") { director.answer("I can't do that") }
                     Button("Skip") { director.answer("Skip this one") }
-                }.controlSize(.large)
+                }.controlSize(compact ? .regular : .large)
                 HearingLine(d: director, l: director.listener, big: true)
-            }.padding(16).frame(maxWidth: 710).background(.black.opacity(solidOverlays ? 1 : 0.82), in: RoundedRectangle(cornerRadius: 16))
-        }.padding(12)
+            }.padding(compact ? 8 : 16).frame(maxWidth: 710).background(.black.opacity(solidOverlays ? 1 : 0.82), in: RoundedRectangle(cornerRadius: 16))
+        }.padding(compact ? 8 : 12)
     }
 }
 
@@ -183,6 +199,7 @@ struct Viewer: View {
     let guides: Bool
     let portrait: Bool
     let hdmi: HDMI.Source?
+    let messageInset: CGFloat
     @Environment(\.colorSchemeContrast) private var contrast
 
     static func portraitRect(in size: CGSize) -> CGRect {
@@ -227,15 +244,16 @@ struct Viewer: View {
                         .font(.title2.bold())
                     Text("Check the HDMI cable and camera output. In Monitor, rescan and select the input again.")
                         .frame(maxWidth: 400)
-                }.multilineTextAlignment(.center).padding()
+                }.multilineTextAlignment(.center).padding().padding(.top, messageInset)
             } else if hdmi == nil, case .phone = frames.stamp?.source {
                 Label("Preview interrupted. Check Wi-Fi and Blackmagic Camera.", systemImage: "wifi.exclamationmark")
-                    .multilineTextAlignment(.center).padding()
+                    .multilineTextAlignment(.center).padding().padding(.top, messageInset)
             } else if hdmi == nil, frames.stamp != nil {
                 Label("USB picture interrupted. Check the camera and cable.", systemImage: "cable.connector")
-                    .multilineTextAlignment(.center).padding()
+                    .multilineTextAlignment(.center).padding().padding(.top, messageInset)
             } else {
                 Label("Waiting for a picture…", systemImage: "display").foregroundStyle(.secondary)
+                    .padding(.top, messageInset)
             }
         }
     }
