@@ -132,11 +132,21 @@ enum Slot: String, CaseIterable, Identifiable {
 }
 
 @MainActor final class Sets: ObservableObject {
+    struct Replacement {
+        let slot: Slot
+        let previous: Recipe?
+        let recipe: Recipe
+        let image: CGImage?
+        let warnings: [String]
+    }
+
+    @Published var pending: Replacement?
     @Published private(set) var recipes: [String: Recipe] = [:]
     /// Bumped when a reference picture is saved, so the cards reload it.
     @Published var pictures = 0
     @Published var day = Slot.isDay(Date())
     private let store: URL?
+    private let pictureDirectory: URL
     private var writable = true
     @Published private(set) var problem: String?
     private struct Archive: Codable, Equatable {
@@ -144,7 +154,8 @@ enum Slot: String, CaseIterable, Identifiable {
         var recipes: [String: Recipe]
     }
 
-    init(directory: URL? = StudioStorage.directory, enabled: Bool = true) {
+    init(directory: URL? = StudioStorage.directory, enabled: Bool = true, pictureDirectory: URL = Grade.folder) {
+        self.pictureDirectory = pictureDirectory
         store = enabled ? directory?.appendingPathComponent("sets.v2.json") : nil
         guard let store, let directory else { return }
         let legacy = directory.appendingPathComponent("sets.json")
@@ -176,19 +187,88 @@ enum Slot: String, CaseIterable, Identifiable {
             return (s.isDay ? Recipe.day : Recipe.night)[slots.firstIndex(of: s) ?? 0]
         }
         set {
-            guard writable else { return }
-            var copy = recipes
-            copy[s.rawValue] = newValue.portable
-            do { try save(copy); recipes = copy; problem = nil }
-            catch { problem = "Could not save the set. Check disk space and permissions." }
+            commit(s, recipe: newValue, image: nil)
         }
     }
+
+    func report(_ message: String) {
+        if writable { problem = message }
+    }
+
+    /// Hold the exact snapshot shown to the user until they confirm or cancel.
+    func request(_ slot: Slot, recipe: Recipe, image: CGImage? = nil, warnings: [String] = []) {
+        guard writable else { return }
+        let previous = recipes[slot.rawValue]
+        var messages = warnings
+        if let previous, !Recipe.all.contains(where: { $0.portable == previous }) {
+            if Recipe.all.contains(recipe) {
+                messages.append("The saved setup will be replaced with “\(recipe.name)”.")
+            } else {
+                messages += recipe.removals(from: previous)
+                if image == nil, store != nil,
+                   FileManager.default.fileExists(atPath: pictureURL(previous).path) {
+                    messages.append("No current preview. The saved picture will no longer appear with this set.")
+                }
+            }
+        }
+        if messages.isEmpty {
+            commit(slot, recipe: recipe, image: image)
+        } else {
+            pending = Replacement(slot: slot, previous: previous, recipe: recipe, image: image, warnings: messages)
+        }
+    }
+
+    func confirm(_ change: Replacement) {
+        pending = nil
+        guard recipes[change.slot.rawValue] == change.previous else {
+            report("The set changed. Check it before saving again.")
+            return
+        }
+        commit(change.slot, recipe: change.recipe, image: change.image)
+    }
+
+    private func pictureURL(_ recipe: Recipe) -> URL {
+        pictureDirectory.appendingPathComponent(recipe.picture.lastPathComponent)
+    }
+
+    /// Stage a new reference before changing the slot. A failed archive write
+    /// can then discard only this new picture and leave the old pair intact.
+    private func commit(_ slot: Slot, recipe: Recipe, image: CGImage?) {
+        guard writable else { return }
+        var updated = recipe.portable
+        var staged: URL?
+        if let image, store != nil {
+            updated.pictureID = UUID()
+            let url = pictureURL(updated)
+            do {
+                try FileManager.default.createDirectory(at: pictureDirectory, withIntermediateDirectories: true)
+                guard let jpeg = StudioJPEG.encode(image, width: 1920) else { throw CameraError("Cannot encode reference.") }
+                try jpeg.write(to: url, options: .withoutOverwriting)
+                staged = url
+            } catch {
+                report("Could not save the reference picture. The previous set is unchanged.")
+                return
+            }
+        }
+        var copy = recipes
+        copy[slot.rawValue] = updated
+        do {
+            try save(copy)
+            recipes = copy
+            problem = nil
+            if staged != nil { pictures += 1 }
+        } catch {
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            report("Could not save the set. Check disk space and permissions.")
+        }
+    }
+
     func savePicture(_ i: CGImage, for r: Recipe) {
         guard store != nil, writable else { return }
         do {
-            try FileManager.default.createDirectory(at: Grade.folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: pictureDirectory, withIntermediateDirectories: true)
             guard let jpeg = StudioJPEG.encode(i, width: 1920) else { throw CameraError("Cannot encode reference.") }
-            try jpeg.write(to: r.picture, options: .atomic)
+            try jpeg.write(to: pictureURL(r), options: .atomic)
             pictures += 1
         } catch { problem = "Could not save the reference picture." }
     }
@@ -227,6 +307,18 @@ struct SetsRow: View {
                 }
             }
         }
+        .confirmationDialog("Save \(sets.pending?.slot.rawValue ?? "this set") with these changes?", isPresented: Binding(
+            get: { sets.pending != nil }, set: { if !$0 { sets.pending = nil } }
+        ), titleVisibility: .visible, presenting: sets.pending) { change in
+            Button(change.previous == nil ? "Save set" : "Replace set", role: .destructive) {
+                guard canSave else { return }
+                sets.confirm(change)
+                if sets.problem == nil { d.reportSetSaved(change.slot) }
+            }.disabled(!canSave)
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text(change.warnings.joined(separator: "\n"))
+        }
     }
 
     private func row(_ slot: Slot) -> some View {
@@ -250,7 +342,7 @@ struct SetsRow: View {
             Menu {
                 Menu("Choose a look for \(slot.rawValue)") {
                     ForEach(slot.isDay ? Recipe.day : Recipe.night, id: \.name) { option in
-                        Button(option.name + " – " + option.about) { sets[slot] = option }
+                        Button(option.name + " – " + option.about) { sets.request(slot, recipe: option) }
                     }
                 }.disabled(!canSave)
                 Button("Save current setup as \(slot.rawValue)") { d.save(to: slot) }.disabled(!canSave)

@@ -15,6 +15,7 @@ struct SceneDraft {
     var picture: CGImage?
     var keepPicture = false
     var warnings = [String]()
+    var removals = [String]()
 
     init(_ recipe: Recipe, id: UUID? = nil, includesGrade: Bool = true) {
         self.id = id
@@ -49,6 +50,30 @@ struct SceneDraft {
     }
 }
 
+extension Recipe {
+    /// A fresh snapshot can be incomplete even when the camera is connected.
+    func removals(from old: Recipe) -> [String] {
+        var messages = [String]()
+        let missing = old.camera.keys.filter { camera[$0] == nil }.sorted().map(sceneSettingTitle)
+        if !missing.isEmpty {
+            messages.append("Camera settings will be removed (\(missing.joined(separator: ", "))).")
+        }
+        for light in old.sceneLights {
+            guard let current = sceneLights.first(where: { $0.role == light.role }) else {
+                messages.append("\(light.role.capitalized) will be removed.")
+                continue
+            }
+            let kept = light.change.previousValues(in: current.change)
+            if (kept.power == nil) != (light.change.power == nil) ||
+                (kept.brightness == nil) != (light.change.brightness == nil) ||
+                (kept.colour == nil) != (light.change.colour == nil) {
+                messages.append("\(light.role.capitalized) has unavailable settings that will be removed.")
+            }
+        }
+        return messages
+    }
+}
+
 extension Director {
     func captureScene(replacing previous: NamedScene? = nil) throws -> SceneDraft {
         if let problem = lighting.profileProblem { throw CameraError(problem) }
@@ -68,6 +93,12 @@ extension Director {
         for role in missing.sorted() {
             messages.append("\(role.capitalized) omitted. Connect the light and confirm its reading first.")
         }
+        let unassigned = lighting.endpoints.filter { lighting.role(for: $0.id) == nil }.map(lighting.name)
+        if !unassigned.isEmpty {
+            let names = unassigned.prefix(3).joined(separator: ", ")
+            let more = unassigned.count > 3 ? " and \(unassigned.count - 3) more" : ""
+            messages.append("Unassigned lights omitted (\(names)\(more)). Assign roles in Lights to include them.")
+        }
         var draft = SceneDraft(snapshot, id: previous?.id)
         draft.picture = frames.graded
         if let previous {
@@ -76,26 +107,16 @@ extension Director {
             let old = previous.recipe
             draft.includesGrade = previous.includesGrade
             draft.cameraKeys.formIntersection(old.camera.keys)
-            for key in old.camera.keys.sorted() where !draft.cameraKeys.contains(key) {
-                messages.append("\(sceneSettingTitle(key)) is unavailable and will be removed.")
-            }
+            draft.removals = snapshot.removals(from: old)
             draft.patches = [:]
             for light in old.sceneLights {
                 if let value = snapshot.sceneLights.first(where: { $0.role == light.role }) {
-                    let patch = light.change.previousValues(in: value.change)
-                    draft.patches[light.role] = patch
-                    if (patch.power == nil) != (light.change.power == nil) ||
-                        (patch.brightness == nil) != (light.change.brightness == nil) ||
-                        (patch.colour == nil) != (light.change.colour == nil) {
-                        messages.append("\(light.role.capitalized) has unavailable settings that will be removed.")
-                    }
+                    draft.patches[light.role] = light.change.previousValues(in: value.change)
                     if !light.required { draft.required.remove(light.role) }
-                } else {
-                    messages.append("\(light.role.capitalized) will be removed from this scene.")
                 }
             }
         }
-        draft.warnings = messages
+        draft.warnings = messages + draft.removals
         return draft
     }
 }

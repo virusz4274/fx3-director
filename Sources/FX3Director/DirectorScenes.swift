@@ -149,17 +149,24 @@ extension Director {
     }
 
     func save(to slot: Slot) {
-        guard !editsLocked, !camera.demo || !persists else { return }
-        let image = frames.graded
-        var recipe = currentRecipe(name: "My \(slot.rawValue)")
-        guard image != nil || camera.isReady || !recipe.sceneLights.isEmpty else {
-            say(.problem, "Connect a camera or assign a light before saving.")
-            return
+        do {
+            var draft = try captureScene()
+            draft.name = "My \(slot.rawValue)"
+            var recipe = draft.recipe
+            guard draft.picture != nil || !recipe.camera.isEmpty || !recipe.sceneLights.isEmpty else {
+                throw CameraError(draft.warnings.first ?? "Connect a camera or assign a light before saving.")
+            }
+            // Reserve a unique path for a later reference even without a preview.
+            if draft.picture == nil { recipe.pictureID = UUID() }
+            sets.request(slot, recipe: recipe, image: draft.picture, warnings: draft.warnings)
+            if sets.problem == nil && sets.pending == nil { reportSetSaved(slot) }
+        } catch {
+            sets.report(error.localizedDescription)
+            say(.problem, error.localizedDescription)
         }
-        recipe.pictureID = UUID()
-        sets[slot] = recipe
-        guard sets.problem == nil else { return }
-        if let image { sets.savePicture(image, for: recipe) }
-        if sets.problem == nil { say(.change, "Saved as \(slot.rawValue).") }
+    }
+
+    func reportSetSaved(_ slot: Slot) {
+        say(.change, persists ? "Saved as \(slot.rawValue)." : "Saved as \(slot.rawValue) for this demo only.")
     }
 }

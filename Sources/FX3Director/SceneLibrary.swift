@@ -181,9 +181,14 @@ struct NamedScene: Identifiable, Codable, Equatable {
     func exportScene(_ id: UUID, to url: URL) throws {
         let scene = try find(id), recipe = scene.recipe
         guard url.isFileURL else { throw CameraError("Choose a JSON file for the shared scene.") }
-        if let store, url.deletingLastPathComponent().resolvingSymlinksInPath() == store.deletingLastPathComponent().resolvingSymlinksInPath(),
-           [store.lastPathComponent, "sets.v2.json", "sets.json"].contains(url.lastPathComponent.lowercased()) {
-            throw CameraError("Choose a file outside the saved scenes and sets.")
+        let directory = (store?.deletingLastPathComponent() ?? StudioStorage.directory).resolvingSymlinksInPath()
+        let target = url.resolvingSymlinksInPath()
+        let parent = target.deletingLastPathComponent()
+        let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json"]
+        if (parent.path == directory.path && reserved.contains(target.lastPathComponent.lowercased())) ||
+            (parent.deletingLastPathComponent().path == directory.path &&
+             ["takes", "scene images"].contains(parent.lastPathComponent.lowercased())) {
+            throw CameraError("Choose a separate file for export to protect saved studio data.")
         }
         let profile = CameraSource.allCases.first { source in
             if let id = recipe.cameraProfile { return id == source.id }

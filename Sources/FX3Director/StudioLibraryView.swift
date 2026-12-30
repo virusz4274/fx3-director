@@ -16,6 +16,7 @@ import UniformTypeIdentifiers
     @Published var newName = ""
     @Published var renaming = false
     @Published var deleting = false
+    @Published var confirmingUpdate = false
     @Published var revision = 0
 
     // Two consecutive new scenes both have a nil scene ID. Give each edit
@@ -268,13 +269,26 @@ import UniformTypeIdentifiers
                 if draft.wrappedValue.empty { Text("Select a setting to save.").foregroundStyle(.secondary) }
                 Button(draft.wrappedValue.id == nil ? "Save scene" : "Update scene") {
                     guard let item = ui.editing else { return }
-                    ui.attempt {
-                        ui.choose(try library.save(id: item.id, recipe: item.recipe, includesGrade: item.includesGrade,
-                                                   picture: item.keepPicture ? item.picture : nil))
-                        ui.tell("Scene saved.")
-                    }
+                    if item.removals.isEmpty { saveScene(item) }
+                    else { ui.confirmingUpdate = true }
                 }.disabled(locked || draft.wrappedValue.empty).buttonStyle(.borderedProminent)
+                .confirmationDialog("Update the scene without unavailable settings?", isPresented: $ui.confirmingUpdate,
+                                    titleVisibility: .visible, presenting: ui.editing) { item in
+                    Button("Update scene", role: .destructive) { saveScene(item) }.disabled(locked)
+                    Button("Cancel", role: .cancel) {}
+                } message: { item in
+                    Text(item.removals.joined(separator: "\n"))
+                }
             }
+        }
+    }
+
+    private func saveScene(_ item: SceneDraft) {
+        guard !locked, !item.empty else { return }
+        ui.attempt {
+            ui.choose(try library.save(id: item.id, recipe: item.recipe, includesGrade: item.includesGrade,
+                                       picture: item.keepPicture ? item.picture : nil))
+            ui.tell("Scene saved.")
         }
     }
 

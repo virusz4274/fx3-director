@@ -23,6 +23,8 @@ Use **Manage** to rename, duplicate, export or delete a scene. **Edit included s
 
 **Copy from slot** copies the settings from a Day or Night slot. The eight slots and their existing pictures stay separate. For immediate recall, open **Studio → Quick sets**, choose **Day** or **Night** and click **Apply** beside a set. Its ellipsis menu lets you choose a different look or save the current setup to that slot. Named scenes use the review step.
 
+When the app warns that lights or settings will be left out, choose **Cancel** to keep the previous setup. Reconnect the equipment, assign missing roles in **Lights** and capture again. Updating a scene with unavailable settings asks for confirmation. Quick Sets also ask before dropping an existing reference picture or replacing a custom setup with a built-in look. If a new Quick Set picture or its archive fails to save, the previous pair stays in place.
+
 **Export…** saves a JSON file with the scene name, selected camera settings and model type, light roles and settings, and any included look. Check the name before sharing. Device assignments, local identifiers, pictures, AI permissions and notes stay on the Mac. **Import…** adds a new scene and resolves name collisions. It never applies settings. Profiles remain local so someone else's hardware cannot be assigned by an imported scene.
 
 The library lives in `~/Library/Application Support/FX3 Director/scenes.v1.json`, with optional JPEGs in `Scene Images`. Profiles live in app preferences. The app leaves unrecognised archives untouched. Launching with `--demo` uses a temporary library and temporary profiles.

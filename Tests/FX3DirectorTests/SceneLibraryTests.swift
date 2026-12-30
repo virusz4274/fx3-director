@@ -100,6 +100,14 @@ private func sceneDirectory() throws -> URL {
     #expect(throws: CameraError.self) { try library.importScene(from: file) }
     #expect(throws: CameraError.self) { try library.exportScene(saved.id, to: archive) }
     #expect(throws: CameraError.self) { try library.exportScene(saved.id, to: directory.appendingPathComponent("sets.v2.json")) }
+    for path in ["script.json", "rig.json", "Takes/record.json", "Scene Images/reference.jpg"] {
+        let owned = directory.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: owned.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let marker = Data("keep".utf8)
+        try marker.write(to: owned)
+        #expect(throws: CameraError.self) { try library.exportScene(saved.id, to: owned) }
+        #expect(try Data(contentsOf: owned) == marker)
+    }
     #expect(library.scenes == [saved])
     #expect(try Data(contentsOf: archive) == original)
 }

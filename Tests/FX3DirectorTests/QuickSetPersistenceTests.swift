@@ -1,0 +1,93 @@
+import AppKit
+import StudioCore
+import Testing
+@testable import FX3Director
+
+private func personalSet() -> Recipe {
+    Recipe(name: "Desk", about: "", room: "", camera: ["iso": "400"], grade: .film, lights: [
+        .init(role: "key", change: .init(brightness: 40, colour: .white(4400))),
+        .init(role: "fill", change: .init(brightness: 12))
+    ])
+}
+
+@MainActor @Test func quickSetOmissionsWaitForConfirmationAcrossRestarts() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sets = Sets(directory: dir, pictureDirectory: dir)
+    let original = personalSet()
+    sets.request(.day1, recipe: original)
+    #expect(sets.pending == nil && sets[.day1] == original)
+    var incomplete = original
+    incomplete.camera = [:]
+    incomplete.lights = [.init(role: "key", change: .init(brightness: 30))]
+    sets.request(.day1, recipe: incomplete)
+    let change = try #require(sets.pending)
+    #expect(change.warnings.contains { $0.contains("ISO") })
+    #expect(change.warnings.contains { $0.contains("Key") })
+    #expect(change.warnings.contains { $0.contains("Fill") })
+    #expect(Sets(directory: dir)[.day1] == original)
+    sets.pending = nil
+    sets.request(.day1, recipe: Recipe.day[2])
+    #expect(sets.pending != nil && sets[.day1] == original)
+    sets.pending = nil
+    sets.request(.day1, recipe: incomplete)
+    sets.confirm(try #require(sets.pending))
+    #expect(Sets(directory: dir)[.day1] == incomplete)
+    sets.confirm(change)
+    #expect(sets.problem != nil && sets[.day1] == incomplete)
+}
+
+@MainActor @Test func quickSetPhotoAndArchiveFailuresLeavePreviousPairIntact() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pictures = dir.appendingPathComponent("Pictures")
+    let sets = Sets(directory: dir, pictureDirectory: pictures)
+    let context = try #require(CGContext(data: nil, width: 16, height: 12, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try #require(context.makeImage())
+    sets.request(.night1, recipe: personalSet(), image: image)
+    let original = sets[.night1]
+    let url = pictures.appendingPathComponent(original.picture.lastPathComponent)
+    let data = try Data(contentsOf: url)
+    #expect(original.pictureID != nil && NSImage(data: data) != nil)
+    var replacement = personalSet()
+    replacement.name = "New setup"
+    sets.request(.night1, recipe: replacement)
+    #expect(sets.pending?.warnings.contains { $0.contains("picture") } == true)
+    sets.pending = nil
+
+    let blocked = Sets(directory: dir, pictureDirectory: url)
+    blocked.request(.night1, recipe: replacement, image: image)
+    #expect(blocked.problem != nil && blocked[.night1] == original)
+    #expect(Sets(directory: dir)[.night1] == original)
+    replacement.adjust = Adjust(contrast: .nan)
+    sets.request(.night1, recipe: replacement, image: image)
+    #expect(sets.problem != nil && sets[.night1] == original)
+    #expect(Sets(directory: dir)[.night1] == original)
+    #expect(try Data(contentsOf: url) == data)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: pictures.path) == [url.lastPathComponent])
+}
+
+@MainActor @Test func sceneAndQuickSetCaptureIdentifyUnassignedAndDisconnectedLights() async throws {
+    let frames = FrameStore()
+    let d = Director(camera: Camera(frames: frames, simulatedOnly: true), frames: frames)
+    defer { d.lighting.shutdown() }
+    await d.lighting.prepareDemoLights()
+    let key = try #require(d.lighting.endpoints.first)
+    d.lighting.bind("key", to: key.id)
+    let draft = try d.captureScene()
+    #expect(draft.warnings.contains { $0.contains("Backlight") && $0.contains("Assign roles") })
+    d.save(to: .day1)
+    let change = try #require(d.sets.pending)
+    #expect(change.warnings == draft.warnings && d.sets.recipes.isEmpty)
+    d.sets.confirm(change)
+    #expect(d.sets[.day1].sceneLights.map(\.role) == ["key"])
+    let saved = d.sets[.day1]
+    let scene = try d.sceneLibrary.save(recipe: saved, includesGrade: true)
+    d.lighting.ledlyd.disconnectAll()
+    let update = try d.captureScene(replacing: scene)
+    #expect(update.removals.contains { $0.contains("Key") })
+    #expect(update.warnings.contains { $0.contains("Connect the light") })
+    d.save(to: .day1)
+    #expect(d.sets.problem != nil && d.sets[.day1] == saved)
+}
