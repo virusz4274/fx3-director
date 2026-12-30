@@ -67,6 +67,13 @@ private func movieTime(_ value: String) -> Data {
     let zero = MovieWire.zero, running = MovieWire.running
     do {
         let wire = MovieWire()
+        wire.before = Array(repeating: zero, count: 6) + [running]
+        let observed = try? await wire.movie.reconcile()
+        check("Reconnection waits out a delayed camera timer without arming any gesture",
+              observed == 1 && wire.arms.isEmpty && wire.triggers.isEmpty && wire.descriptorReads == 0 && !wire.unexpected)
+    }
+    do {
+        let wire = MovieWire()
         let supported = try? await wire.movie.available()
         wire.before = [movieTime("01:02:03")]
         let elapsed = try? await wire.movie.elapsed()

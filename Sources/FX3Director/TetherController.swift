@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Combine
+import StudioCore
 
 @MainActor final class DemoTetherCamera: TetherCamera, CameraStream {
     var preview: (any CameraStream)? { self }
@@ -59,8 +60,9 @@ import Combine
     private var since = ContinuousClock.now
     private var count = 0
 
-    func push(_ frame: CGImage) {
-        stamp = .now
+    func push(_ frame: CGImage, captured: ContinuousClock.Instant = .now) {
+        guard captured.duration(to: .now) < .seconds(2) else { return }
+        stamp = captured
         if image == nil { since = stamp }
         count += 1
         let elapsed = since.duration(to: stamp)
@@ -90,7 +92,12 @@ import Combine
     @Published private(set) var demo = false
     @Published private(set) var applying = false
     @Published private(set) var recordingSince: Date?
+    @Published private(set) var recordingUnknown = false
     @Published private(set) var canRecord = false
+    private(set) var sessionID = UUID()
+    private(set) var localIdentity: String?
+    private(set) var name = "USB camera"
+    private var previewGeneration = UUID()
     @Published private(set) var supportsPreview = false
     @Published private(set) var wantsPreview = false
     @Published private(set) var transition: String?
@@ -115,22 +122,25 @@ import Combine
     private var result: CheckedContinuation<Void, Error>?
 
     func connect(_ model: TetherModel, demo: Bool, preview: Bool = true) {
-        guard phase == .idle else { return }
+        guard phase == .idle, !(demo && recordingUnknown) else { return }
+        sessionID = UUID()
+        name = model.name
         self.demo = demo
         problem = nil
         wantsPreview = preview
         phase = .connecting
         let camera = demo ? DemoTetherCamera() : model.make()
-        session = Task { await run(camera) }
+        session = Task { await run(camera, model: model) }
     }
 
     func requestPreview(_ wanted: Bool) {
+        if wantsPreview != wanted { previewGeneration = UUID() }
         wantsPreview = wanted
         if !wanted { frames.clear() }
     }
 
     func set(_ field: CameraReadout, to target: String) async throws -> String {
-        guard recordingSince == nil, values.contains(field), field.choices.contains(target) else {
+        guard !recordingUnknown, recordingSince == nil, values.contains(field), field.choices.contains(target) else {
             throw TetherError("The camera changed or locked this setting.")
         }
         try await submit(.setting(field, target))
@@ -138,7 +148,7 @@ import Combine
     }
 
     func record(_ start: Bool) async throws {
-        guard canRecord, start == (recordingSince == nil) else {
+        guard canRecord, !recordingUnknown, start == (recordingSince == nil) else {
             throw TetherError("Check recording on the camera.")
         }
         guard start else { try await submit(.stop); return }
@@ -184,15 +194,32 @@ import Combine
         await session?.value
     }
 
-    private func updateTimer(_ movie: any CameraMovie) async throws {
-        let seconds = try await movie.elapsed()
+    private func updateTimer(_ observer: any CameraMovieObserver, opening: Bool = false) async throws {
+        var seconds: Int
+        do {
+            seconds = opening ? try await observer.reconcile() : try await observer.elapsed()
+            if seconds == 0, recordingSince != nil { seconds = try await observer.reconcile() }
+            guard seconds >= 0 else { throw TetherError("Invalid movie timer.") }
+        } catch {
+            recordingUnknown = true
+            throw error
+        }
+        recordingUnknown = false
         if seconds > 0 {
             if recordingSince == nil { recordingSince = Date().addingTimeInterval(-Double(seconds)) }
         } else if recordingSince != nil { recordingSince = nil }
     }
 
-    private func execute(_ request: Request, on camera: any TetherCamera) async throws {
-        guard camera.preview?.active != true else { throw TetherError("Stop USB preview first.") }
+    private func pausePreview(for request: Request, model: TetherModel) -> Bool {
+        switch request {
+        case .setting: return model.pausesPreviewForEdits
+        case .start, .stop: return model.pausesPreviewForTake
+        }
+    }
+
+    private func execute(_ request: Request, on camera: any TetherCamera, model: TetherModel) async throws {
+        guard !recordingUnknown, camera.preview?.active != true || !pausePreview(for: request, model: model)
+        else { throw TetherError("Check recording and stop USB preview first.") }
         switch request {
         case .setting(let field, let target):
             guard recordingSince == nil, values.contains(field) else { throw TetherError("Check the current setting.") }
@@ -212,21 +239,34 @@ import Combine
         }
     }
 
-    private func run(_ camera: any TetherCamera) async {
+    private func run(_ camera: any TetherCamera, model: TetherModel) async {
+        var lease: USBCameraLease?
         do {
             guard phase == .connecting else { throw CancellationError() }
+            if model.usesUSB, !demo {
+                lease = try USBCameraLease(device: DeviceID(sessionID.uuidString))
+            }
             try await camera.open()
+            localIdentity = camera.localIdentity
             let stream = camera.preview
             supportsPreview = stream != nil
+            // Status comes before settings, preview and even the control descriptor.
+            // Some bodies can observe a movie without accepting movie commands.
+            if let observer = camera.observation {
+                recordingUnknown = true
+                try await updateTimer(observer, opening: true)
+            } else if recordingUnknown {
+                throw TetherError("The camera could not verify the previous take.")
+            }
+            guard phase == .connecting else { throw CancellationError() }
             if let movie = camera.movie {
                 canRecord = (try? await movie.available()) == true
-                try await updateTimer(movie)
             }
             var refresh = ContinuousClock.now
             var timer = ContinuousClock.now
             while phase != .closing {
-                // This body cannot reliably stop a movie while USB preview is active.
-                if let stream, stream.active, !wantsPreview || pending != nil || recordingSince != nil {
+                let mustPause = pending.map { pausePreview(for: $0, model: model) } ?? false
+                if let stream, stream.active, !wantsPreview || mustPause || (recordingSince != nil && model.pausesPreviewForTake) {
                     frames.clear()
                     try await stream.stop()
                     if phase == .closing { break }
@@ -235,34 +275,40 @@ import Combine
                     pending = nil
                     refresh = .now
                     do {
-                        try await execute(request, on: camera)
-                        if case .setting = request { refresh = .now + .seconds(1) }
+                        try await execute(request, on: camera, model: model)
+                        if case .setting = request { refresh = .now + model.refreshInterval }
                         complete()
                     } catch is CancellationError {
                         complete(CancellationError())
                     } catch {
-                        complete(error)
-                        guard case .setting = request else { throw error }
+                        if case .setting = request { complete(error) }
+                        else {
+                            recordingUnknown = true
+                            complete(error)
+                            throw error
+                        }
                     }
                     timer = .now
                     continue
                 }
-                if let movie = camera.movie, ContinuousClock.now >= timer {
-                    try await updateTimer(movie)
+                if let observer = camera.observation, ContinuousClock.now >= timer {
+                    try await updateTimer(observer)
                     timer = .now + .milliseconds(350)
                     if phase == .closing || pending != nil { continue }
                 }
                 if recordingSince != nil {
                     if phase == .connecting { phase = .ready }
-                    try await Task.sleep(for: .milliseconds(50))
-                    continue
+                    if model.pausesPreviewForTake || !wantsPreview || stream == nil {
+                        try await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
                 }
-                if ContinuousClock.now >= refresh {
+                if recordingSince == nil, ContinuousClock.now >= refresh {
                     let latest = try await camera.readings()
                     guard phase != .closing else { break }
                     if values != latest { values = latest }
                     if phase == .connecting { phase = .ready }
-                    refresh = .now + .seconds(1)
+                    refresh = .now + model.refreshInterval
                 }
                 guard pending == nil else { continue }
                 if let stream, wantsPreview {
@@ -270,22 +316,34 @@ import Combine
                         try await stream.start()
                         continue
                     }
+                    let generation = previewGeneration
+                    let captured = ContinuousClock.now
                     if let frame = try await stream.next() {
-                        if phase == .ready, wantsPreview { frames.push(frame) }
+                        if phase == .ready, wantsPreview, generation == previewGeneration {
+                            frames.push(frame, captured: captured)
+                        }
                     } else { try await Task.sleep(for: .milliseconds(4)) }
                 } else { try await Task.sleep(for: .milliseconds(60)) }
             }
         } catch is CancellationError {} catch {
             problem = error.localizedDescription + " Check recording on the camera before reconnecting."
         }
+        if recordingSince != nil { recordingUnknown = true }
         phase = .closing
         if result != nil { complete(TetherError(problem ?? "Camera disconnected.")) }
         frames.clear()
         wantsPreview = false
         supportsPreview = false
         do { try await camera.preview?.stop() } catch { problem = problem ?? error.localizedDescription }
-        do { try await camera.close() } catch { problem = problem ?? error.localizedDescription }
+        do {
+            try await camera.close()
+            lease?.release()
+        } catch {
+            problem = error.localizedDescription + " USB ownership could not be verified. Check the camera before restarting."
+        }
         recordingSince = nil
+        localIdentity = nil
+        sessionID = UUID()
         canRecord = false
         values = []
         demo = false

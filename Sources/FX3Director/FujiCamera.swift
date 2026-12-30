@@ -114,12 +114,14 @@ enum FujiField: UInt16, CaseIterable {
 extension TetherModel {
     static let xS20 = TetherModel(name: "Fujifilm X-S20", setup:
         "Select USB Tether Shooting Auto and turn the dial to the movie icon. Connect the USB cable and leave the camera in movie standby. Requires firmware 3.30.",
-        make: { FujiCamera() })
+        make: { FujiCamera() }, usesUSB: true)
 }
 
 @MainActor final class FujiCamera: TetherCamera {
     private let usb: any TetherConnection
+    var localIdentity: String? { usb.localIdentity }
     private var body: FujiBody?
+    private(set) var observation: (any CameraMovieObserver)?
     private(set) var movie: (any CameraMovie)?
     private(set) var preview: (any CameraStream)?
 
@@ -131,6 +133,7 @@ extension TetherModel {
         do {
             let verified = try FujiBody(await usb.send(0x1001).data)
             body = verified
+            if verified.hasStandbyChecks { observation = FujiMovie(usb: usb) }
             if verified.canWrite, verified.operations.isSuperset(of: [0x1004, 0x1007, 0x100E]),
                verified.properties.isSuperset(of: [0xD208, 0xD285]) {
                 movie = FujiMovie(usb: usb)
@@ -191,7 +194,7 @@ extension TetherModel {
 
     func close() async throws {
         body = nil
-        defer { preview = nil; movie = nil }
+        defer { preview = nil; movie = nil; observation = nil }
         do { try await preview?.stop() }
         catch {
             try? await usb.close()

@@ -48,12 +48,15 @@ import Foundation
     }
 
     // On this body, a new movie can report zero for about 1.5 seconds.
-    private func stableStandby() async throws -> Bool {
+    /// Reopening USB does not imply that a take ended. The camera's mode flag
+    /// stays unchanged during a movie and a single zero may be a delayed start.
+    func reconcile() async throws -> Int {
         for sample in 0...8 {
             if sample > 0 { try await Task.sleep(for: interval) }
-            if try await elapsed() > 0 { return false }
+            let seconds = try await elapsed()
+            if seconds > 0 { return seconds }
         }
-        return true
+        return 0
     }
 
     // This is the only path to InitiateCapture. Never trigger with a still
@@ -76,7 +79,7 @@ import Foundation
 
     func start() async throws -> Int {
         try Task.checkCancellation()
-        guard try await stableStandby() else { throw TetherError("The camera’s movie timer is already running.") }
+        guard try await reconcile() == 0 else { throw TetherError("The camera’s movie timer is already running.") }
         guard try await seconds(0xD285) > 0 else { throw TetherError("No movie time remaining. Check the memory card.") }
         guard try await available() else { throw TetherError("Movie controls are unavailable on this camera.") }
         try await FujiPreview.checkIdle(usb)
@@ -98,7 +101,7 @@ import Foundation
         try await Task { @MainActor in
             // A manual stop may have finished while a request was queued.
             do {
-                if try await stableStandby() { return }
+                if try await reconcile() == 0 { return }
             } catch { throw Self.unconfirmedStop }
             try await stopAndVerify()
         }.value

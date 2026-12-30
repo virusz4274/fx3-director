@@ -5,13 +5,14 @@ import Foundation
 /// Only the FX3 needs the measured S-Cinetone HDMI-to-USB match. Keep the
 /// exported LUTs separate so OBS cannot reuse a table from the other body.
 enum CameraColour: Sendable {
-    case sony, fuji
+    case sony, fuji, neutral
 
     var needsHDMIMatch: Bool { self == .sony }
     var looksFolder: URL {
         switch self {
         case .sony: return Grade.folder
         case .fuji: return Grade.folder.appendingPathComponent("Fujifilm")
+        case .neutral: return Grade.folder.appendingPathComponent("Neutral")
         }
     }
 }

@@ -1,34 +1,24 @@
 import Foundation
 import Combine
+import StudioCore
 
-enum CameraSource: String, CaseIterable {
-    case sony = "Sony FX3"
-    case fuji = "Fujifilm X-S20"
-}
-
-extension Setting {
-    /// The Director speaks in setting names. Drivers own wire IDs and labels.
-    var tetherID: String {
-        switch self {
-        case .mode: return "program"
-        case .profile: return "filmSimulation"
-        case .iris: return "aperture"
-        case .wb: return "whiteBalance"
-        default: return rawValue
-        }
-    }
-}
-
-/// One camera owns the main viewer and every manual, voice or Director action.
-@MainActor final class Camera: ObservableObject {
+/// Compatibility facade. All writes, including menu actions, go through the
+/// same capability validation before the driver checks the live hardware.
+@MainActor final class Camera: ObservableObject, CameraWriter {
     @Published private(set) var source = CameraSource.sony
     @Published private(set) var switching = false
+    @Published private var writing = false
     private let sony: SonyCamera
     let tether = TetherController()
     let frames: FrameStore
     private var observers = Set<AnyCancellable>()
     private var autoDetect = true
-    private let simulatedOnly: Bool
+    let simulatedOnly: Bool
+    private var driver: any StudioCameraAdapter { usesTether ? tether : sony }
+    private var priorControls: [CameraReadout] = []
+    private var revision: UInt64 = 0
+    private var lastSession: UUID?
+    private var generation: UInt64 = 0
 
     init(frames: FrameStore, simulatedOnly: Bool = false) {
         self.frames = frames
@@ -37,11 +27,12 @@ extension Setting {
         sony.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         tether.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         tether.frames.onChange = { [weak self] frame in
-            guard let self, isFuji, wantsLiveView else { return }
-            if let frame { frames.push(frame) } else { frames.clear() }
+            guard let self, usesTether, wantsLiveView else { return }
+            if let frame { frames.push(frame, source: .usb(sessionID), captured: tether.frames.stamp) }
+            else { frames.clear() }
         }
         sony.onFuji = { [weak self] in
-            guard let self, autoDetect, !switching, !isFuji, !sony.demo, !sony.isReady, wantsLiveView else { return }
+            guard let self, autoDetect, !switching, !usesTether, !sony.demo, !sony.isReady, wantsLiveView else { return }
             onDetected?()
         }
     }
@@ -52,145 +43,218 @@ extension Setting {
         set { sony.onFirstScan = newValue }
     }
     var isFuji: Bool { source == .fuji }
-    var demo: Bool { isFuji ? tether.demo : sony.demo }
-    var busy: Bool { switching || tether.applying || tether.phase == .closing }
-    var props: [UInt16: SonyProp] { isFuji ? [:] : sony.props }
+    var usesTether: Bool { source.model != nil }
+    var prefersOBS: Bool { source.prefersOBS }
+    var kelvinHint: String? { usesTether || !isReady ? nil : "any 100K step from 2500K to 9900K (select Kelvin white balance first)" }
+    var pausesPreviewForTake: Bool { source.model?.pausesPreviewForTake == true }
+    var supportsDemo: Bool { source.supportsDemo }
+    var supportsPreview: Bool { driver.supportsPreview }
+    var sessionID: UUID { driver.sessionID }
+    var demo: Bool { driver.demo }
+    var busy: Bool { switching || writing || driver.busy }
+    var controlsLocked: Bool { busy || recording || recordingUnknown }
+    var props: [UInt16: SonyProp] { usesTether ? [:] : sony.props }
     var connecting: Bool { if case .connecting = link { return true }; return false }
     var isReady: Bool { if case .ready = link { return true }; return false }
-    var link: Link {
-        if switching { return .connecting(source.rawValue) }
-        if !isFuji { return sony.link }
-        switch tether.phase {
-        case .idle: return tether.problem.map(Link.problem) ?? .searching
-        case .ready: return .ready(demo ? "X-S20 demo" : source.rawValue)
-        case .closing: return .connecting("USB")
-        case .connecting: return .connecting(source.rawValue)
-        }
-    }
-
-    var recording: Bool { isFuji ? tether.recordingSince != nil : sony.recording }
-    var recordingSince: Date? { isFuji ? tether.recordingSince : sony.recordingSince }
-    var canRecord: Bool { isReady && (!isFuji || tether.canRecord) }
-    var battery: Int? {
-        if !isFuji { return sony.battery }
-        return row("battery").flatMap { Int($0.value.dropLast()) }
-    }
-    var minutesLeft: Int? {
-        if !isFuji { return sony.minutesLeft }
-        guard let raw = row("remaining")?.value else { return nil }
-        let parts = raw.split(separator: ":").compactMap { Int($0) }
-        return parts.count == 3 ? parts[0] * 60 + parts[1] : nil
-    }
+    var link: Link { switching ? .connecting(source.rawValue) : driver.link }
+    var recording: Bool { recordingSince != nil }
+    var recordingUnknown: Bool { driver.recordingUnknown }
+    var recordingSince: Date? { driver.recordingSince }
+    var canRecord: Bool { isReady && driver.canRecord && !recordingUnknown }
+    var battery: Int? { driver.battery }
+    var minutesLeft: Int? { driver.minutesLeft }
     var wantsLiveView = true {
-        didSet {
-            if isFuji { tether.requestPreview(wantsLiveView) }
-            else { sony.wantsLiveView = wantsLiveView }
+        didSet { driver.requestPreview(wantsLiveView) }
+    }
+
+    var settings: [CameraReadout] {
+        guard isReady else { return [] }
+        return driver.controlRows.map { value in
+            var field = value
+            field.session = sessionID
+            if recording || recordingUnknown { field.choices = [] }
+            return field
         }
     }
 
-    func row(_ id: String) -> CameraReadout? { tether.values.first { $0.id == id } }
-    var settings: [CameraReadout] {
-        if isFuji { return tether.values.filter { $0.id != "battery" && $0.id != "remaining" } }
-        return Setting.allCases.map { .init(id: $0.rawValue, title: $0.title, value: value($0), choices: options($0)) }
+    var settingRevision: UInt64 {
+        let current = settings
+        if sessionID != lastSession {
+            lastSession = sessionID
+            generation &+= 1
+        }
+        if current != priorControls {
+            priorControls = current
+            revision &+= 1
+        }
+        return revision
     }
 
-    func value(_ setting: Setting) -> String {
-        isFuji ? row(setting.tetherID)?.value ?? "—" : sony.value(setting)
+    var cameraSnapshot: CameraSnapshot {
+        let version = settingRevision
+        let device = DeviceID(driver.localIdentity ?? sessionID.uuidString)
+        let session = SessionID(device: device, generation: generation)
+        return CameraSnapshot(session: session, revision: version, fields: priorControls.map(\.descriptor),
+                              locked: !isReady || controlsLocked)
     }
 
-    func options(_ setting: Setting) -> [String] {
-        if !isFuji { return sony.options(setting) }
-        return recording ? [] : row(setting.tetherID)?.choices ?? []
+    func row(_ id: String) -> CameraReadout? {
+        if id == "battery" || id == "remaining" { return tether.values.first { $0.id == id } }
+        return settings.first { $0.id == id }
+    }
+    private func field(_ setting: Setting) -> CameraReadout? {
+        row(usesTether ? setting.tetherID : setting.rawValue)
+    }
+    func value(_ setting: Setting) -> String { field(setting)?.value ?? "—" }
+    func options(_ setting: Setting) -> [String] { field(setting)?.choices ?? [] }
+
+    @discardableResult func apply(_ edit: CameraEdit) async throws -> CameraOption {
+        try Task.checkCancellation()
+        try cameraSnapshot.validate(edit)
+        guard let field = driver.controlRows.first(where: { $0.key == edit.key }) else {
+            throw CameraCommandError.stale
+        }
+        let active = sessionID
+        writing = true
+        defer { writing = false }
+        let observed = try await driver.write(field, to: edit.target.token)
+        guard active == sessionID, isReady else { throw CameraCommandError.stale }
+        guard observed == edit.target.token,
+              driver.controlRows.first(where: { $0.key == edit.key })?.value == observed
+        else { throw CameraCommandError.unconfirmed }
+        return edit.target
     }
 
     func set(_ field: CameraReadout, to target: String) async throws -> String {
-        guard !busy, !recording, isReady, settings.contains(field), field.choices.contains(target) else {
+        guard !controlsLocked, isReady, settings.contains(field), field.choices.contains(target),
+              let option = field.option(target) else {
             throw CameraError("The setting changed or is unavailable. Choose again.")
         }
-        if isFuji { return try await tether.set(field, to: target) }
-        guard let key = Setting(rawValue: field.id) else { throw CameraError("Unknown camera setting.") }
-        return try await sony.set(key, to: target)
+        let edit = try cameraSnapshot.request(key: field.key, value: option.value)
+        return try await apply(edit).token
     }
 
-    @discardableResult func set(_ s: Setting, to wanted: String) async throws -> String {
-        guard !switching else { throw CameraError("Wait for the camera to connect.") }
-        if !isFuji { return try await sony.set(s, to: wanted) }
-        guard let field = row(s.tetherID) else { throw CameraError("This camera does not support \(s.title).") }
-        guard let target = compatible(wanted, with: field) else {
-            throw CameraError("\(field.title) \(wanted) is unavailable on the X-S20.")
+    func exactTarget(_ setting: Setting, value: String) -> String? {
+        guard !controlsLocked, var current = field(setting) else { return nil }
+        if !usesTether, setting == .kelvin, self.value(.wb) != "Kelvin", options(.wb).contains("Kelvin"),
+           let descriptor = sony.props[setting.code] {
+            current.choices = descriptor.options.map(setting.label)
         }
-        if target == field.value { return target }
-        return try await set(field, to: target)
+        return compatible(value, with: current)
     }
 
-    /// Normalize units in existing recipes. Never round to an unrequested choice.
+    @discardableResult func setExact(_ setting: Setting, to wanted: String) async throws -> String {
+        if !usesTether, setting == .kelvin, value(.wb) == "Kelvin" {
+            // On the FX3 the white-balance change can be visible one property
+            // poll before the temperature descriptor becomes writable.
+            let active = sessionID
+            for _ in 0..<10 where options(.kelvin).isEmpty {
+                try await Task.sleep(for: .milliseconds(150))
+                guard active == sessionID, isReady, !controlsLocked, value(.wb) == "Kelvin"
+                else { throw CameraCommandError.stale }
+            }
+        }
+        guard let current = field(setting), let target = exactTarget(setting, value: wanted) else {
+            throw CameraError("\(setting.title) is locked or unavailable on this camera.")
+        }
+        if target == current.value { return target }
+        return try await set(current, to: target)
+    }
+
+    /// Compatibility for original Sony recipes that specify temperature without
+    /// white balance. Resolve the prerequisite first and refresh its descriptor.
+    @discardableResult func set(_ setting: Setting, to wanted: String) async throws -> String {
+        if !usesTether, setting == .kelvin, value(.wb) != "Kelvin" {
+            guard let property = sony.props[setting.code],
+                  property.options.contains(where: { setting.label($0) == wanted.replacingOccurrences(of: " K", with: "K") })
+            else { throw CameraError("The requested temperature is unavailable.") }
+            try await setExact(.wb, to: "Kelvin")
+        }
+        return try await setExact(setting, to: wanted)
+    }
+
     func compatible(_ wanted: String, with field: CameraReadout) -> String? {
         func canonical(_ text: String) -> String {
             switch field.id {
-            case "shutter": return text.replacingOccurrences(of: " s", with: "")
+            case "shutter": return text.hasSuffix(" s") ? String(text.dropLast(2)) : text
             case "kelvin": return text.replacingOccurrences(of: " K", with: "K")
             default: return text
             }
         }
-        return field.choices.first { canonical($0) == canonical(wanted) }
+        let options = field.choices.filter { canonical($0) == canonical(wanted) }
+        return options.count == 1 ? options[0] : nil
     }
 
     func select(_ next: CameraSource, demo: Bool = false, connect: Bool = true) async {
-        guard !busy, !recording else { return }
+        guard !controlsLocked, !((demo || simulatedOnly) && !next.supportsDemo) else { return }
         autoDetect = false
         switching = true
-        if isFuji { await tether.shutdown() } else { sony.suspend() }
+        await driver.drain()
         frames.clear()
+        guard !recordingUnknown, !Task.isCancelled else { switching = false; return }
         source = next
-        frames.colour = isFuji ? .fuji : .sony
+        frames.colour = next.colour
         wantsLiveView = true
         switching = false
         guard connect else { return }
         if demo || simulatedOnly { startDemo() } else { start() }
     }
 
+    /// Passive discovery never sends a command or opens a Sony control session.
+    func discover() {
+        guard !switching, !simulatedOnly, !usesTether, !demo, !isReady else { return }
+        sony.start(open: false)
+    }
+
     func start() {
         guard !switching else { return }
         if simulatedOnly { startDemo(); return }
-        if isFuji { tether.connect(.xS20, demo: false, preview: wantsLiveView) }
+        if let model = source.model { tether.connect(model, demo: false, preview: wantsLiveView) }
         else { sony.start() }
     }
 
     func startDemo() {
-        if isFuji { tether.connect(.xS20, demo: true, preview: wantsLiveView) }
+        guard supportsDemo, !controlsLocked else { return }
+        if let model = source.model { tether.connect(model, demo: true, preview: wantsLiveView) }
         else { sony.startDemo() }
     }
 
     func reconnect() {
         guard !busy, !recording, !simulatedOnly else { return }
-        if isFuji || link == .searching { start() } else { sony.reconnect() }
+        if usesTether || link == .searching { start() } else { sony.reconnect() }
     }
 
     func disconnect() {
         guard !busy, !recording else { return }
         autoDetect = false
-        if isFuji { tether.disconnect() } else { sony.suspend() }
+        driver.disconnect()
         if wantsLiveView { frames.clear() }
     }
 
     func shutdown() {
-        if isFuji { tether.disconnect() } else { sony.shutdown() }
+        if usesTether { tether.disconnect() } else { sony.shutdown() }
     }
 
     func finish() async {
         // macOS can invalidate the open PTP session when either device
         // browser stops. Drain preview and close its session first.
         await tether.shutdown()
+        await sony.drain()
         sony.shutdown()
+        frames.clear()
     }
 
     func startRecording() async throws {
-        guard canRecord, !busy else { throw CameraError("Camera recording is unavailable. Check the camera.") }
-        if isFuji { try await tether.record(true) } else { try await sony.startRecording() }
+        guard canRecord, !controlsLocked else { throw CameraError("Camera recording is unavailable. Check the camera.") }
+        try await driver.beginTake()
     }
+
     func stopRecording() async throws {
-        if isFuji {
-            if recording { try await tether.record(false) }
-        } else { try await sony.stopRecording() }
+        guard recording else {
+            if recordingUnknown { throw CameraError("Check recording on the camera.") }
+            return
+        }
+        guard !busy, canRecord else { throw CameraError("Stop this take on the camera and check the indicator.") }
+        try await driver.endTake()
     }
 }

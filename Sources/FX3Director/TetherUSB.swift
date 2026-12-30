@@ -40,8 +40,13 @@ extension TetherTransport {
 }
 
 @MainActor protocol TetherConnection: TetherTransport {
+    var localIdentity: String? { get }
     func open() async throws
     func close() async throws
+}
+
+extension TetherConnection {
+    var localIdentity: String? { nil }
 }
 
 /// Keep local completion tokens separate from the transaction numbers on the wire.
@@ -75,6 +80,8 @@ struct TetherRequests {
     private static let discovery = ICDeviceBrowser()
     private var browser: ICDeviceBrowser { Self.discovery }
     private var camera: ICCameraDevice?
+    var localIdentity: String? { camera?.uuidString }
+    private var releaseUnconfirmed = false
     private var started = false
     private var opening: CheckedContinuation<Void, Error>?
     private var pending: CheckedContinuation<TetherReply, Error>?
@@ -182,6 +189,7 @@ struct TetherRequests {
     }
 
     func close() async throws {
+        guard !releaseUnconfirmed else { throw TetherError("USB closure was not confirmed.") }
         guard Self.owner === self else { return }
         guard closing == nil else { throw TetherError("The USB session is already closing.") }
         guard opening == nil, let camera, camera.hasOpenSession else {
@@ -203,6 +211,9 @@ struct TetherRequests {
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             // Never queue a second PTP command behind an unresponsive one.
+            if self.camera != nil && (self.pending != nil || self.closing != nil || self.opening != nil) {
+                self.releaseUnconfirmed = true
+            }
             if self.pending != nil, let camera = self.camera, camera.hasOpenSession {
                 camera.requestCloseSession(options: nil) { _ in }
             }

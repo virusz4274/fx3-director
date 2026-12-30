@@ -8,11 +8,20 @@ import CoreImage
     struct Source: Equatable {
         let id: String
         let colour: CameraColour
+        let calibration: CameraColour
         private let token = UUID()
 
-        @MainActor func deliver(_ image: CGImage, to frames: FrameStore, current: Source?) {
+        init(id: String, colour: CameraColour, matched: Bool = true) {
+            self.id = id
+            self.colour = colour
+            calibration = matched ? colour : .neutral
+        }
+
+        @MainActor func deliver(_ image: CGImage, to frames: FrameStore, current: Source?,
+                                captured: ContinuousClock.Instant = .now) {
             guard current == self, frames.colour == colour else { return }
-            frames.push(Grade.off.apply(image, hdmi: true, colour: colour))
+            frames.push(Grade.off.apply(image, hdmi: true, colour: calibration), source: .hdmi(token),
+                        captured: captured, calibration: calibration)
         }
     }
 
@@ -32,16 +41,28 @@ import CoreImage
     }
     func rescan() {
         devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .video, position: .unspecified).devices
+        if let activeID, !devices.contains(where: { $0.uniqueID == activeID }) {
+            stop()
+            error = "The capture input disconnected. Select it again after reconnecting."
+        }
     }
-    func use(_ d: AVCaptureDevice) async {
+    func use(_ d: AVCaptureDevice, cameraReady: Bool = false) async {
         stop()
         frames.clear()
-        let selection = Source(id: d.uniqueID, colour: frames.colour)
+        rescan()
+        guard d.isConnected, devices.filter({ $0.uniqueID == d.uniqueID }).count == 1 else {
+            error = "The selected capture input is unavailable."
+            return
+        }
+        // Manual viewing remains available on any connected capture input.
+        // Apply calibrated correction only for the verified rig route.
+        let bound = Rig.mine.card?.uniqueID
+        let selection = Source(id: d.uniqueID, colour: frames.colour, matched: cameraReady && bound == d.uniqueID)
         source = selection
         error = nil
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
         guard source == selection else { return }
-        guard frames.colour == selection.colour, !Task.isCancelled else { source = nil; return }
+        guard d.isConnected, frames.colour == selection.colour, !Task.isCancelled else { source = nil; return }
         guard allowed else {
             source = nil
             error = "Allow FX3 Director under System Settings > Privacy & Security > Camera."; return
@@ -49,9 +70,9 @@ import CoreImage
         do {
             let input = try AVCaptureDeviceInput(device: d)
             let session = AVCaptureSession()
-            let sink = Sink { [weak self] image in
+            let sink = Sink { [weak self] image, captured in
                 guard let self else { return }
-                selection.deliver(image, to: self.frames, current: self.source)
+                selection.deliver(image, to: self.frames, current: self.source, captured: captured)
             }
             let out = AVCaptureVideoDataOutput()
             out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -76,22 +97,28 @@ import CoreImage
     }
 
     private final class Sink: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-        let deliver: @MainActor @Sendable (CGImage) -> Void
-        init(deliver: @escaping @MainActor @Sendable (CGImage) -> Void) { self.deliver = deliver }
-        private let ctx = CIContext(); private var last = Date.distantPast
+        typealias Delivery = @MainActor @Sendable (CGImage, ContinuousClock.Instant) -> Void
+        let deliver: Delivery
+        init(deliver: @escaping Delivery) { self.deliver = deliver }
+        private let ctx = CIContext()
+        private var last: ContinuousClock.Instant?
+        private let capacity = DispatchSemaphore(value: 1)
         func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
-            guard Date().timeIntervalSince(last) > 0.03, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-            last = Date()
+            let captured = ContinuousClock.now
+            guard last.map({ $0.duration(to: captured) > .milliseconds(30) }) ?? true,
+                  let pb = CMSampleBufferGetImageBuffer(sb),
+                  capacity.wait(timeout: .now()) == .success else { return }
+            last = captured
             var i = CIImage(cvPixelBuffer: pb)
             let k = min(1, 1280 / i.extent.width)
             i = i.transformed(by: .init(scaleX: k, y: k))
             if let cg = ctx.createCGImage(i, from: i.extent) {
-                let stamp = last
-                DispatchQueue.main.async { [deliver] in
-                    guard Date().timeIntervalSince(stamp) < 2 else { return }
-                    deliver(cg)
+                DispatchQueue.main.async { [deliver, capacity] in
+                    defer { capacity.signal() }
+                    guard captured.duration(to: .now) < .seconds(2) else { return }
+                    deliver(cg, captured)
                 }
-            }
+            } else { capacity.signal() }
         }
     }
 }

@@ -4,8 +4,8 @@ import SwiftUI
 @MainActor final class TetherLifecycle: NSObject, NSApplicationDelegate {
     weak var camera: Camera?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let camera, camera.isFuji, camera.tether.phase != .idle else { return .terminateNow }
-        if camera.recording || camera.tether.transition != nil {
+        guard let camera else { return .terminateNow }
+        if camera.recording || camera.busy && camera.tether.phase != .closing {
             let alert = NSAlert()
             alert.messageText = "Check recording before quitting"
             alert.informativeText = "A camera recording or command is active. Stop the take before quitting FX3 Director."
@@ -66,19 +66,23 @@ struct CameraConnection: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connect your \(camera.source.rawValue)").font(.title2).bold()
             if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
-            if camera.isFuji {
-                Text(TetherModel.xS20.setup).lineSpacing(4)
+            if let model = camera.source.model {
+                Text(model.setup).lineSpacing(4)
                 Text("Close other tethering apps. Allow removable volume access if macOS asks.").foregroundStyle(.secondary)
             } else {
                 Text("Choose USB Remote Shooting (PC Remote) on the FX3 and connect a USB-C data cable. Close Imaging Edge and Photos.").lineSpacing(4)
             }
             if let e = hdmi.error { Text(e).foregroundStyle(.orange) }
             HStack {
-                Button(camera.isFuji ? "Connect in standby" : "Reconnect") { camera.reconnect() }
+                Button(camera.usesTether ? "Connect in standby" : "Connect") { camera.reconnect() }
                     .buttonStyle(.borderedProminent)
-                Button("Try demo") { camera.startDemo() }
-                Button(camera.isFuji ? "Use Sony FX3" : "Use Fujifilm X-S20") {
-                    director.select(camera.isFuji ? .sony : .fuji, hdmi: hdmi, connect: camera.isFuji)
+                if camera.supportsDemo {
+                    Button("Try demo") { camera.startDemo() }.disabled(camera.recordingUnknown)
+                }
+                ForEach(CameraSource.allCases.filter { $0 != camera.source }, id: \.id) { candidate in
+                    Button("Use " + candidate.rawValue) {
+                        director.select(candidate, hdmi: hdmi, connect: false)
+                    }.disabled(camera.recordingUnknown)
                 }
             }.disabled(camera.busy || camera.connecting || director.busy != nil || director.isRecording)
         }.frame(maxWidth: 450, alignment: .leading).padding(24)

@@ -1,5 +1,8 @@
 {
+  "version": 1,
   "captureCard": "",
+  "captureID": "",
+  "microphoneID": "",
   "microphone": "",
   "light": "In a large softbox on a stand, to the person's left, a little above eye level."
 }

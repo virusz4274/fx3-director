@@ -1,6 +1,7 @@
 import Foundation
 import ImageCaptureCore
 import AppKit
+import StudioCore
 
 enum Link: Equatable {
     case searching, connecting(String), ready(String), problem(String)
@@ -11,43 +12,33 @@ struct CameraError: LocalizedError {
     var errorDescription: String? { text }
 }
 
-/// Newest picture, kept apart from Camera so 20 fps updates don't redraw the whole window.
-@MainActor final class FrameStore: ObservableObject {
-    @Published var image: CGImage?
-    var stamp = Date.distantPast
-    var colour: CameraColour = .sony {
-        didSet { if colour != oldValue { clear() } }
-    }
-    /// The colour look. `image` is what gets recorded in OBS; `live` stays the plain camera picture, for measuring.
-    @Published var grade: Grade = .off { didSet { redo() } }
-    /// Colour correction on top of the look.
-    @Published var adjust = Adjust.none { didSet { redo() } }
-    private func redo() { if let raw { image = grade.apply(raw, adjust, colour: colour) } }
-    private var raw: CGImage?
-    func push(_ i: CGImage) { raw = i; image = grade.apply(i, adjust, colour: colour); stamp = Date() }
-    func clear() { raw = nil; stamp = .distantPast; image = nil }
-    /// A frame older than two seconds isn't "live" and must not be judged.
-    var live: CGImage? { Date().timeIntervalSince(stamp) < 2 ? raw : nil }
-    var graded: CGImage? { live == nil ? nil : image }
-}
-
 @MainActor final class SonyCamera: NSObject, ObservableObject {
     @Published var link: Link = .searching
     @Published var props: [UInt16: SonyProp] = [:]
     @Published var recordingSince: Date?
     @Published var demo = false
     /// False when HDMI supplies the picture, so USB is left for control only.
-    var wantsLiveView = true
+    var wantsLiveView = true { didSet { if oldValue != wantsLiveView { previewGeneration = UUID() } } }
+    private var previewGeneration = UUID()
+    private(set) var sessionID = UUID()
+    @Published private(set) var recordingUnknown = false
+    @Published private(set) var changingMovie = false
     var onFuji: (() -> Void)?
     var onFirstScan: (() -> Void)?
     let frames: FrameStore
 
     private let browser = ICDeviceBrowser()
     private var device: ICCameraDevice?
+    var localIdentity: String? { device?.uuidString }
     private var opening: ICCameraDevice?
     private var closing: ICCameraDevice?
     private var enumerating = false
     private var enabled = false
+    private var openRequested = false
+    private var lease: USBCameraLease?
+    private var sending = false
+    private var waiters = [CheckedContinuation<Void, Never>]()
+    private var timedOut = false
     private var notifiedFuji = false
     private var session: UInt64 = 0
     private var tid: UInt32 = 100
@@ -70,15 +61,17 @@ struct CameraError: LocalizedError {
 
     // MARK: Connection
 
-    func start() {
+    func start(open: Bool = true) {
         guard !demo else { return }
         enabled = true
+        openRequested = open
         if recovery == nil {
             recovery = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(6)) } catch { return }
                     guard let self, self.enabled, !Task.isCancelled else { return }
-                    if case .problem = self.link, self.device != nil { self.reconnect() }
+                    if case .problem = self.link, self.device != nil, !self.recordingUnknown,
+                       !self.recording, !self.changingMovie { self.reconnect() }
                 }
             }
         }
@@ -90,7 +83,9 @@ struct CameraError: LocalizedError {
     }
 
     func reconnect() {
-        guard enabled, !demo else { return }
+        guard !demo else { return }
+        if !enabled { start(); return }
+        openRequested = true
         reset()
         discover()
     }
@@ -100,8 +95,8 @@ struct CameraError: LocalizedError {
         enabled = false
         recovery?.cancel()
         recovery = nil
-        demo = false
         reset()
+        demo = false
     }
 
     func shutdown() {
@@ -111,6 +106,8 @@ struct CameraError: LocalizedError {
     }
 
     private func reset(removed: Bool = false) {
+        if !demo && (recording || changingMovie) { recordingUnknown = true }
+        sessionID = UUID()
         session &+= 1
         loop?.cancel()
         loop = nil
@@ -124,23 +121,59 @@ struct CameraError: LocalizedError {
         if wantsLiveView, frames.colour == .sony { frames.clear() }
         // A pending open releases its own session when the callback arrives.
         if !removed, let old, old !== opening, old.hasOpenSession { release(old) }
+        else if opening == nil, closing == nil { returnLease() }
+    }
+
+    private func returnLease() {
+        lease?.release()
+        lease = nil
+    }
+
+    func drain() async {
+        suspend()
+        let deadline = ContinuousClock.now + .seconds(6)
+        while (opening != nil || closing != nil), ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+        }
     }
 
     private func release(_ d: ICCameraDevice) {
         closing = d
-        let finished: @MainActor @Sendable () -> Void = { [weak self] in
+        let finished: @MainActor @Sendable (Bool) -> Void = { [weak self] success in
             guard let self, self.closing === d else { return }
+            guard success else {
+                self.link = .problem("Check the Sony camera. USB closure could not be confirmed.")
+                return
+            }
             self.closing = nil
+            self.returnLease()
             self.discover()
         }
-        d.requestCloseSession(options: nil) { _ in DispatchQueue.main.async { finished() } }
+        d.requestCloseSession(options: nil) { error in
+            let success = error == nil
+            DispatchQueue.main.async { finished(success) }
+        }
+    }
+
+    static func supports(name: String?) -> Bool {
+        guard let name else { return false }
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return ["ILME-FX3", "ILME-FX3A", "SONY ILME-FX3", "SONY ILME-FX3A",
+                "SONY FX3", "SONY FX3A", "FX3", "FX3A"].contains(normalized)
     }
 
     private func discover() {
         guard enabled, !demo, !enumerating, device == nil, opening == nil, closing == nil else { return }
         let cameras = (browser.devices ?? []).compactMap { $0 as? ICCameraDevice }
-        if let sony = cameras.first(where: { $0.usbVendorID == 0x054C }) {
-            adopt(sony)
+        let matches = cameras.filter {
+            $0.usbVendorID == 0x054C && Self.supports(name: $0.name)
+                && $0.capabilities.contains(ICDeviceCapability.cameraDeviceCanAcceptPTPCommands.rawValue)
+        }
+        if matches.count > 1 {
+            link = .problem("More than one FX3 is connected. Leave only the intended camera connected.")
+        } else if let sony = matches.first {
+            if openRequested { adopt(sony) }
+            else { link = .searching }
         } else if !notifiedFuji, cameras.contains(where: { $0.usbVendorID == 0x04CB && $0.usbProductID == 0x02F7 }) {
             notifiedFuji = true
             onFuji?()
@@ -153,6 +186,10 @@ struct CameraError: LocalizedError {
             link = .problem("The Sony camera is already in use. Close the other USB session and reconnect.")
             return
         }
+        sessionID = UUID()
+        do { lease = try USBCameraLease(device: DeviceID(d.uuidString ?? sessionID.uuidString)) }
+        catch { link = .problem(error.localizedDescription); return }
+        timedOut = false
         session &+= 1
         let ticket = session
         device = d
@@ -166,10 +203,14 @@ struct CameraError: LocalizedError {
             }
             self.opening = nil
             guard self.enabled, self.session == ticket, self.device === d else {
-                if success, d.hasOpenSession { self.release(d) } else { self.discover() }
+                if success, d.hasOpenSession { self.release(d) }
+                else { self.returnLease(); self.discover() }
                 return
             }
             guard success, d.hasOpenSession else {
+                self.device = nil
+                d.delegate = nil
+                self.returnLease()
                 self.link = .problem("Couldn’t open the Sony camera. Check USB remote shooting mode and reconnect.")
                 return
             }
@@ -203,7 +244,8 @@ struct CameraError: LocalizedError {
                 try await Task.sleep(for: .milliseconds(300))
             }
             // Give the computer control priority, where the body has that switch.
-            if let p = props[Code.priority], p.writable, p.options.contains(1), p.current != 1 {
+            if openRequested, !recording, !recordingUnknown,
+               let p = props[Code.priority], p.writable, p.options.contains(1), p.current != 1 {
                 _ = try? await send(Op.setProp, [UInt32(Code.priority)], out: p.encode(1))
             }
             try checkSession(ticket)
@@ -227,10 +269,14 @@ struct CameraError: LocalizedError {
                     failures = ok ? 0 : failures + 1
                     if failures > 8 { self.link = .problem("The camera stopped answering. Check the cable, then press Reconnect."); return }
                 }
+                let generation = self.previewGeneration
+                let captured = ContinuousClock.now
                 if self.wantsLiveView, let data = try? await self.send(Op.getObject, [Code.liveViewHandle]),
                    let jpg = PTP.jpeg(in: data), let img = await decodeJPEG(jpg) {
                     guard self.session == ticket, !Task.isCancelled else { return }
-                    if self.wantsLiveView, self.frames.colour == .sony { self.frames.push(img) }
+                    if self.wantsLiveView, generation == self.previewGeneration, self.frames.colour == .sony {
+                        self.frames.push(img, source: .usb(self.sessionID), captured: captured)
+                    }
                     try? await Task.sleep(for: .milliseconds(10))
                 } else {
                     try? await Task.sleep(for: .milliseconds(60))
@@ -249,19 +295,42 @@ struct CameraError: LocalizedError {
     }
     private func setProps(_ p: [UInt16: SonyProp]) {
         props = p
+        guard let state = p[Code.recState]?.current, state == 0 || state == 1 else {
+            recordingUnknown = true
+            recordingSince = nil
+            return
+        }
+        recordingUnknown = false
         if recording { if recordingSince == nil { recordingSince = Date() } } else { recordingSince = nil }
     }
 
     private func send(_ op: UInt16, _ params: [UInt32], out: Data? = nil) async throws -> Data {
         try Task.checkCancellation()
-        guard enabled, let device else { throw CameraError("The camera is not connected.") }
         let ticket = session
+        // A main actor can re-enter across await. Never interleave a poll with a
+        // PTP command awaiting its response, even when a take is cancelled.
+        if sending { await withCheckedContinuation { waiters.append($0) } }
+        sending = true
+        defer {
+            if waiters.isEmpty { sending = false }
+            else { waiters.removeFirst().resume() }
+        }
+        try checkSession(ticket)
+        guard enabled, !timedOut, let device else { throw CameraError("The camera is not connected.") }
+        if op == Op.setProp, recording || recordingUnknown { throw CameraError("Check recording on the camera.") }
         tid &+= 1
         let cmd = PTP.command(op, params, tid: tid)
         let result: Data = try await withCheckedThrowingContinuation { c in
             let once = Once()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
-                if once.claim() { c.resume(throwing: CameraError("The camera didn't answer in time.")) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                if once.claim() {
+                    if let self, self.session == ticket {
+                        self.timedOut = true
+                        if self.changingMovie || self.recording { self.recordingUnknown = true }
+                        self.link = .problem("The camera didn't answer in time. Check USB and reconnect.")
+                    }
+                    c.resume(throwing: CameraError("The camera didn't answer in time."))
+                }
             }
             device.requestSendPTPCommand(cmd, outData: out) { data, response, error in
                 guard once.claim() else { return }
@@ -279,10 +348,13 @@ struct CameraError: LocalizedError {
     // MARK: Control
 
     /// Changes one setting and waits for the camera to report it back. Returns the value it really took.
-    func set(_ s: Setting, to wanted: String) async throws -> String {
+    func set(_ s: Setting, to wanted: String, exact: Bool = false) async throws -> String {
         let ticket = session
-        if recording { throw CameraError("Settings are locked while recording.") }
-        if s == .kelvin, value(.wb) != "Kelvin" { _ = try await set(.wb, to: "Kelvin") }
+        if recording || recordingUnknown { throw CameraError("Check recording before changing settings.") }
+        if s == .kelvin, value(.wb) != "Kelvin" {
+            guard !exact else { throw CameraError("Choose Kelvin white balance before temperature.") }
+            _ = try await set(.wb, to: "Kelvin")
+        }
         if s == .kelvin { // The kelvin control unlocks a moment after white balance switches.
             for _ in 0..<10 where props[s.code]?.writable != true {
                 try await Task.sleep(for: .milliseconds(150))
@@ -291,7 +363,8 @@ struct CameraError: LocalizedError {
         }
         try checkSession(ticket)
         guard let p = props[s.code] else { throw CameraError("\(s.title) isn't available on this camera.") }
-        guard let v = p.match(wanted, for: s) else { throw CameraError("\(s.title) can't be \(wanted) right now.") }
+        guard let v = p.match(wanted, for: s), !exact || s.label(v) == wanted
+        else { throw CameraError("\(s.title) can't be \(wanted) right now.") }
         if v == p.current { return s.label(v) }
         guard p.writable else { throw CameraError("\(s.title) is locked by the camera's current mode or lens.") }
         if demo {
@@ -311,11 +384,18 @@ struct CameraError: LocalizedError {
     // Start and stop run detached from the caller, so cancelling a take can't abandon a half-pressed button.
     func startRecording() async throws {
         let ticket = session
-        try await Task { try await self.beginRecording(ticket) }.value
+        try Task.checkCancellation()
+        changingMovie = true
+        defer { changingMovie = false }
+        do { try await Task { try await self.beginRecording(ticket) }.value }
+        catch { recordingUnknown = true; throw error }
     }
     func stopRecording() async throws {
         let ticket = session
-        try await Task { try await self.endRecording(ticket) }.value
+        changingMovie = true
+        defer { changingMovie = false }
+        do { try await Task { try await self.endRecording(ticket) }.value }
+        catch { recordingUnknown = true; throw error }
     }
 
     private func beginRecording(_ ticket: UInt64) async throws {
@@ -350,10 +430,11 @@ struct CameraError: LocalizedError {
     private func waitFor(recording want: Bool, _ ticket: UInt64) async throws -> Bool {
         for _ in 0..<15 {
             try checkSession(ticket)
-            if recording == want { return true }
+            if !recordingUnknown, recording == want { return true }
             try await Task.sleep(for: .milliseconds(150))
         }
         try checkSession(ticket)
+        if recordingUnknown { throw CameraError("Check recording on the camera before continuing.") }
         return recording == want
     }
 
@@ -369,7 +450,7 @@ struct CameraError: LocalizedError {
             while !Task.isCancelled {
                 guard let self, self.demo else { return }
                 if self.wantsLiveView, self.frames.colour == .sony,
-                   let i = Demo.frame(self, tick: n) { self.frames.push(i) }
+                   let i = Demo.frame(self, tick: n) { self.frames.push(i, source: .usb(self.sessionID)) }
                 n += 1
                 try? await Task.sleep(for: .milliseconds(100))
             }
@@ -411,11 +492,12 @@ extension SonyCamera: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency I
     }
     func didRemove(_ d: ICDevice) { gone(d) }
     private func gone(_ d: ICDevice) {
-        if d === opening { opening = nil }
-        if d === closing { closing = nil }
+        if d === opening { opening = nil; returnLease() }
+        if d === closing { closing = nil; returnLease() }
         if d.usbVendorID == 0x04CB, d.usbProductID == 0x02F7 { notifiedFuji = false }
         guard d === device else { return }
         let was = recording
+        openRequested = false
         reset(removed: true)
         if was { link = .problem("The cable came out mid-take. The camera may still be recording, so check it.") }
     }

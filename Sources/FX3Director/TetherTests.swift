@@ -1,4 +1,5 @@
 import Foundation
+import StudioCore
 
 extension Tests {
     @MainActor static func tethered() async -> Bool {
@@ -18,6 +19,7 @@ extension Tests {
         await checkDirectorCamera(check)
         await checkStudioCamera(check)
         await checkTetherController(check)
+        await checkAdditionalCamera(check)
 
         print("USB camera checks \(count - failures)/\(count) passed")
         return failures == 0
@@ -217,6 +219,9 @@ extension Tests {
     var seconds = 0, reads = 0, closes = 0, starts = 0, stops = 0
     var overlapped = false
     var pausePreflight = false, checkingStandby = false
+    var observeOnly = false, statusLost = false
+    var writes = 0
+    var observation: (any CameraMovieObserver)? { controls || observeOnly ? self : nil }
     var preview: (any CameraStream)? { controls ? demo : nil }
     var movie: (any CameraMovie)? { controls ? self : nil }
 
@@ -228,11 +233,15 @@ extension Tests {
         return try await demo.readings()
     }
     func set(_ field: CameraReadout, to requested: String) async throws -> String {
+        writes += 1
         if !confirm { return requested } // An acknowledgement without a changed readback.
         return try await demo.set(field, to: requested)
     }
     func available() async throws -> Bool { true }
-    func elapsed() async throws -> Int { seconds }
+    func elapsed() async throws -> Int {
+        guard !statusLost else { throw TetherError("Lost timer") }
+        return seconds
+    }
     func start() async throws -> Int {
         if demo.active { overlapped = true }
         checkingStandby = true
@@ -326,4 +335,58 @@ extension Tests {
           readOnly && !controller.canRecord && !controller.supportsPreview && controller.frames.image == nil &&
           controller.values.first?.choices.isEmpty == true && movie == nil && edit == nil)
     await controller.shutdown()
+
+    probe.observeOnly = true
+    probe.seconds = 30
+    let priorReads = probe.reads
+    controller.connect(model, demo: false)
+    check("A timer-only camera reports a take without enabling movie control", await waitForCamera {
+        controller.recordingSince != nil && !controller.canRecord && probe.reads == priorReads
+    })
+    probe.statusLost = true
+    check("Dropping the timer retains uncertainty past teardown", await waitForCamera {
+        controller.phase == .idle && controller.recordingUnknown && controller.recordingSince == nil
+    })
+    controller.connect(model, demo: true)
+    check("A demo cannot clear unknown recording status", controller.phase == .idle && controller.recordingUnknown)
+    probe.statusLost = false
+    probe.seconds = 0
+    controller.connect(model, demo: false)
+    check("Fresh status reconciles a lost take before readings resume", await waitForCamera {
+        controller.phase == .ready && !controller.recordingUnknown && probe.reads > priorReads
+    })
+    await controller.shutdown()
+}
+
+/// A new read-only provider and two indistinguishable menus exercise the
+/// registration boundary without using USB or launching any subprocess.
+@MainActor private func checkAdditionalCamera(_ check: (String, Bool) -> Void) async {
+    let camera = Camera(frames: FrameStore())
+    let probe = TetherProbe()
+    let model = TetherModel(name: "Fixture", setup: "", make: { probe })
+    let source = CameraSource(id: "test.fixture", name: model.name, model: model)
+    await camera.select(source)
+    guard await waitForCamera({ camera.isReady }), let first = camera.row("iso"),
+          let edit = try? camera.cameraSnapshot.request(key: "iso", value: .iso(400)) else {
+        check("Typed camera snapshot is available", false)
+        await camera.finish()
+        return
+    }
+    check("Typed ISO matches the active native readout",
+          edit.expected?.value == .auto && edit.target.token == "400" && first.choices.contains("400"))
+    let previous = camera.sessionID
+    await camera.select(source)
+    let connected = await waitForCamera { camera.isReady }
+    let stale = try? await camera.set(first, to: "400")
+    let staleTyped = try? await camera.apply(edit)
+    check("Identical menus from an older session cannot write",
+          connected && previous != camera.sessionID && stale == nil && staleTyped == nil && probe.writes == 0)
+    probe.controls = false
+    await camera.select(source)
+    let readOnly = await waitForCamera { camera.isReady }
+    let denied = try? await camera.setExact(.iso, to: "400")
+    check("A new registered read-only camera needs no preview or recording path",
+          readOnly && camera.value(.iso) == "Auto" && camera.options(.iso).isEmpty && denied == nil &&
+          probe.writes == 0 && !camera.supportsPreview && !camera.canRecord && camera.frames.colour == .neutral)
+    await camera.finish()
 }

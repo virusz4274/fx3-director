@@ -4,6 +4,23 @@ set -e
 cd "${0:A:h}"
 swift build -c release
 APP="FX3 Director.app"
+# This variant uses an existing local libgphoto2 installation and its modules.
+# Build before touching the current app so missing dependencies leave it usable.
+if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
+    if ! command -v pkg-config >/dev/null || ! pkg-config --exists libgphoto2; then
+        echo "The optional camera helper requires pkg-config and libgphoto2. See docs/GPHOTO.md." >&2
+        exit 1
+    fi
+    swift build --package-path Helpers/GPhoto -c release
+    HELPER="$(swift build --package-path Helpers/GPhoto -c release --show-bin-path)/StudioGPhoto"
+    "$HELPER" --version
+    mkdir -p "$APP/Contents/Helpers"
+    cp "$HELPER" "$APP/Contents/Helpers/StudioGPhoto.new"
+    codesign --force -s - "$APP/Contents/Helpers/StudioGPhoto.new"
+    mv -f "$APP/Contents/Helpers/StudioGPhoto.new" "$APP/Contents/Helpers/StudioGPhoto"
+else
+    rm -f "$APP/Contents/Helpers/StudioGPhoto"
+fi
 mkdir -p "$APP/Contents/MacOS"
 # Keep any running instance mapped to its original executable.
 cp .build/release/FX3Director "$APP/Contents/MacOS/FX3Director.new"

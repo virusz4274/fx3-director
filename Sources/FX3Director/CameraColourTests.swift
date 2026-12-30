@@ -36,6 +36,9 @@ import Foundation
     context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
     guard let input = context.makeImage() else { check("Draw a synthetic camera frame", false); return }
     let frames = FrameStore()
+    let unknown = HDMI.Source(id: "other", colour: .sony, matched: false)
+    unknown.deliver(input, to: frames, current: unknown)
+    check("An HDMI-only or mismatched input stays neutral", frames.live === input && frames.stamp?.colour == .neutral)
     let fx3 = HDMI.Source(id: "card", colour: .sony)
     let fuji = HDMI.Source(id: "card", colour: .fuji)
     fx3.deliver(input, to: frames, current: fx3)
@@ -62,4 +65,21 @@ import Foundation
     frames.grade = .off
     frames.adjust = .none
     check("Changing a look cannot revive the previous source", frames.live == nil && frames.image == nil)
+    var time = ContinuousClock.now
+    let timed = FrameStore(now: { time })
+    timed.colour = .neutral
+    let first = time
+    let route = UUID()
+    timed.push(input, source: .usb(route))
+    time += .milliseconds(1999)
+    let recent = timed.live != nil
+    time += .milliseconds(1)
+    timed.grade = .film
+    check("The monotonic two-second expiry survives a grade change",
+          recent && timed.live == nil && timed.graded == nil && timed.stamp?.source == .usb(route))
+    timed.push(input, source: .usb(route))
+    let stamp = timed.stamp
+    timed.push(input, source: .usb(UUID()), captured: first)
+    check("Expired arrivals cannot replace a fresh picture",
+          timed.stamp == stamp && timed.live != nil && !OBS.needsLook(.off, .none, colour: .neutral))
 }
