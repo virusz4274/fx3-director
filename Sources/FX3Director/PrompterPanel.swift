@@ -15,7 +15,10 @@ private final class PrompterMicrophones: ObservableObject {
 struct PrompterPanel: View {
     @ObservedObject var session: PrompterSession
     @ObservedObject var director: Director
+    @Binding var showShotLines: Bool
+    let hasPreview: Bool
     let close: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var dialog = PrompterDialog()
     @FocusState private var editing: Bool
 
@@ -25,7 +28,7 @@ struct PrompterPanel: View {
                 if session.setup != nil && !session.active {
                     Button { session.choose(nil) } label: {
                         Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
-                    }.help("Choose Mac or Browser")
+                    }.help("Back to prompter options")
                 }
                 Text("Prompter").font(.title2.bold())
                 Spacer()
@@ -64,13 +67,15 @@ struct PrompterPanel: View {
                         appearance
                         PrompterAudio(session: session, speech: session.speech)
                     } else {
-                        Text("Where will you read?").font(.headline)
+                        automaticShots
+                        Divider()
+                        Text("Read a separate script").font(.headline)
                         choice(.window, name: "Mac", note: "Reader window or camera overlay")
                         choice(.browser, name: "Browser", note: "Phone or tablet on the same Wi-Fi")
                             .disabled(session.localOnly)
-                        Text(session.localOnly ? "Use the Mac reader in demo. Leave demo to use a microphone or share on the network." :
-                            "Your choice stays fixed until you end the prompter.")
-                            .font(.callout).foregroundStyle(.secondary)
+                        Text(session.localOnly ? "Leave demo to use a microphone or share on the network." :
+                            "Paste text or copy shot lines. Press Play or use Follow my voice.")
+                            .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                     }
                     if let message = session.settingsProblem { warning(message) }
                 }
@@ -108,6 +113,35 @@ struct PrompterPanel: View {
         }
     }
 
+    private var automaticShots: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Automatic shot lines", isOn: $showShotLines)
+                .font(.headline).toggleStyle(.switch)
+            if let script = director.script, !script.shots.isEmpty {
+                Picker("Shot", selection: $director.shotIndex) {
+                    ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
+                        Text("\(index + 1). \(shot.title)").tag(index)
+                    }
+                }.lineLimit(1).disabled(director.busy != nil)
+            }
+            Group {
+                if !showShotLines {
+                    Text("Turn on to show the selected shot’s lines over the preview.")
+                } else if director.shot == nil {
+                    Text("When you have a script in Director, choose a shot and record. Its lines appear over the preview.")
+                } else if director.shot?.hasLines != true {
+                    Text("This shot has no lines. Choose a shot with dialogue.")
+                } else if !hasPreview {
+                    Text("Connect a camera or choose an HDMI input to see your lines.")
+                } else if reduceMotion {
+                    Text("Reduce Motion is on. Scroll the lines over the preview by hand.")
+                } else {
+                    Text("Your lines scroll when recording starts.")
+                }
+            }.font(.callout).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func warning(_ message: String) -> some View {
         Label(message, systemImage: "exclamationmark.triangle")
             .font(.callout).fixedSize(horizontal: false, vertical: true).foregroundStyle(.primary)
@@ -127,7 +161,7 @@ struct PrompterPanel: View {
                 Image(systemName: icon(mode)).font(.title).foregroundStyle(Color.accentColor).frame(width: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(name).font(.headline)
-                    Text(note).font(.callout).foregroundStyle(.secondary)
+                    Text(note).font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -144,8 +178,8 @@ struct PrompterPanel: View {
             HStack {
                 Text("Script").font(.headline)
                 Spacer()
-                if let shot = director.shot, !shot.line.isEmpty, session.draft.isEmpty {
-                    Button("Use shot lines") { session.draft = shot.line }.buttonStyle(.link)
+                if let shot = director.shot, shot.hasLines, session.draft.isEmpty {
+                    Button("Copy shot lines") { session.draft = shot.line }.buttonStyle(.link)
                 }
                 Button("Markers") { dialog.showMarkers.toggle() }.buttonStyle(.link)
                     .popover(isPresented: $dialog.showMarkers, arrowEdge: .leading) {

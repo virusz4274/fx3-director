@@ -1,11 +1,19 @@
 # Teleprompter
 
-Open **Prompter** in the toolbar to rehearse or read during a take. Playback never controls recording. A timed take can end while the text is paused. Check the camera’s recording indicator.
+## Read the selected shot
 
-## Set up the reader
+Choose a shot with dialogue in **Director** and record as usual. Its lines appear over the camera or HDMI preview, stay still during the countdown and scroll with the take. The pace uses the shot length and word count. Short lines stay in place. Stopping returns you to the first line for a retake.
+
+**Automatic shot lines** starts on. You can switch it off in **Director** or **Prompter**. The app remembers your choice. Opening **Prompter** also lets you switch shots without starting a separate reader. With macOS **Reduce Motion** enabled, scroll the lines manually.
+
+When you choose **Record in OBS** in the app, the lines follow that take. **Mark timed section** starts the lines again for each section while the OBS file keeps recording. Always check the recording indicator for your chosen destination.
+
+## Read a separate script
+
+For rehearsals, a phone display or voice tracking, open **Prompter** in the toolbar. Starting a separate reader hides automatic shot lines until you choose **End Prompter**. The reader’s playback is independent of recording. A timed take can end while the text is paused.
 
 1. Choose **Mac → Window** to rehearse without a camera, **Mac → Camera overlay** to read over the preview, or **Browser** for a phone or tablet.
-2. Paste your script or choose **Use shot lines** when available to copy the selected shot’s text. Keep your own copy. The draft lasts until you quit.
+2. Paste your script or choose **Copy shot lines** when available. Selecting a different shot leaves this copy unchanged. The draft lasts until you quit.
 3. Adjust **Text size** and enable **Mirror for glass** for a beamsplitter. The Mac remembers both settings per view. Use **Presets** to save named layouts.
 4. Choose **Start Prompter**, then **Play** when ready. **End Prompter** returns to setup so you can edit the draft or change displays.
 

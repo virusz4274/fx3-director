@@ -15,6 +15,8 @@ struct Shot: Codable, Identifiable, Equatable {
         seconds = try c.decode(Int.self, forKey: .seconds)
         takes = try c.decodeIfPresent(Int.self, forKey: .takes) ?? 0; good = try c.decodeIfPresent(Bool.self, forKey: .good) ?? false
     }
+    var hasLines: Bool { !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     /// Long enough to actually say the line at a relaxed pace.
     var duration: Double { max(Double(seconds), Double(line.split(separator: " ").count) / 2.3, 3) }
 }

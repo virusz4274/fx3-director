@@ -278,7 +278,8 @@ struct RootView: View {
         .inspector(isPresented: $ui.inspector) {
             Group {
                 if ui.showingPrompter {
-                    PrompterPanel(session: prompter, director: director) { ui.showingPrompter = false }
+                    PrompterPanel(session: prompter, director: director, showShotLines: $ui.prompter,
+                                  hasPreview: camera.isReady || hdmi.activeID != nil) { ui.showingPrompter = false }
                 } else {
                     StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
                 }
@@ -303,7 +304,7 @@ struct RootView: View {
                 } label: {
                     Label("Prompter", systemImage: prompter.active ? "text.viewfinder" : "text.alignleft")
                         .labelStyle(.titleAndIcon)
-                }.help(prompter.active ? "Show prompter controls" : "Set up a Mac or browser teleprompter")
+                }.help(prompter.active ? "Show prompter controls" : "Show shot lines or read a separate script")
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { ui.openLibrary() } label: {

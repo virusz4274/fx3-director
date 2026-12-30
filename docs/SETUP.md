@@ -127,9 +127,9 @@ Quit and reopen the app. If two inputs share a name, use their platform identifi
 
 **Streaming** has its own controls in **Output**. To end a stream, choose **End stream** and confirm. If the OBS session or output changes during confirmation, check OBS and choose the action again. After a disconnect, check recording and streaming directly in OBS before continuing.
 
-For a [teleprompter](PROMPTER.md), open **Prompter** in the toolbar. Choose a Mac window, a camera preview overlay or a phone browser on trusted Wi-Fi. With **Follow my voice**, English speech on the Mac advances the script. Playback and recording are independent.
+To read your lines, choose a shot with dialogue in **Director** and record. **Automatic shot lines** is on by default. Long lines scroll over the preview when the take starts. With **Reduce Motion** enabled in macOS, scroll manually.
 
-For the simpler shot preview, enable **Show shot lines over preview** under **Director**. With **Reduce Motion** enabled in macOS, scroll long shot lines manually.
+Open [**Prompter**](PROMPTER.md) to change shots, turn off the automatic lines or read a separate script. The separate reader runs in a Mac window, over the preview or in a phone browser on trusted Wi-Fi. It has its own playback controls and can follow English speech on the Mac.
 
 **Local files.** Under `~/Library/Application Support/FX3 Director/`, `sets.v2.json` keeps role-based scenes alongside the untouched `sets.json`. The first successful migration keeps existing slots and references. `Takes/` holds one JSON file per take, including its shot ID when known, outcome, observed times, optional OBS offset, available file path and optional review. Earlier take notes are preserved. An entry marked starting or recording after a crash needs a physical check. Keep these files private. To roll back, quit the app and use the previous build with the original files. Back up new sets before moving or removing the v2 archive.
 

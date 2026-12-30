@@ -6,6 +6,22 @@ extension Director {
     static let extraShotSeconds = 2
     var timedShotDuration: Double { shot?.duration ?? 15 }
 
+    /// Read the take clock without starting a recorder or a separate reader.
+    /// In continuous OBS recordings, each marked section has its own start.
+    var shotScrollStart: Date? {
+        guard countdown == nil else { return nil }
+        if let take = runningTake {
+            guard take.record.shotID == shot?.id, take.stillRecording(observed(take.record.destination)) else { return nil }
+            return takeSince
+        }
+        if let take = manualTake, take.stillRecording(observed(take.record.destination)) {
+            guard take.record.shotID == shot?.id, manualTakeWithMarkers != take.record.id else { return nil }
+            return take.record.started
+        }
+        // A take started on the camera body also drives the preview.
+        return observed(.card)?.since
+    }
+
     private var cardStopMessage: String {
         camera.demo ? "Demo ended. No video was saved."
             : camera.isPhone ? "Phone recording stopped. Check the clip and sound in Blackmagic Camera."

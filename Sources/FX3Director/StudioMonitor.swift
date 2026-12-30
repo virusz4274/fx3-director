@@ -1,5 +1,15 @@
 import SwiftUI
 
+extension UIState {
+    /// Browsing reader options must not interrupt the selected shot. A started
+    /// reader takes over, including while paused or waiting for a browser.
+    func previewShot(_ director: Director, reader: PrompterSession, hasHDMI: Bool) -> Shot? {
+        guard prompter, !reader.active, !director.directing, director.ask == nil,
+              director.camera.isReady || hasHDMI, let shot = director.shot, shot.hasLines else { return nil }
+        return shot
+    }
+}
+
 struct StudioMonitor: View {
     @EnvironmentObject private var prompter: PrompterSession
     @ObservedObject var camera: Camera
@@ -113,8 +123,9 @@ struct StudioMonitor: View {
 
     private func monitor(height: CGFloat) -> some View {
         let frame = prompter.destination == .overlay ? prompter.frame : nil
-        let readerHeight = min(178, height * 0.40)
-        let inset = frame == nil ? 0 : readerHeight + 12
+        let shot = ui.previewShot(director, reader: prompter, hasHDMI: hdmi.activeID != nil)
+        let readerHeight = min(frame == nil ? 140 : 178, height * 0.40)
+        let inset = frame == nil && shot == nil ? 0 : readerHeight + 12
         let remaining = max(0, height - inset)
         return ZStack {
             Color.black
@@ -127,6 +138,10 @@ struct StudioMonitor: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
+            } else if let shot {
+                Prompter(shot: shot, since: director.shotScrollStart, height: readerHeight)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             // Playback continues through countdowns and questions. Keep both visible.
             if let n = director.countdown {
@@ -138,12 +153,6 @@ struct StudioMonitor: View {
                     .padding(.top, inset)
             } else if let question = director.ask {
                 direction(question, compact: remaining < 220).padding(.top, inset)
-            } else if !prompter.active, !ui.showingPrompter, ui.prompter, !director.directing, let shot = director.shot,
-                      !shot.line.isEmpty, camera.isReady {
-                VStack {
-                    Prompter(shot: shot, since: director.takeSince ?? camera.recordingSince)
-                    Spacer()
-                }.padding(12)
             }
         }
     }
@@ -272,7 +281,9 @@ struct Viewer: View {
 }
 
 struct Prompter: View {
-    let shot: Shot; let since: Date?
+    let shot: Shot
+    let since: Date?
+    let height: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -290,11 +301,11 @@ struct Prompter: View {
             } else {
                 TimelineView(.animation(paused: since == nil)) { t in
                     let p = since.map { min(1, max(0, t.date.timeIntervalSince($0) / shot.duration)) } ?? 0
-                    lines.visualEffect { c, g in c.offset(y: -max(0, g.size.height - 110) * p) }
+                    lines.visualEffect { c, g in c.offset(y: -max(0, g.size.height - (height - 20)) * p) }
                 }
             }
         }
-        .frame(maxWidth: 720).frame(height: 120, alignment: .top).clipped()
+        .frame(maxWidth: 720).frame(height: max(1, height - 20), alignment: .top).clipped()
         .padding(.horizontal, 20).padding(.vertical, 10)
         .background(.black.opacity(reduceTransparency || contrast == .increased ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 10))
     }

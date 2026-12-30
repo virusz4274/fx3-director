@@ -233,7 +233,8 @@ private struct DirectionTools: View {
                     "The brief stays in this session. The generated script and your progress are saved on this Mac.")
             if let script = d.script {
                 writeScript
-                Toggle("Show shot lines over preview", isOn: $ui.prompter).disabled(d.prompting)
+                Toggle("Automatic shot lines", isOn: $ui.prompter).disabled(d.prompting)
+                    .help("Show the selected shot over the preview and scroll its lines when you record.")
                 Text(script.title).font(.headline).padding(.top, 6)
                 ScrollViewReader { scroll in
                     let rows = CGFloat(min(4, script.shots.count))
