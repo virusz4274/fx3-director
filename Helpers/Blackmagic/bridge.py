@@ -13,6 +13,7 @@ import time
 from uuid import UUID
 
 import av
+from google.protobuf.message import DecodeError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
 from cineremote import proto_msgs as pm
@@ -57,6 +58,17 @@ def stoppable(state):
 
 def busy(state):
     return stoppable(state) or state.is_writing_to_storage
+
+
+def control_value(prop):
+    """Ignore running timecodes and live Auto ISO when comparing overlapping samples."""
+    field = prop.WhichOneof("value")
+    value = getattr(prop, field)
+    if field == "recording_state":
+        return value.is_recording, value.is_recording_paused, value.is_writing_to_storage
+    if field == "cam_sensibility" and value.metering_mode == 1:
+        return "Auto"
+    return value
 
 
 def iso_menu(props):
@@ -182,7 +194,8 @@ class Phone(CameraSession):
         self.frames = Frames()
         self.on_video = self.frames.receive
         self.on_event = self._recording_reply
-        self.waiting = set()
+        self.pending_reads = {}
+        self.overlapping_events = {}
         self.updated = asyncio.Event()
         self.failed = None
         self.last_menu = None
@@ -206,21 +219,60 @@ class Phone(CameraSession):
         # The only non-passive packets are constructed in set_iso_value and record below.
         if len(request) != 1 or not request.keys() <= PASSIVE:
             raise Problem("Unsupported phone command.")
-        if "read_property_request" in request and request["read_property_request"].property_id not in READ:
-            raise Problem("Unsupported phone reading.")
+        if "read_property_request" in request:
+            number = request["read_property_request"].property_id
+            if number not in READ or number in self.pending_reads:
+                raise Problem("Unsupported phone reading.")
+            # _send increments the ID before handing off to the data channel.
+            self.pending_reads[number] = self._msg_id + 1
+            self.overlapping_events.pop(number, None)
         return super()._send(subordinate_message_id, **request)
 
     async def _request(self, **request):
         # Prevent inherited write APIs from queuing futures before the packet guard.
         raise Problem("Unsupported phone command.")
 
-    def _store_property(self, prop):
+    def _accept_property(self, msg, kind):
+        prop = getattr(msg, kind).property
         number = FIELDS.get(prop.WhichOneof("value"))
-        if number is not None and prop.id in (0, number):
-            super()._store_property(prop)
-            self.waiting.discard(number)
-            if not self.waiting:
-                self.updated.set()
+        if number is None or prop.id not in (0, number):
+            return False
+        if kind == "property_changed_event":
+            if number in self.pending_reads:
+                self.overlapping_events[number] = control_value(prop)
+            return True
+        expected = self.pending_reads.get(number)
+        if expected is None or msg.controller_message_id not in (0, expected):
+            return False
+        del self.pending_reads[number]
+        self.updated.set()
+        # Arrival order cannot tell us which sample the camera took first.
+        # Keep the live update visible and flag a disagreement for a fresh read.
+        if number not in self.overlapping_events:
+            return True
+        if self.overlapping_events[number] == control_value(prop):
+            del self.overlapping_events[number]
+        return False
+
+    def _on_dc_message(self, data):
+        # CineRemote normally stores reads, live events and write echoes alike.
+        # Filter before that common callback, keeping the rest of the packet intact.
+        if isinstance(data, str):
+            return
+        try:
+            packet = pm.SubordinateMessages.FromString(data)
+        except DecodeError:
+            return super()._on_dc_message(data)
+        filtered = False
+        for msg in packet.messages:
+            kind = msg.WhichOneof("message")
+            if kind == "write_property_response" and msg.write_property_response.HasField("current_value"):
+                msg.write_property_response.ClearField("current_value")
+                filtered = True
+            elif kind in ("property_changed_event", "read_property_response") and not self._accept_property(msg, kind):
+                getattr(msg, kind).ClearField("property")
+                filtered = True
+        super()._on_dc_message(packet.SerializeToString() if filtered else data)
 
     def check_link(self):
         if self.failed:
@@ -239,23 +291,36 @@ class Phone(CameraSession):
 
     async def read_all_properties(self):
         for number in READ:
+            if number in (18, 20):  # The initial status command requests both.
+                continue
             self.read(number)
             await asyncio.sleep(.009)
         await asyncio.sleep(.2)
 
+    async def _wait_for_reads(self, numbers):
+        while not self.pending_reads.keys().isdisjoint(numbers):
+            self.updated.clear()
+            await self.updated.wait()
+
     async def refresh(self, *numbers):
         # Calls are serialized by the pipe. Never reuse a cached tally after a timeout.
         self.check_link()
-        self.waiting = set(numbers)
-        self.updated.clear()
-        for number in numbers:
-            self.read(number)
         try:
-            await asyncio.wait_for(self.updated.wait(), 1.2)
+            async with asyncio.timeout(1.2):
+                # Some phones omit the echoed ID. Drain overlapping startup
+                # reads before requesting fresh values for those fields.
+                await self._wait_for_reads(numbers)
+                for _ in range(2):
+                    for number in numbers:
+                        self.read(number)
+                    await self._wait_for_reads(numbers)
+                    self.check_link()
+                    if self.overlapping_events.keys().isdisjoint(numbers):
+                        return
+                raise Problem("Conflicting phone readings. Check recording on the phone and retry.")
         except TimeoutError:
             self.failed = LINK_ERROR
             raise Problem(self.failed) from None
-        self.check_link()
 
     def full_control(self):
         mode = self.props.get("state")

@@ -28,6 +28,7 @@ class Channel:
     ignore = False
     lose = None
     record_status = 1
+    on_read = None
 
     def __init__(self, camera):
         self.camera = camera
@@ -62,6 +63,8 @@ class Channel:
                 return
             msg.read_property_response.property.CopyFrom(pm.Property(
                 id=pid, **{pm.PROPERTY_FIELD[pid]: self.props[pid]}))
+            if self.on_read:
+                self.on_read(pid, out.message_id, msg)
         elif kind == "write_property_request":
             change = out.write_property_request
             assert not change.override_confirm and change.property.id == 8
@@ -280,6 +283,96 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.phone.lose = None
         await self.run_command("start", False)
         self.assertEqual(self.phone.commands, [])
+
+    async def test_unsolicited_tally_does_not_replace_a_missing_read(self):
+        def substitute(pid, ident, msg):
+            if pid == 18:
+                msg.property_changed_event.property.CopyFrom(pm.Property(id=18, recording_state={}))
+
+        self.phone.on_read = substitute
+        await self.run_command("status", False)
+        self.phone.on_read = None
+        await self.run_command("start", False)
+        self.assertEqual(self.phone.commands, [])
+
+    async def test_write_echo_does_not_confirm_iso_without_a_read(self):
+        def substitute(pid, ident, msg):
+            if pid == 8 and self.phone.commands:
+                msg.write_property_response.current_value.CopyFrom(
+                    pm.Property(id=8, cam_sensibility=self.phone.props[8]))
+
+        self.phone.on_read = substitute
+        await self.run_command("setISO", False, value="400")
+        self.assertTrue(self.c.uncertain_iso)
+        self.assertEqual(self.phone.commands, [(2, 400)])
+
+    async def test_read_matches_the_echoed_request_id_when_present(self):
+        def echo(pid, ident, msg):
+            msg.controller_message_id = ident if pid != 18 else ident - 1
+
+        self.phone.on_read = echo
+        await self.run_command("status", False)
+
+    async def test_older_read_does_not_overwrite_a_live_tally_change(self):
+        reads = []
+
+        def changed(pid, ident, msg):
+            msg.controller_message_id = ident
+            if pid == 18:
+                reads.append(ident)
+                self.phone.props[18] = dict(is_recording=True)
+                packet = pm.SubordinateMessages()
+                packet.messages.add().property_changed_event.property.CopyFrom(
+                    pm.Property(id=18, recording_state=dict(is_recording=True)))
+                self.c._on_dc_message(packet.SerializeToString())
+
+        self.phone.on_read = changed
+        self.assertTrue((await self.run_command("status"))["recording"])
+        self.assertEqual(len(reads), 2)
+        self.phone.on_read = None
+        self.phone.props[18] = dict(is_recording=False)
+        self.assertFalse((await self.run_command("status"))["recording"])
+
+    async def test_persistent_conflict_cannot_authorize_a_start(self):
+        def disagree(pid, ident, msg):
+            if pid == 18:
+                packet = pm.SubordinateMessages()
+                packet.messages.add().property_changed_event.property.CopyFrom(
+                    pm.Property(id=18, recording_state=dict(is_recording=False)))
+                self.c._on_dc_message(packet.SerializeToString())
+
+        self.phone.props[18] = dict(is_recording=True)
+        self.phone.on_read = disagree
+        await self.run_command("start", False)
+        self.assertEqual(self.phone.commands, [])
+
+    async def test_timecode_and_auto_iso_fluctuations_do_not_invalidate_control(self):
+        def updated(pid, ident, msg):
+            if pid not in (8, 18):
+                return
+            packet = pm.SubordinateMessages()
+            event = packet.messages.add().property_changed_event.property
+            event.CopyFrom(msg.read_property_response.property)
+            if pid == 18:
+                event.recording_state.system_timecode.seconds = 42
+            elif event.cam_sensibility.metering_mode == 1:
+                event.cam_sensibility.sensibility_iso = 640
+            self.c._on_dc_message(packet.SerializeToString())
+
+        self.phone.on_read = updated
+        await self.run_command("setISO", value="400")
+        self.assertEqual(self.phone.commands, [(2, 400)])
+
+    async def test_delayed_startup_read_cannot_confirm_a_new_preview_check(self):
+        self.phone.lose = 6
+        await self.c.read_all_properties()
+        await self.run_command("status")  # A missing optional reading doesn't block unrelated checks.
+        packet = pm.SubordinateMessages()
+        packet.messages.add().read_property_response.property.CopyFrom(
+            pm.Property(id=6, cam_framerate=self.phone.props[6]))
+        asyncio.get_running_loop().call_soon(self.c._on_dc_message, packet.SerializeToString())
+        await self.run_command("preview", False)
+        self.assertNotIn("start_preview_request", self.phone.sent)
 
     async def test_close_is_polite_and_blocks_new_requests(self):
         await self.run_command("close")
