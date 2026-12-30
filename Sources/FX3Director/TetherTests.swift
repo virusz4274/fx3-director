@@ -57,7 +57,7 @@ extension Tests {
 
     await camera.select(.fuji, demo: true, connect: false)
     check("An offline Fuji never falls back to ready OBS without consent",
-          !director.fujiRecordsInOBS && !director.recordsInOBS && !director.canStartTake)
+          !director.preferOBS && !director.recordsInOBS && !director.canStartTake)
     camera.wantsLiveView = false
     camera.startDemo()
     guard await waitForCamera({ camera.isReady }) else {
@@ -83,13 +83,13 @@ extension Tests {
     check("Fuji defaults to the camera even with OBS ready", !director.recordsInOBS && director.canStartTake)
     director.obs.recording = true
     check("An existing OBS recording cannot silently start a second take on the card", !director.canStartTake)
-    director.fujiRecordsInOBS = true
+    director.preferOBS = true
     check("The Director can run a shot within a continuous OBS recording", director.recordsInOBS && director.canStartTake)
     director.obs.recording = false
     director.obs.state = .off
     check("Losing selected OBS cannot silently redirect a take to the card",
           director.targetsOBS && !director.recordsInOBS && !director.canStartTake)
-    director.fujiRecordsInOBS = false
+    director.preferOBS = false
     check("Selecting the Fuji card restores recording availability", director.canStartTake)
 
     var fuji = night

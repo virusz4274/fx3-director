@@ -1,11 +1,12 @@
 import SwiftUI
+import StudioCore
 import AVFoundation
 
 @MainActor final class Store: ObservableObject {
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
     init() {
-        camera = Camera(frames: frames, simulatedOnly: CommandLine.arguments.contains("--demo")); hdmi = HDMI(frames: frames); director = Director(camera: camera, frames: frames, amaran: amaran)
+        camera = Camera(frames: frames, simulatedOnly: StudioStorage.offline); hdmi = HDMI(frames: frames); director = Director(camera: camera, frames: frames, amaran: amaran)
     }
 }
 
@@ -124,7 +125,7 @@ struct DirectorApp: App {
                     NSApp.setActivationPolicy(.regular); NSApp.activate()
                     guard tether.camera == nil else { return }
                     tether.camera = store.camera
-                    let demo = CommandLine.arguments.contains("--demo")
+                    let demo = StudioStorage.offline
                     let fuji = CommandLine.arguments.contains("--fujifilm")
                     store.camera.onDetected = { [weak director = store.director, weak hdmi = store.hdmi] in
                         guard let hdmi, hdmi.activeID == nil else { return }
@@ -137,11 +138,15 @@ struct DirectorApp: App {
                     store.director.watchLoop()
                     if !fuji || demo { Tests.snapshotIfAsked() }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    store.director.lighting.shutdown()
+                    store.director.listener.close()
+                }
                 .onDisappear {
-                    if store.camera.isFuji && store.director.busy == nil { store.camera.disconnect() }
+                    if store.camera.usesTether && store.director.busy == nil { store.camera.disconnect() }
                 }
         }
-        LEDLYDWindow()
+        LEDLYDWindow(lighting: store.director.lighting)
     }
 }
 
@@ -161,10 +166,10 @@ struct RootView: View {
                     Color.black
                     Viewer(frames: frames, guides: ui.guides)
                     if !camera.isReady && hdmi.activeID == nil { CameraConnection(camera: camera, director: director, hdmi: hdmi) }
-                    if camera.isFuji, hdmi.activeID == nil, camera.isReady {
+                    if camera.usesTether, hdmi.activeID == nil, camera.isReady {
                         if let transition = camera.tether.transition {
                             Label(transition, systemImage: "clock").font(.title3)
-                        } else if camera.recording {
+                        } else if camera.recording && camera.pausesPreviewForTake {
                             VStack(spacing: 10) {
                                 Label("Recording on camera", systemImage: "record.circle").foregroundStyle(.red).font(.title2.bold())
                                 Text("USB preview resumes after stop. Use HDMI to monitor a take.").foregroundStyle(.secondary)
@@ -197,7 +202,7 @@ struct RootView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if camera.isFuji, hdmi.activeID != nil, let problem = camera.tether.problem {
+                    if camera.usesTether, hdmi.activeID != nil, let problem = camera.tether.problem {
                         Text(problem).padding().background(.black.opacity(0.85)).foregroundStyle(.orange)
                     }
                 }
@@ -215,24 +220,25 @@ struct RootView: View {
         HStack(spacing: 14) {
             Menu {
                 ForEach(CameraSource.allCases, id: \.self) { source in
-                    Button(source.rawValue) { director.select(source, hdmi: hdmi, demo: camera.demo, connect: source == .sony || camera.demo) }
+                    Button(source.rawValue) { director.select(source, hdmi: hdmi, demo: camera.demo, connect: camera.demo) }.disabled(camera.demo && !source.supportsDemo)
                 }
                 Divider()
-                if camera.isReady {
+                if camera.isReady && !camera.recordingUnknown {
                     Button("Disconnect") { camera.disconnect() }
                 } else {
-                    Button(camera.isFuji ? "Connect in standby" : "Reconnect") { camera.reconnect() }
+                    Button(camera.recordingUnknown ? "Reconnect to check status" : "Connect in standby") { camera.reconnect() }
                         .disabled(camera.connecting)
                 }
-                if !CommandLine.arguments.contains("--demo") {
+                if camera.supportsDemo && !CommandLine.arguments.contains("--demo") {
                     Button(camera.demo ? "Leave demo" : "Try demo") {
-                        director.select(camera.source, hdmi: hdmi, demo: !camera.demo, connect: !camera.demo || !camera.isFuji)
+                        director.select(camera.source, hdmi: hdmi, demo: !camera.demo, connect: !camera.demo)
                     }
                 }
             } label: {
                 Label(camera.source.rawValue + (camera.demo ? " · Demo" : ""),
                       systemImage: camera.isReady ? "checkmark.circle.fill" : "cable.connector")
             }.fixedSize().disabled(director.busy != nil || camera.busy || director.isRecording)
+            if director.uncertain { Text("Check recorder").foregroundStyle(.orange) }
             if let t = camera.recordingSince {
                 HStack(spacing: 4) { Text("CAM"); Text(t, style: .timer) }.monospacedDigit().bold().foregroundStyle(.red)
             }
@@ -245,16 +251,16 @@ struct RootView: View {
             Toggle("Guides", isOn: $ui.guides)
             Toggle("Prompter", isOn: $ui.prompter)
             Menu(hdmi.activeID == nil ? "View: USB" : "View: HDMI") {
-                Button("USB from " + camera.source.rawValue) { hdmi.stop(); camera.wantsLiveView = true }
+                Button("USB from " + camera.source.rawValue) { hdmi.stop(); camera.wantsLiveView = true }.disabled(hdmi.activeID == nil && !camera.supportsPreview)
                 ForEach(hdmi.devices, id: \.uniqueID) { d in
-                    Button("HDMI: \(d.localizedName)") { camera.wantsLiveView = false; Task { await hdmi.use(d); if hdmi.activeID == nil { camera.wantsLiveView = true } } }
+                    Button("HDMI: \(d.localizedName)") { camera.wantsLiveView = false; Task { await hdmi.use(d, cameraReady: camera.isReady); if hdmi.activeID == nil { camera.wantsLiveView = true } } }
                 }
                 Divider()
                 Toggle("Tell me when the light changes", isOn: $director.watchLight)
                 Button("Rescan") { hdmi.rescan() }
-                if camera.isFuji && (obs.isReady || director.fujiRecordsInOBS) {
+                if !camera.demo && ((!camera.prefersOBS && obs.isReady) || director.preferOBS && !obs.isReady) {
                     Divider()
-                    Toggle("Record in OBS", isOn: $director.fujiRecordsInOBS)
+                    Toggle("Record in OBS", isOn: $director.preferOBS)
                         .disabled(director.isRecording || director.busy != nil)
                     Text("Check the HDMI input in OBS before recording.")
                 }
@@ -266,19 +272,22 @@ struct RootView: View {
     private var settingsBar: some View {
         HStack(spacing: 12) {
             let fields = camera.settings
-            let columns = camera.isFuji ? 5 : Setting.allCases.count
+            let columns = camera.usesTether ? 5 : Setting.allCases.count
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 40), spacing: 6), count: columns), spacing: 10) {
                 ForEach(fields) { field in
                     CameraControl(field: field) { option in
                         Task {
-                            do { _ = try await camera.set(field, to: option) }
+                            do {
+                                guard !director.editsLocked, director.busy == nil else { throw CameraCommandError.recordingLocked }
+                                _ = try await camera.set(field, to: option)
+                            }
                             catch { director.say(.problem, error.localizedDescription) }
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .disabled(camera.busy || camera.recording || director.busy != nil)
+            .disabled(director.editsLocked || director.busy != nil)
             Button { director.toggleRecord() } label: {
                 HStack {
                     Image(systemName: rolling ? "stop.fill" : "circle.fill")
@@ -287,8 +296,8 @@ struct RootView: View {
             }
             .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
             .help(director.targetsOBS ? "Check the selected scene and camera input in OBS." : "Records on the camera’s card")
-            .disabled(camera.busy || (!rolling && (!director.canStartTake || director.busy != nil)))
-        }.padding(.horizontal, 14).frame(height: camera.isFuji ? 108 : 66)
+            .disabled(director.recorderBusy || camera.busy || (!rolling && (!director.canStartTake || director.busy != nil)))
+        }.padding(.horizontal, 14).frame(height: camera.usesTether ? 108 : 66)
     }
 }
 
@@ -358,6 +367,9 @@ struct OBSRow: View {
                 HStack {
                     Label("OBS connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     Spacer()
+                    if !obs.active {
+                        Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
+                    }
                     if obs.format == .live { Button(obs.streaming ? "End stream" : "Go live") { ui.confirmLive = true } }
                 }.font(.callout)
                 Meters(s: obs.sound, call: obs.format == .call)
@@ -367,7 +379,7 @@ struct OBSRow: View {
             case .connecting: Label("Connecting to OBS", systemImage: "record.circle").font(.callout).foregroundStyle(.secondary)
             case .off, .problem:
                 if case .problem(let t) = obs.state { Text(t).font(.callout).foregroundStyle(.orange) }
-                Button("Connect and set up OBS") { d.connectOBS() }.disabled(d.busy != nil)
+                Button("Connect and set up OBS") { d.connectOBS() }.disabled(d.busy != nil || d.camera.recording)
             }
         }
     }
@@ -388,33 +400,6 @@ struct Meters: View {
                 ZStack(alignment: .leading) { Capsule().fill(.quaternary); Capsule().fill(db > -3 ? .red : .green).frame(width: g.size.width * k) }
             }.frame(height: 5)
         }.accessibilityElement().accessibilityLabel("\(n) sound level").accessibilityValue(db > -50 ? "Sound coming in" : "Silent")
-    }
-}
-
-struct LightsRow: View {
-    @ObservedObject var a: Amaran
-    @Environment(\.openWindow) private var openWindow
-    var locked: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Button { openWindow(id: "ledlyd") } label: {
-                    Label("LEDLYD Integration", systemImage: "lightbulb")
-                }
-                Group {
-                    switch a.state {
-                    case .ready: EmptyView()
-                    case .notInstalled: Text("Install amaran Desktop to use amaran lights.")
-                    case .notRunning: Text("Open amaran Desktop to use amaran lights.")
-                    case .noLights: Text("Add a light in amaran Desktop.")
-                    case .problem(let t): Text(t).foregroundStyle(.orange)
-                    }
-                }.font(.caption).foregroundStyle(.secondary)
-            }
-            if a.state == .ready {
-                ForEach(a.lights) { l in LightControl(a: a, l: l) }.disabled(locked)
-            }
-        }
     }
 }
 
@@ -454,27 +439,6 @@ struct GradeRow: View {
     }
 }
 
-struct LightControl: View {
-    let a: Amaran; let l: Light
-    var body: some View {
-        HStack {
-            Toggle(isOn: Binding(get: { l.on ?? true }, set: { v in Task { try? await a.set(l.id, on: v) } })) { Text(l.name).lineLimit(1) }
-            Spacer()
-            Menu(l.brightness.map { "\(Int($0))%" } ?? "Level") {
-                ForEach([1, 5, 10, 20, 30, 40, 50, 60, 80, 100], id: \.self) { v in Button("\(v)%") { Task { try? await a.set(l.id, brightness: Double(v)) } } }
-            }.fixedSize()
-            Menu(l.saturation.map { _ in "Colour" } ?? l.kelvin.map { "\($0)K" } ?? "Kelvin") {
-                ForEach([2700, 3200, 3600, 4000, 4500, 5000, 5600, 6500].filter { $0 >= l.kelvinMin && $0 <= l.kelvinMax }, id: \.self) { v in Button("\(v)K") { Task { try? await a.set(l.id, kelvin: v) } } }
-                if l.color {
-                    Divider()
-                    ForEach([("Amber", 30), ("Red", 0), ("Magenta", 310), ("Blue", 230), ("Teal", 185)], id: \.0) { n, h in Button(n) { Task { try? await a.set(l.id, hue: h, saturation: 80) } } }
-                }
-            }.fixedSize()
-        }
-    }
-}
-
-/// What the director hears, as it is said.
 struct HearingLine: View {
     @ObservedObject var d: Director
     @ObservedObject var l: Listener
@@ -499,23 +463,18 @@ struct DirectorPane: View {
             HStack {
                 Text("Director").font(.title3).bold()
                 Spacer()
-                Menu(d.model.contains("opus") ? "Opus 5.6" : "Sonnet 5.6") {
-                    Button("Opus 5.6 (best eye)") { d.model = "claude-opus-5-6" }
-                    Button("Sonnet 5.6 (faster)") { d.model = "claude-sonnet-5-6" }
-                    Divider()
-                    Picker("Effort", selection: $d.effort) { ForEach(["low", "medium", "high"], id: \.self) { Text($0.capitalized) } }
-                }.fixedSize()
+                AdvisorMenu(advisor: d.advisor)
                 Toggle(isOn: $d.listening) { Image(systemName: d.listening ? "mic" : "mic.slash") }
-                    .toggleStyle(.button).help("Talk to the director").accessibilityLabel("Listen to me")
+                    .toggleStyle(.button).disabled(StudioStorage.offline).help("Talk to the director").accessibilityLabel("Listen to me")
                 Toggle(isOn: $d.speak) { Image(systemName: d.speak ? "speaker.wave.2" : "speaker.slash") }
                     .toggleStyle(.button).help("Speak the director's notes").accessibilityLabel("Speak notes")
             }
-            OBSRow(d: d, obs: d.obs)
+            OBSRow(d: d, obs: d.obs).disabled(camera.demo || StudioStorage.offline)
             SetsRow(d: d, sets: d.sets, obs: obs, camera: camera)
             TextField("What are we making today? Where, what mood, how long?", text: $d.brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
             Button(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
-                .disabled(d.brief.isEmpty || d.busy != nil)
+                .disabled(d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
 
             if let s = d.script {
                 Text(s.title).font(.headline)
@@ -539,8 +498,8 @@ struct DirectorPane: View {
                     }
                 }.frame(maxHeight: 210)
             }
-            LightsRow(a: d.amaran, locked: camera.recording)
-            GradeRow(d: d, frames: d.frames)
+            StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil)
+            GradeRow(d: d, frames: d.frames).disabled(d.editsLocked || d.busy != nil)
             CleanRow(c: d.cleaner, folder: d.obs.folder)
             Divider()
             ScrollViewReader { sc in
@@ -565,7 +524,10 @@ struct DirectorPane: View {
             }
             HStack {
                 Button { d.directMe() } label: { Text("Direct me").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                    .disabled(d.busy != nil || camera.busy || camera.recording || !camera.isReady || (d.obs.active && d.obs.format.isPublic))
+                    .disabled(d.busy != nil || d.editsLocked || (!camera.isReady && camera.wantsLiveView))
+                Button("Timed take") { d.runShot(directed: false) }
+                    .help("Use the current shot duration, or 15 seconds plus handles, without AI.")
+                    .disabled(d.busy != nil || !d.canStartTake)
                 Button { d.runShot() } label: { Text("Run this shot").frame(maxWidth: .infinity) }.disabled(d.busy != nil || camera.busy || camera.recording || !camera.isReady || !d.canStartTake)
             }.controlSize(.large)
         }

@@ -98,7 +98,7 @@ import AVFoundation
         }
         print("all codes: " + cam.props.keys.sorted().map { String($0, radix: 16) }.joined(separator: " "))
         var ok = false
-        if let i = f.live, let j = Claude.jpeg(i), let k = CommandLine.arguments.firstIndex(of: "--probe"), CommandLine.arguments.count > k + 1 {
+        if let i = f.live, let j = StudioJPEG.encode(i), let k = CommandLine.arguments.firstIndex(of: "--probe"), CommandLine.arguments.count > k + 1 {
             try? j.write(to: URL(fileURLWithPath: CommandLine.arguments[k + 1])); ok = true
             print("live picture \(i.width)x\(i.height); \(FrameStats(i).map { "\($0)" } ?? "")")
         } else { print("no live picture") }
@@ -129,18 +129,18 @@ import AVFoundation
         log("script: \(s.title)"); s.shots.forEach { log("  \($0.title) [\($0.seconds)s] \($0.line)") }
         var rolled: Date?, length = 0.0
         d.runShot()
-        while d.busy != nil {
+        repeat {
             if cam.recording, rolled == nil { rolled = Date(); log("recording") }
             if !cam.recording, let r = rolled, length == 0 { length = Date().timeIntervalSince(r); log(String(format: "stopped after %.1fs, planned %.1fs", length, s.shots[0].duration + 2)) }
+            if d.busy == nil { break }
             try? await Task.sleep(for: .milliseconds(50))
-        }
+        } while Date().timeIntervalSince(t) < 30
         d.notes.forEach { log("- \($0.text)") }
-        let blocked = rolled == nil && d.notes.last?.kind == .problem
-        if blocked { log("director held the take") }
+        guard rolled != nil, d.busy == nil, d.shot?.takes == 1, !d.notes.contains(where: { $0.kind == .problem }) else { return false }
         // Stop must always win, even pressed right as a take begins.
         d.toggleRecord(); d.stopEverything(); try? await Task.sleep(for: .seconds(1))
         log("still recording after Stop: \(cam.recording)")
-        return !cam.recording && (blocked || abs(length - s.shots[0].duration - 2) < 1.5)
+        return !cam.recording && abs(length - s.shots[0].duration - 2) < 1.5
     }
 
     /// `--setall folder`: changes kelvin, iris, shutter and ISO on the real camera, one at a time, with a picture of each, then restores them.
@@ -153,7 +153,7 @@ import AVFoundation
         try? await Task.sleep(for: .seconds(2))
         func shot(_ n: String) -> String {
             guard let i = f.live else { return "no live frame" }
-            if let j = Claude.jpeg(i, width: 640) { try? j.write(to: dir.appendingPathComponent("set-\(n).jpg")) }
+            if let j = StudioJPEG.encode(i, width: 640) { try? j.write(to: dir.appendingPathComponent("set-\(n).jpg")) }
             return FrameStats(i).map { String(format: "brightness %.0f, RGB %.0f/%.0f/%.0f", $0.mean, $0.r, $0.g, $0.b) } ?? ""
         }
         print("start: " + Setting.allCases.map { "\($0.rawValue)=\(cam.value($0))" }.joined(separator: " "))
@@ -275,7 +275,7 @@ import AVFoundation
                 guard let b = try await o.picture(of: OBS.camera, width: 1024), let a = f.graded else { print("no picture"); return false }
                 let x = tones(a), y = tones(b); print("\(g.rawValue)\(fix == .none ? "" : " + correction")\n   app  \(line(x))\n   OBS  \(line(y))")
                 worst = max(worst, zip(x, y).flatMap { zip($0, $1).map { abs($0 - $1) } }.max() ?? 0)
-                for (n, i) in [("app", a), ("obs", b)] { try Claude.jpeg(i)?.write(to: dir.appendingPathComponent("match-\(g.rawValue)-\(n).jpg")) }
+                for (n, i) in [("app", a), ("obs", b)] { try StudioJPEG.encode(i)?.write(to: dir.appendingPathComponent("match-\(g.rawValue)-\(n).jpg")) }
             }
             // And the recorded file itself, against the USB picture taken while it recorded.
             f.grade = .amber; try await o.use(.amber); try await Task.sleep(for: .seconds(1))
@@ -337,7 +337,7 @@ import AVFoundation
         before.name = "Natural warm"; before.about = "Natural skin in a warm, bright room. Everyday videos."
         let current = CommandLine.arguments.contains("--current"), file = CommandLine.arguments.firstIndex(of: "--recipes").flatMap { try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[$0 + 1])) }
         let list = current ? [before] : file.flatMap { try? JSONDecoder().decode([Recipe].self, from: $0) } ?? Recipe.night
-        print("now: \(before.camera) light \(before.brightness)% \(before.kelvin)K colour \(before.saturation)% look \(before.grade.rawValue)")
+        print("now: \(before.camera) light \(before.brightness ?? 0)% \(before.kelvin ?? 0)K colour \(before.saturation ?? 0)% look \(before.grade.rawValue)")
         var marks: [[String: Any]] = [], path = "", ok = true
         func clock() async throws -> Double { (try await d.obs.call("GetRecordStatus")["outputDuration"] as? Double ?? 0) / 1000 }
         do {
@@ -377,7 +377,7 @@ import AVFoundation
             do { try await d.apply(r) } catch { print(error.localizedDescription); ok = false }
             try? await Task.sleep(for: .seconds(1.6))
             let off = r.camera.filter { k, v in Setting(rawValue: k).map { cam.value($0) != v } ?? true }
-            if let l = f.live { try? Claude.jpeg(l, width: 1280)?.write(to: dir.appendingPathComponent(r.name + ".raw.jpg")) }
+            if let l = f.live { try? StudioJPEG.encode(l, width: 1280)?.write(to: dir.appendingPathComponent(r.name + ".raw.jpg")) }
             // A picture called "<name>.ref.jpg" in the folder is matched too.
             if let p = NSImage(contentsOf: dir.appendingPathComponent(r.name + ".ref.jpg"))?.cgImage(forProposedRect: nil, context: nil, hints: nil), let l = f.live {
                 let t = Date(), a = Adjust.match(l, to: p, look: r.grade), goal = Adjust.feel(Adjust.pixels(p))
@@ -386,12 +386,12 @@ import AVFoundation
                 print(String(format: "   match: gap %.3f -> %.3f in %.1fs, face found: %@", before, gap(f.graded), Date().timeIntervalSince(t), Adjust.face(l) == nil ? "no" : "yes"), a)
             }
             guard let i = f.graded else { print("\(r.name): no picture"); ok = false; continue }
-            try? Claude.jpeg(i, width: 1280)?.write(to: dir.appendingPathComponent(r.name + ".jpg"))
+            try? StudioJPEG.encode(i, width: 1280)?.write(to: dir.appendingPathComponent(r.name + ".jpg"))
             print("\(r.name): \(off.isEmpty ? "ok" : "MISSED \(off)") \(FrameStats(i).map { "\($0)" } ?? "")"); ok = ok && off.isEmpty
         }
         try? await d.apply(before)
         d.notes.filter { $0.kind == .problem }.forEach { print("problem: \($0.text)") }
-        print("put back: light \(before.brightness)% \(before.kelvin)K, \(before.camera)")
+        print("put back: light \(before.brightness ?? 0)% \(before.kelvin ?? 0)K, \(before.camera)")
         cam.shutdown(); try? await Task.sleep(for: .seconds(1)); return ok
     }
 
@@ -423,7 +423,7 @@ import AVFoundation
         func t(_ p: Adjust.Pixel) -> String { String(format: "%3.0f/%3.0f/%3.0f", p.0 * 255, p.1 * 255, p.2 * 255) }
         for (i, s) in spots.enumerated() { print(s.n.padding(toLength: 10, withPad: " ", startingAt: 0), "before", t(got(.none, i)), " after", t(got(x, i)), " wanted", t((s.to[0] / 255, s.to[1] / 255, s.to[2] / 255))) }
         print(x)
-        try? Claude.jpeg(look.apply(raw, x), width: 1280)?.write(to: URL(fileURLWithPath: a[k + 2])); return true
+        try? StudioJPEG.encode(look.apply(raw, x), width: 1280)?.write(to: URL(fileURLWithPath: a[k + 2])); return true
     }
 
     /// `--shootrefs`: puts each night recipe on the real camera and light, and keeps the picture as its reference. Ends on the first.
@@ -508,7 +508,7 @@ import AVFoundation
             let was = Grade(rawValue: UserDefaults.standard.string(forKey: "grade") ?? "") ?? .off
             for g in Grade.allCases {
                 try await o.use(g); try await Task.sleep(for: .seconds(1))
-                guard let i = try await o.picture(of: OBS.camera, width: 1920), let j = Claude.jpeg(i, width: 1920) else { print("\(g.rawValue): no picture"); return false }
+                guard let i = try await o.picture(of: OBS.camera, width: 1920), let j = StudioJPEG.encode(i, width: 1920) else { print("\(g.rawValue): no picture"); return false }
                 try j.write(to: dir.appendingPathComponent("look-\(g.rawValue).jpg"))
                 print("OBS     \(g.rawValue): \(FrameStats(i).map { "\($0)" } ?? "")")
                 if g == .off { for h in Grade.allCases where h != .off { print("preview \(h.rawValue): \(FrameStats(h.apply(i)).map { "\($0)" } ?? "")") } }
@@ -532,7 +532,7 @@ import AVFoundation
             try await Task.sleep(for: .seconds(2))
             for f in Format.allCases {
                 try await o.use(f); try await Task.sleep(for: .seconds(1.5))
-                if let i = try await o.picture(of: f.rawValue), let j = Claude.jpeg(i) { try j.write(to: dir.appendingPathComponent("obs-\(f.rawValue).jpg")); log("\(f.rawValue): \(i.width)x\(i.height) \(FrameStats(i).map { "\($0)" } ?? "")") } else { log("\(f.rawValue): no picture") }
+                if let i = try await o.picture(of: f.rawValue), let j = StudioJPEG.encode(i) { try j.write(to: dir.appendingPathComponent("obs-\(f.rawValue).jpg")); log("\(f.rawValue): \(i.width)x\(i.height) \(FrameStats(i).map { "\($0)" } ?? "")") } else { log("\(f.rawValue): no picture") }
             }
             for i in [OBS.camera, OBS.mic, OBS.callAudio] { let s = try await o.call("GetInputSettings", ["inputName": i]); log("\(i): \((s["inputSettings"] as? [String: Any] ?? [:]).filter { $0.key.contains("device") || $0.key == "type" })") }
             // "--call" records the call scene instead, to check the other person's sound.
@@ -558,7 +558,7 @@ import AVFoundation
         try? await Task.sleep(for: .seconds(2))
         func state(_ t: String) {
             print("\(t): " + Setting.allCases.map { "\($0.rawValue)=\(cam.value($0))" }.joined(separator: " ") + "\n   " + (f.live.flatMap(FrameStats.init).map { "\($0)" } ?? "no live frame"))
-            if let i = f.live, let j = Claude.jpeg(i) { try? j.write(to: dir.appendingPathComponent("\(t).jpg")) }
+            if let i = f.live, let j = StudioJPEG.encode(i) { try? j.write(to: dir.appendingPathComponent("\(t).jpg")) }
         }
         state("before")
         let t = Date(); var ok = true

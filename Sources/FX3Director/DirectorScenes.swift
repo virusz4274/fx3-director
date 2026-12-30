@@ -1,0 +1,141 @@
+import AppKit
+import StudioCore
+
+/// A suggestion belongs to the exact observation from which it was made.
+struct ProposalBaseline {
+    let camera: CameraSnapshot
+    let lights: LightBaseline
+    let preview: FrameStore.Source?
+    let grade: Grade
+    let adjust: Adjust
+}
+
+extension Director {
+    var proposalBaseline: ProposalBaseline {
+        .init(camera: camera.cameraSnapshot, lights: lighting.baseline, preview: frames.stamp?.source,
+              grade: frames.grade, adjust: frames.adjust)
+    }
+    var editableSettings: [Setting] {
+        guard !editsLocked, camera.isReady else { return [] }
+        return Setting.allCases.filter { key in
+            if key == .kelvin && camera.kelvinHint != nil { return camera.options(.wb).contains("Kelvin") }
+            return camera.options(key).contains { !$0.hasPrefix("Photo") }
+        }
+    }
+
+    func apply(_ changes: [Look.Change], _ lights: [ProposedLight], _ grade: String,
+               baseline: ProposalBaseline) async throws {
+        try Task.checkCancellation()
+        guard let look = Grade(rawValue: grade), baseline.camera == camera.cameraSnapshot,
+              baseline.preview == frames.stamp?.source, frames.live != nil,
+              baseline.grade == frames.grade, baseline.adjust == frames.adjust else {
+            throw CameraError("The camera or preview changed. Request a fresh look.")
+        }
+        if editsLocked {
+            guard changes.isEmpty, lights.isEmpty, look == frames.grade else { throw AIError.invalidAnswer }
+            return
+        }
+        let offered = Set(editableSettings)
+        var values: [String: String] = [:]
+        for change in changes {
+            guard offered.contains(change.setting), !change.value.hasPrefix("Photo"),
+                  values.updateValue(change.value, forKey: change.setting.rawValue) == nil,
+                  camera.exactTarget(change.setting, value: change.value) != nil else { throw AIError.invalidAnswer }
+        }
+        let plan = try lights.isEmpty ? nil : lighting.plan(lights, baseline: baseline.lights)
+        try await execute(values, plan: plan, grade: look, adjust: frames.adjust)
+    }
+
+    /// Local recall is independent of coaching, OBS format and the recording destination.
+    func use(_ slot: Slot) {
+        start("Applying \(slot.rawValue)") { [self] in try await apply(sets[slot]) }
+    }
+
+    func apply(_ recipe: Recipe) async throws {
+        let plan = try recipe.sceneLights.isEmpty ? nil : lighting.plan(recipe.sceneLights)
+        let compatible = recipe.forCamera(camera).filter { key, value in
+            guard let setting = Setting(rawValue: key) else { return key == "compensation" }
+            if setting == .kelvin, camera.value(.wb) != "Kelvin", camera.options(.wb).contains("Kelvin") {
+                return camera.usesTether || camera.exactTarget(setting, value: value) != nil
+            }
+            return camera.exactTarget(setting, value: value) != nil
+        }
+        let skipped = recipe.camera.keys.filter { compatible[$0] == nil }.sorted()
+        if !skipped.isEmpty { say(.change, "Unavailable on this camera. Skipping " + skipped.joined(separator: ", ")) }
+        try await execute(compatible, plan: plan, grade: recipe.grade, adjust: recipe.adjust ?? .none)
+    }
+
+    private func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust) async throws {
+        let session = camera.sessionID
+        func check() throws {
+            try Task.checkCancellation()
+            guard !editsLocked, session == camera.sessionID else {
+                throw CameraError("Settings are locked or the session changed. Check the most recent readings.")
+            }
+        }
+        try check()
+        var ordered = values
+        if let kelvin = ordered["kelvin"] {
+            guard ordered["wb"] == nil || ordered["wb"] == "Kelvin" else { throw AIError.invalidAnswer }
+            if camera.value(.wb) != "Kelvin" { ordered["wb"] = "Kelvin" }
+            guard let value = Int(kelvin.filter(\.isNumber)), (1000...20000).contains(value) else {
+                throw CameraError("Invalid white balance temperature.")
+            }
+        }
+        // Validate the entire plan before the first write. Some bodies expose
+        // their temperature descriptor only after switching to Kelvin.
+        for key in Setting.allCases {
+            guard let value = ordered[key.rawValue], camera.value(key) != value else { continue }
+            if key == .kelvin && ordered["wb"] == "Kelvin" && camera.value(.wb) != "Kelvin" && camera.usesTether { continue }
+            guard !value.hasPrefix("Photo"), camera.exactTarget(key, value: value) != nil else {
+                throw CameraError("\(key.title) cannot be set to \(value) on this camera.")
+            }
+        }
+        for key in Setting.allCases {
+            guard let value = ordered[key.rawValue], camera.value(key) != value else { continue }
+            try check()
+            let before = camera.value(key)
+            let result = try await camera.setExact(key, to: value)
+            say(.change, "\(key.title) \(before) → \(result)")
+        }
+        if let target = ordered["compensation"] {
+            try check()
+            guard let field = camera.row("compensation"), field.choices.contains(target) else { throw CameraCommandError.stale }
+            if field.value != target { _ = try await camera.set(field, to: target) }
+        }
+        try check()
+        if let plan {
+            let report = await lighting.apply(plan)
+            for message in report.messages { say(.change, message) }
+            try report.requireSuccess()
+        }
+        try check()
+        if adjust != frames.adjust || grade != frames.grade {
+            if adjust != frames.adjust { keep(adjust) }
+            try await setGrade(grade)
+        }
+    }
+
+    func save(to slot: Slot) {
+        guard !editsLocked, !camera.demo || !persists else { return }
+        let image = frames.graded
+        let lights = lighting.snapshot()
+        guard image != nil || camera.isReady || !lights.isEmpty else {
+            say(.problem, "Connect a camera or assign a light before saving.")
+            return
+        }
+        var values: [String: String] = [:]
+        for key in Setting.allCases {
+            let value = camera.value(key)
+            if camera.options(key).contains(value), !value.hasPrefix("Photo") { values[key.rawValue] = value }
+        }
+        if let ev = camera.row("compensation"), ev.choices.contains(ev.value) { values[ev.id] = ev.value }
+        let recipe = Recipe(name: "My \(slot.rawValue)", about: "Saved by you", room: "As in the reference picture.",
+                            camera: values, grade: frames.grade, adjust: frames.adjust == .none ? nil : frames.adjust,
+                            cameraName: camera.source.rawValue, cameraProfile: camera.source.id, lights: lights, pictureID: UUID())
+        sets[slot] = recipe
+        guard sets.problem == nil else { return }
+        if let image { sets.savePicture(image, for: recipe) }
+        if sets.problem == nil { say(.change, "Saved as \(slot.rawValue).") }
+    }
+}

@@ -1,17 +1,18 @@
 # Setup guide
 
-Start with the app and your camera. Skip Claude, lights or OBS if you only need manual USB control and camera recording.
+Start with the app and your camera. Skip AI, lights or OBS if you only need manual USB control and camera recording.
 
 ## 1. Build and open
-Run `zsh build.sh`, then open **FX3 Director.app**. macOS will ask for the camera, microphone and speech recognition. Allow the ones you want to use.
+Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and microphone listening off. Enable listening explicitly with the mic button. Allow the macOS permissions for the features you use.
 
 Press **Try demo** to look around first. The camera menu at the top left switches between Sony and Fujifilm.
 
-## 2. Claude (the director's brain)
-1. Install [Claude Code](https://claude.com/claude-code).
-2. Open Terminal, run `claude` once and sign in.
+## 2. Optional AI direction
+1. Sign in to your preferred CLI. Open the Director's **AI off** menu and choose **Codex** or **Claude Code**.
+2. Review the available models and efforts. Choose a model or follow the provider default. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
+3. Allow text sharing and, for visual tasks, stills. Script images and automatic advice each have a separate opt-in. Applying a saved set stays local.
 
-The app finds it by itself. You can switch models at the top right. Directing, requesting a look or script, choosing a set and running a shot can send photos to Claude through your account. **View → Tell me when the light changes** is on by default. After you set a look, a sustained change in lighting can automatically send a still for advice. See [privacy](../README.md#your-privacy).
+**View → Tell me when the light changes** is off on fresh installations. Older versions defaulted to on. Explicit preferences are retained. Automatic advice also requires the provider’s permission to share text and stills in the background. See [privacy](../README.md#your-privacy).
 
 ## 3. Camera
 
@@ -29,9 +30,19 @@ The app finds it by itself. You can switch models at the top right. Directing, r
 3. If the camera asks, choose Remote Shooting.
 4. Quit Imaging Edge and Photos. They can hold on to the camera.
 
-Check for a tick beside the camera name and a live picture.
+5. Press **Connect**. Check for a tick beside the camera name and a live picture.
+
+### Other cameras
+
+Use **View → HDMI** for a capture input independently of USB control. The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additional cameras. It requires a separate build and explicit camera selection.
 
 ## 4. Light
+
+Connect each lamp once and assign a role in the studio. Legacy sets use the optional **Key** role. New sets can include several different providers. Confirm what each lamp reports before saving a set. See [lighting roles and recovery](LIGHTS.md).
+
+### WLED
+
+Choose **WLED…** and enter the controller’s private IPv4 address. Grant local network permission if prompted. Check the master and segment readings before making any changes. Start with a solid, isolated linear segment, with outgoing sync, playlists and realtime input off.
 
 ### LEDLYD Integration
 
@@ -58,7 +69,7 @@ Finding, connecting, refreshing and saving a reading leave the light unchanged. 
 
 **Reconnecting** means the app is trying to reach the same light again. It reads the light before enabling adjustments and never replays an interrupted command. If all three attempts fail, check the light’s power and range, then click **Reconnect**. Other lights remain independent.
 
-This integration requires connected mode. Broadcast-only lamps, power and effects are unsupported. A matching name does not guarantee compatibility. Mac discovery has shown a matching device. Readings, adjustments, colour and simultaneous connections still need physical verification on Mac. The director and its automatic looks cannot change these lights.
+This integration requires connected mode. Broadcast-only lamps, power and effects are unsupported. A matching name does not guarantee compatibility. To authorise a lamp for the Director, bind its role and enable **Allow AI adjustments**. This permission is separate from image sharing.
 
 ### amaran
 
@@ -68,11 +79,11 @@ This integration requires connected mode. Broadcast-only lamps, power and effect
 ## 5. OBS (to record on the Mac)
 1. Install [OBS](https://obsproject.com) and open it once, then quit it.
 2. Plug your HDMI capture card into the camera and the Mac.
-3. In FX3 Director press **Connect OBS**. It turns on OBS's remote control and makes its own setup called "FX3 Director". Your other OBS setups are left alone.
+3. In FX3 Director press **Connect and set up OBS**. It turns on OBS's remote control and makes its own setup called "FX3 Director". Your other OBS setups are left alone.
 
 OBS recordings go to **Movies > FX3 Director**. For Google Meet and similar, choose **OBS Virtual Camera** as your camera.
 
-Normal startup waits for USB discovery before connecting to an already running OBS and skips automatic connection when it selects the X-S20. With the FX3, connecting OBS makes it the recording destination. With the X-S20, **REC** still targets the camera card. To switch to **REC OBS**, enable **View → Record in OBS**.
+The explicit setup action can enable remote control, launch OBS, provision and select the app’s own profile and scenes, install colour filters and start the virtual camera. Discovery alone leaves OBS untouched. With the FX3, connecting OBS makes it the recording destination. With the X-S20, **REC** still targets the camera card. To switch to **REC OBS**, enable **View → Record in OBS**.
 
 Verify the scene and capture input in OBS itself. Selecting an HDMI view in FX3 Director only changes the preview. Test HDMI monitoring with your setup before relying on it during an X-S20 card take.
 
@@ -82,23 +93,29 @@ On calls, wear headphones. Otherwise the other person is recorded twice.
 This is the step that makes the advice good. Copy the example file:
 
 ```bash
-mkdir -p ~/Library/Application\ Support/FX3\ Director && cp rig.example.json ~/Library/Application\ Support/FX3\ Director/rig.json
+mkdir -p ~/Library/Application\ Support/FX3\ Director && cp -n rig.example.json ~/Library/Application\ Support/FX3\ Director/rig.json
 ```
 
 Open it and change it to match your desk:
 
 | Setting | What to write |
 |---|---|
-| `captureCard` | Part of your capture card's name. Leave empty to use the first one found |
+| `captureCard` | A unique part of the capture card name. An empty hint requires exactly one eligible external input |
 | `microphone` | Part of your microphone's name. Leave empty for the Mac's own choice |
+| `captureID` | Optional exact macOS capture device unique ID. Takes precedence over the name |
+| `microphoneID` | Optional exact macOS audio device unique ID for speech and OBS. Takes precedence over the name |
 | `light` | Where your light is and what is on it, in plain words |
 
-Quit and reopen the app.
+Quit and reopen the app. If two inputs share a name, use their platform identifiers or disconnect the unused device. Missing pins never fall back to the first device. Verify both inputs in OBS before filming.
 
 ## 7. First shoot
-1. Check framing, focus, sound, battery and card space. For an optional directed setup, choose **Day** or **Night** and click a set. This can change camera settings, colour and amaran lights. Enable the mic to reply by voice, or use the on-screen buttons.
+1. Check framing, focus, sound, battery and card space. Choose **Day** or **Night** and click a saved set to apply compatible camera, colour and light changes locally. For optional AI coaching, choose **Direct me**. Enable the mic to reply by voice, or use the on-screen buttons.
 2. Check the destination and record a short test. **REC** records on the camera. **REC OBS** records on the Mac. On X-S20 card takes, the app pauses USB preview automatically because concurrent preview interfered with stopping the recording in testing.
 3. Press **Stop** and check the selected destination. For camera takes, confirm the camera has stopped and play back the card clip. An OBS timer only reports OBS activity.
+
+**Timed take** runs a five-second countdown and uses the current shot duration plus two seconds, or 17 seconds without a shot. **Run this shot** adds AI setup and review when available. Both leave a continuous OBS file rolling until you explicitly press **Stop**. A camera take started by the job stops at the end. Check the recorder directly if the app reports uncertain status.
+
+**Local files.** Under `~/Library/Application Support/FX3 Director/`, `sets.v2.json` keeps role-based scenes alongside the untouched `sets.json`. The first successful migration keeps existing slots and references. `Takes/` holds one JSON file per take, including its shot ID when known, outcome, observed times, optional OBS offset, available file path and optional review. Earlier take notes are preserved. An entry marked starting or recording after a crash needs a physical check. Keep these files private. To roll back, quit the app and use the previous build with the original files. Back up new sets before moving or removing the v2 archive.
 
 Like how it looks? Open the three-dot menu on a set and choose **Save what I have now**.
 
@@ -110,11 +127,11 @@ Like how it looks? Open the three-dot menu on a set and choose **Save what I hav
 ## If something goes wrong
 | You see | Try |
 |---|---|
-| FX3 isn't accepting control | Set the Sony USB mode to Remote Shooting, then press Reconnect |
+| FX3 isn't accepting control | Set the Sony USB mode to Remote Shooting, then press Connect |
 | X-S20 missing | Check USB Tether Shooting Auto, movie standby and macOS removable volume access. Click Connect in standby |
 | X-S20 stop or connection error | Check the body immediately. Stop there if needed and confirm standby before reconnecting |
 | The amaran light isn't listed | Open amaran Desktop and check the light is on and added there |
-| "OBS is open, but its remote control is off" | Quit OBS, then press Connect OBS |
+| "OBS is open, but its remote control is off" | Quit OBS, then press Connect and set up OBS |
 | It can't hear you | Turn on Dictation in System Settings > Keyboard |
-| "Claude didn't answer" | Run `claude` in Terminal and check you're signed in |
+| AI unavailable | Check the selected CLI's sign-in, choose **Refresh models** and review [sharing permissions](AI.md). |
 | The picture is squeezed in a call | Choose OBS Virtual Camera in the call app, not the capture card |

@@ -1,31 +1,54 @@
+import StudioCore
 import SwiftUI
 
 /// Everything needed to bring a look back: camera, light, colour, and what the room should be doing.
 struct Recipe: Codable, Equatable {
     var name: String, about: String, room: String
     var camera: [String: String]
-    var brightness: Double, kelvin: Int, hue = 0, saturation = 0
+    var brightness: Double?, kelvin: Int?, hue: Int?, saturation: Int?
     var grade: Grade
     /// Colour correction on top of the look. Missing in older saved sets.
     var adjust: Adjust? = nil
     var cameraName: String? = nil
+    var cameraProfile: String? = nil
 
-    /// Preserve the original Sony recipes. Translate only exact supported
-    /// values and keep camera-specific profiles on the matching body.
+    var lights: [SceneLight]?
+    var pictureID: UUID?
+
+    var sceneLights: [SceneLight] {
+        if let lights { return lights }
+        guard let brightness, let kelvin else { return [] }
+        return [.legacy(brightness: brightness, kelvin: kelvin, hue: hue ?? 0, saturation: saturation ?? 0)]
+    }
+
+    var portable: Self {
+        var copy = self
+        copy.lights = sceneLights
+        copy.brightness = nil
+        copy.kelvin = nil
+        copy.hue = nil
+        copy.saturation = nil
+        return copy
+    }
+
+    /// Generic recipes translate units through the selected driver. Never
+    /// transplant a provider-specific mode or picture profile onto another body.
     @MainActor func forCamera(_ device: Camera) -> [String: String] {
-        if !device.isFuji {
-            guard cameraName == CameraSource.fuji.rawValue else { return camera }
-            return camera.filter { key, value in
-                guard let setting = Setting(rawValue: key), setting != .mode, setting != .profile else { return false }
-                return device.options(setting).contains(value)
+        guard device.isReady else { return [:] }
+        let source = cameraName ?? CameraSource.sony.rawValue
+        let same = cameraProfile.map { $0 == device.source.id } ?? (source == device.source.rawValue)
+        if same && cameraProfile == nil && !device.usesTether { return camera }
+        var compatible: [String: String] = [:]
+        for setting in Setting.allCases {
+            guard let value = camera[setting.rawValue] else { continue }
+            if !same && (setting == .mode || setting == .profile) { continue }
+            guard !value.hasPrefix("Photo") else { continue }
+            if let match = device.exactTarget(setting, value: value) {
+                compatible[setting.rawValue] = match
             }
-        }
-        var compatible: [String:String] = [:]
-        for key in Setting.allCases {
-            guard let value = camera[key.rawValue], let field = device.row(key.tetherID) else { continue }
-            if let match = device.compatible(value, with: field) { compatible[key.rawValue] = match }
-            if key == .kelvin && (camera["wb"] == nil || camera["wb"] == "Kelvin") {
-                if device.options(.wb).contains("Kelvin") { compatible["wb"] = "Kelvin" }
+            if setting == .kelvin, camera["wb"] == nil || camera["wb"] == "Kelvin",
+               device.options(.wb).contains("Kelvin") {
+                compatible["wb"] = "Kelvin"
                 if device.value(.wb) != "Kelvin" { compatible["kelvin"] = value }
             }
         }
@@ -93,7 +116,10 @@ struct Recipe: Codable, Equatable {
     ]
     static var all: [Recipe] { night + day }
     /// Saved next to the recordings, so they are easy to find and share.
-    var picture: URL { Grade.folder.appendingPathComponent("\(name).jpg") }
+    var picture: URL {
+        let key = pictureID?.uuidString ?? name.replacingOccurrences(of: "/", with: "_")
+        return Grade.folder.appendingPathComponent("\(key).jpg")
+    }
 }
 
 /// One of the one-click sets. Which recipe each holds can be changed.
@@ -110,25 +136,61 @@ enum Slot: String, CaseIterable, Identifiable {
     /// Bumped when a reference picture is saved, so the cards reload it.
     @Published var pictures = 0
     @Published var day = Slot.isDay(Date())
-    private let store: URL
-    init() {
-        store = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FX3 Director/sets.json")
-        guard !CommandLine.arguments.contains("--selftest") else { return }
-        if let d = try? Data(contentsOf: store), let r = try? JSONDecoder().decode([String: Recipe].self, from: d) { recipes = r }
+    private let store: URL?
+    private var writable = true
+    @Published private(set) var problem: String?
+    private struct Archive: Codable, Equatable {
+        var version: Int
+        var recipes: [String: Recipe]
     }
+
+    init(directory: URL? = StudioStorage.directory, enabled: Bool = true) {
+        store = enabled ? directory?.appendingPathComponent("sets.v2.json") : nil
+        guard let store, let directory else { return }
+        let legacy = directory.appendingPathComponent("sets.json")
+        do {
+            if FileManager.default.fileExists(atPath: store.path) {
+                let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: store))
+                guard archive.version == 2 else { throw CameraError("Unsupported sets version.") }
+                recipes = archive.recipes
+            } else if FileManager.default.fileExists(atPath: legacy.path) {
+                let old = try JSONDecoder().decode([String: Recipe].self, from: Data(contentsOf: legacy))
+                recipes = old.mapValues(\.portable)
+                try save(recipes)
+            }
+        } catch {
+            writable = false
+            problem = "Could not load or migrate the saved sets. The files are unchanged. Check the files in Application Support."
+        }
+    }
+
+    private func save(_ updated: [String: Recipe]) throws {
+        guard let store else { return }
+        try StudioStorage.save(Archive(version: 2, recipes: updated), at: store)
+    }
+
     subscript(_ s: Slot) -> Recipe {
         get {
-            if let r = recipes[s.rawValue] { return Recipe.all.first { $0.name == r.name } ?? r }
-            switch s { case .day1: return Recipe.day[0]; case .day2: return Recipe.day[1]; case .day3: return Recipe.day[2]; case .day4: return Recipe.day[3]; case .night1: return Recipe.night[0]; case .night2: return Recipe.night[1]; case .night3: return Recipe.night[2]; case .night4: return Recipe.night[3] }
+            if let saved = recipes[s.rawValue] { return saved }
+            let slots = Slot.allCases.filter { $0.isDay == s.isDay }
+            return (s.isDay ? Recipe.day : Recipe.night)[slots.firstIndex(of: s) ?? 0]
         }
         set {
-            recipes[s.rawValue] = newValue
-            if let d = try? JSONEncoder().encode(recipes) { try? d.write(to: store, options: .atomic) }
+            guard writable else { return }
+            var copy = recipes
+            copy[s.rawValue] = newValue.portable
+            do { try save(copy); recipes = copy; problem = nil }
+            catch { problem = "Could not save the set. Check disk space and permissions." }
         }
     }
     func savePicture(_ i: CGImage, for r: Recipe) {
-        try? FileManager.default.createDirectory(at: Grade.folder, withIntermediateDirectories: true)
-        try? Claude.jpeg(i, width: 1920)?.write(to: r.picture); pictures += 1
+        guard store != nil, writable else { return }
+        do {
+            try FileManager.default.createDirectory(at: Grade.folder, withIntermediateDirectories: true)
+            guard let jpeg = StudioJPEG.encode(i, width: 1920) else { throw CameraError("Cannot encode reference.") }
+            try jpeg.write(to: r.picture, options: .atomic)
+            pictures += 1
+        } catch { problem = "Could not save the reference picture." }
     }
 }
 
@@ -137,9 +199,10 @@ struct SetsRow: View {
     @ObservedObject var sets: Sets
     @ObservedObject var obs: OBS
     @ObservedObject var camera: Camera
-    private var locked: Bool { d.busy != nil || d.isRecording || camera.busy || !camera.isReady }
+    private var locked: Bool { d.busy != nil || d.editsLocked || camera.busy }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let error = sets.problem { Text(error).foregroundStyle(.orange) }
             Picker("Time of day", selection: $sets.day) { Text("Day call").tag(true); Text("Night video").tag(false) }.pickerStyle(.segmented).labelsHidden()
             let slots = Slot.allCases.filter { $0.isDay == sets.day }
             ForEach(Array(stride(from: 0, to: slots.count, by: 2)), id: \.self) { i in
@@ -164,6 +227,7 @@ struct SetsRow: View {
                 Menu {
                     Section("Look for \(s.rawValue)") { ForEach(s.isDay ? Recipe.day : Recipe.night, id: \.name) { o in Button("\(o.name): \(o.about)") { sets[s] = o } } }
                     Divider()
+                    Button("Apply and ask for direction") { d.coach(s) }.disabled(locked)
                     Button("Save what I have now as \(s.rawValue)") { d.save(to: s) }.disabled(locked)
                 } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Change \(s.rawValue)")
             }

@@ -1,10 +1,10 @@
 # How it works
 
-Swift and macOS frameworks handle the camera connections with no external camera SDK.
+The native build uses Swift and macOS frameworks. The optional [libgphoto2 helper](GPHOTO.md) runs separately. See [Extending the studio](EXTENDING.md) for the shared contracts and tests.
 
 ## Camera connections
 
-`StudioCamera.swift` routes the main viewer, manual controls, Director requests, saved sets and recording commands to one selected camera. Switching bodies clears old frames and restores separate colour settings. The Sony driver gives the FX3 priority during initial USB discovery. If only the X-S20 is detected, the workspace offers **Connect in standby**.
+`StudioCamera.swift` routes the main viewer, manual controls, Director requests, saved sets and recording commands to one selected camera. Switching bodies clears old frames and restores separate colour settings. Passive discovery prefers a recognised FX3. Selecting a camera and opening its control session are separate actions. If only the X-S20 is detected, the workspace offers **Connect in standby**.
 
 The X-S20 driver uses ImageCaptureCore and PTP. It checks the model, firmware 3.30 and advertised operations. `TetherController` serializes preview, reads and changes. It stops USB preview before a change, checks the resulting value and resumes preview in standby. Disconnect closes the session while keeping macOS device discovery available for a later connection.
 
@@ -16,14 +16,14 @@ New drivers implement `TetherCamera` and supply a `TetherModel`. Preview and mov
 
 ## One round of directing
 1. Take the newest still from the camera.
-2. Measure it: brightness, blown-out areas, crushed blacks, colour balance.
-3. Send Claude the still, the numbers, the exact values the camera allows now, and what has been said so far.
-4. Claude answers in a fixed form: what to say, one thing to ask for, and which settings to change.
-5. The app applies the settings and reads each one back.
+2. Measure brightness, blown-out areas, crushed blacks and colour balance locally.
+3. With sharing enabled, send the selected provider the still, measurements, available controls and relevant conversation.
+4. The provider returns structured suggestions for what to say, one thing to ask for and any proposed changes.
+5. Validate the proposal against the current device sessions and permissions. Apply supported settings and check the resulting readings.
 6. It speaks, then waits for you to answer or for the picture to change and settle.
 7. Repeat, usually until it says you're ready.
 
-Claude requests use your Claude Code login with tools switched off. The app applies supported changes itself. Requests can include live and reference stills. If a directed take has no live frames for review, the app skips that request. See [privacy](../README.md#your-privacy) for automatic lighting advice.
+The [AI provider menu](AI.md) uses Codex or Claude Code model metadata. Listing models sends no prompt or still. A directed job keeps the selected provider, model and effort through review. With no fresh review frames, the app skips review and keeps the local take record. [Automatic lighting advice](../README.md#your-privacy) requires separate permission and has no device actions.
 
 ## Live LEDLYD controls
 Each lamp has its own Bluetooth connection, target, confirmed reading and update task. **Add light** starts a separate search. Selecting a lamp changes which controls you see. A short rate limit combines rapid edits so each lamp receives its latest target. Finding, connecting, naming, refreshing and saving a reading never change the light.
@@ -44,17 +44,22 @@ The Swift implementation is independent. Lumen’s [frame codec](https://github.
 | File | Job |
 |---|---|
 | `App.swift` | The window |
-| `Director.swift` | The director: what it knows, how it decides, takes and reviews |
-| `Claude.swift` | Asks Claude a question about a picture |
+| `StudioCore/` | Device identities, typed capabilities, model choices, scene planning and take state |
+| `Director.swift` | Job lifecycle, prompts, conversation and local drift detection |
+| `DirectorScenes.swift`, `StudioStorage.swift` | Validate edits, apply sets, save versioned scenes and take records |
+| `DirectorTakes.swift` | Pin recording destinations, record, stop, log and review |
+| `StudioAdvisor.swift`, `AdvisorMenu.swift` | Provider selection, permissions and job state |
+| `CodexProvider.swift`, `Claude.swift`, `AIProcess.swift` | Model discovery, isolated subprocesses and structured requests |
+| `StudioJPEG.swift`, `AdvisorOutput.swift` | Local image encoding, measurements and response validation |
 | `StudioCamera.swift`, `TetherPanel.swift` | Camera selection and controls in the main window |
-| `Camera.swift`, `Sony.swift`, `HDMI.swift` | Shared frame store, Sony USB and HDMI viewer |
+| `CameraFrames.swift`, `Camera.swift`, `Sony.swift`, `HDMI.swift` | Shared frame store, Sony USB and HDMI viewer |
 | `TetherCamera.swift`, `TetherController.swift`, `TetherUSB.swift` | Camera capabilities, session management and PTP transport |
 | `FujiCamera.swift`, `FujiISO.swift`, `FujiExposure.swift`, `FujiStatus.swift` | X-S20 identity checks, settings and status |
 | `FujiPreview.swift`, `FujiMovie.swift` | USB preview and card recording |
-| `Amaran.swift` | Talks to the light |
+| `StudioLighting.swift`, `Amaran.swift`, `LEDLYDSession.swift`, `WLED.swift` | [Lighting sessions, bindings and readback](LIGHTS.md) |
 | `LEDLYD.swift`, `LEDLYDBluetooth.swift`, `LEDLYDRig.swift`, `LEDLYDPanel.swift` | Per-lamp connections, white and colour controls, and presets |
 | `LEDLYDTests.swift`, `LEDLYDRigTests.swift`, `LEDLYDRecoveryTests.swift` | Hardware-free LEDLYD checks included in `--selftest` |
-| `OBS.swift` | Sets up OBS, records and streams |
+| `OBS.swift`, `OBSSetup.swift`, `OBSRecorder.swift` | OBS connection, managed setup and output status |
 | `Sets.swift` | The 26 looks |
 | `Grade.swift`, `Correct.swift` | Colour looks, correction and matching |
 | `Skin.swift` | Skin clean-up on finished videos |

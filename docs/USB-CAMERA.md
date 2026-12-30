@@ -1,6 +1,6 @@
 # Fujifilm X-S20 over USB
 
-The X-S20 shares the main viewer, settings, guides, prompter, looks and Director controls with the Sony FX3. The USB driver requires **X-S20 firmware 3.30**. A data cable is enough for preview, manual controls and recording to the card. These work without Wi-Fi, Bluetooth, the Fujifilm SDK, OBS or Claude.
+The X-S20 shares the main viewer, settings, guides, prompter, looks and Director controls with the Sony FX3. The USB driver requires **X-S20 firmware 3.30**. A data cable is enough for preview, manual controls and recording to the card. These work without Wi-Fi, Bluetooth, the Fujifilm SDK, OBS or AI.
 
 ## Connect in movie standby
 
@@ -10,7 +10,7 @@ The X-S20 shares the main viewer, settings, guides, prompter, looks and Director
 4. Click **Connect in standby**. Allow **Removable Volumes** if prompted. If the connection times out, finish the prompt and try again. Check **System Settings → Privacy & Security → Files & Folders → FX3 Director** if needed.
 5. Compare the settings with the camera. The preview starts automatically when available. Use **Disconnect** before switching to another tethering app.
 
-**Launch shortcut.** With FX3 Director closed, double-click [USB Camera.command](../USB%20Camera.command) or launch with `--fujifilm`. Both open the main workspace with Fujifilm selected, microphone off and automatic OBS connection skipped. Normal startup also skips automatic OBS connection when it selects the X-S20. If the app is running, use its camera menu. **Try demo** simulates the camera, including the timer.
+**Launch shortcut.** With FX3 Director closed, double-click [USB Camera.command](../USB%20Camera.command) or launch with `--fujifilm`. Both open the main workspace with Fujifilm selected, microphone off and automatic OBS connection skipped. Normal startup also leaves OBS and microphone listening off for all cameras. If the app is running, use its camera menu. **Try demo** simulates the camera, including the timer.
 
 ## Change settings
 
@@ -36,7 +36,7 @@ Use the app’s **REC** button while using USB preview. Starting a take on the b
 
 - For continuous monitoring, choose your HDMI capture card in **View** before recording. USB remains connected for control. Test this combination before a shoot. Simultaneous HDMI monitoring and X-S20 card recording are unverified.
 - To record on the Mac instead, connect OBS and select **View → Record in OBS**. Check for **REC OBS** and verify the scene and capture input in OBS itself. They are independent of the Director viewer. An OBS timer, a red border and the prompter cannot confirm a camera recording.
-- **Run this shot** can send live stills to Claude for review. USB-only X-S20 card takes skip the review because the preview pauses. Check the original on the card. See [privacy and automatic lighting advice](../README.md#your-privacy).
+- **Run this shot** can send stills to the [selected AI provider](AI.md) for setup and review. USB-only X-S20 card takes skip the review because the preview pauses. Check the original on the card. See [privacy and automatic lighting advice](../README.md#your-privacy).
 
 ## Development
 
