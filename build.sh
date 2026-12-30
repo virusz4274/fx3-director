@@ -19,7 +19,7 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Find and connect to LEDLYD lights you select. Adjust brightness, white temperature and supported colours live.</string>
-<key>NSCameraUsageDescription</key><string>Shows the picture from your FX3 so the director can see the shot.</string>
+<key>NSCameraUsageDescription</key><string>Connect to your camera to read settings and show the live picture.</string>
 <key>NSMicrophoneUsageDescription</key><string>Lets you talk to the director. Your voice is turned into text on this Mac and the sound is never saved.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say to the director into text, on this Mac.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

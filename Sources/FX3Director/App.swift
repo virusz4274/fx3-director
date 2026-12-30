@@ -27,7 +27,8 @@ import AVFoundation
                 let c = await Tests.ledlyd()
                 let d = await Tests.ledlydRig()
                 let e = await Tests.ledlydRecovery()
-                exit(a && b && c && d && e ? 0 : 1)
+                let usb = await Tests.tethered()
+                exit(a && b && c && d && e && usb ? 0 : 1)
             }
             RunLoop.main.run()
         }
@@ -104,6 +105,7 @@ import AVFoundation
             Task { exit(await Tests.probe() ? 0 : 1) }
             RunLoop.main.run()
         }
+        if CommandLine.arguments.contains("--fujifilm") { TetherApp.main(); return }
         if CommandLine.arguments.contains("--ledlyd") {
             LEDLYDApp.main()
         } else {
@@ -113,6 +115,7 @@ import AVFoundation
 }
 
 struct DirectorApp: App {
+    @NSApplicationDelegateAdaptor(TetherLifecycle.self) private var tether
     @StateObject private var store = Store()
     var body: some Scene {
         Window("FX3 Director", id: "main") {
@@ -128,11 +131,13 @@ struct DirectorApp: App {
                     Tests.snapshotIfAsked()
                 }
         }
+        TetherWindow(controller: tether.controller)
         LEDLYDWindow()
     }
 }
 
 struct RootView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
     @ObservedObject var hdmi: HDMI
@@ -199,7 +204,8 @@ struct RootView: View {
             Toggle("Guides", isOn: $ui.guides)
             Toggle("Prompter", isOn: $ui.prompter)
             Menu(hdmi.activeID == nil ? "View: USB" : "View: HDMI") {
-                Button("USB from camera") { hdmi.stop(); camera.wantsLiveView = true }
+                Button("Fujifilm X-S20…") { openWindow(id: "usb-camera") }
+                Button("USB from FX3") { hdmi.stop(); camera.wantsLiveView = true }
                 ForEach(hdmi.devices, id: \.uniqueID) { d in
                     Button("HDMI: \(d.localizedName)") { camera.wantsLiveView = false; Task { await hdmi.use(d); if hdmi.activeID == nil { camera.wantsLiveView = true } } }
                 }
@@ -215,19 +221,16 @@ struct RootView: View {
     private var settingsBar: some View {
         HStack(spacing: 6) {
             ForEach(Setting.allCases, id: \.self) { s in
-                let opts = camera.options(s)
+                let field = CameraReadout(id: s.rawValue, title: s.title, value: camera.value(s), choices: camera.options(s))
                 Menu {
-                    ForEach(opts, id: \.self) { o in
+                    ForEach(field.choices, id: \.self) { o in
                         Button(o) { Task { do { _ = try await camera.set(s, to: o) } catch { director.say(.problem, error.localizedDescription) } } }
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(s.title).font(.caption).foregroundStyle(.secondary)
-                        Text(camera.value(s)).font(.system(size: 15, weight: .medium)).monospacedDigit().lineLimit(1)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    CameraSettingLabel(field: field)
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .disabled(opts.isEmpty || camera.recording)
+                .disabled(field.choices.isEmpty || camera.recording)
             }
             Button { director.toggleRecord() } label: {
                 HStack { Image(systemName: rolling ? "stop.fill" : "circle.fill"); Text(rolling ? "Stop" : "REC") }.frame(width: 74)
@@ -278,6 +281,7 @@ struct Prompter: View {
 }
 
 struct ConnectHelp: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var camera: Camera
     @ObservedObject var hdmi: HDMI
     var body: some View {
@@ -290,6 +294,7 @@ struct ConnectHelp: View {
             HStack {
                 Button("Reconnect") { camera.reconnect() }
                 Button("Try the demo camera") { camera.startDemo() }
+                Button("Fujifilm X-S20…") { openWindow(id: "usb-camera") }
             }
         }
         .frame(maxWidth: 460, alignment: .leading).padding(24)
