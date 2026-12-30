@@ -278,14 +278,13 @@ extension StudioLighting {
                     providerControls(endpoint).disabled(locked || lighting.isLocked())
                 }
             }
-            if let role {
+            // Keep the opt-out visible while a Bluetooth command is pending.
+            if endpoint.blocked == nil || lamp != nil || role != nil {
                 Toggle("Allow AI adjustments", isOn: Binding(
-                    get: { lighting.bindings[role]?.allowsAI ?? false },
-                    set: { enabled in
-                        guard lighting.bindings[role]?.endpoint == endpoint.id else { return }
-                        lighting.allowAI(enabled, for: role)
-                    }))
-                    .disabled(!lighting.canToggleAI(for: role))
+                    get: { lighting.activeProfile.allowsAI(for: endpoint.id) },
+                    set: { lighting.allowAI($0, for: endpoint.id) }))
+                    .disabled(!lighting.canToggleAI(for: endpoint.id))
+                    .help("Let the Director adjust this light when you ask for a look or direction.")
                     .font(.callout)
             }
         }

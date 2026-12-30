@@ -18,7 +18,7 @@ import Testing
     #expect(studio.activeProfile.name == "Desk")
     #expect(studio.activeProfile.cameraSourceID == "fixture")
     #expect(studio.activeProfile.cameraIdentity == "body")
-    #expect(studio.bindings["key"] == LightBinding(endpoint: old.endpoint))
+    #expect(studio.bindings["key"] == old)
     let fixture = ProfileLamp()
     studio.register(fixture)
     studio.bind("fill", to: fixture.target.id)
@@ -30,7 +30,7 @@ import Testing
     try studio.changeProfile(.duplicate("Other desk"))
     let copy = studio.activeProfile
     #expect(copy.id != desk.id && copy.camera == camera)
-    #expect(copy.bindings["fill"]?.allowsAI == false)
+    #expect(copy.bindings["fill"]?.allowsAI == true)
     try studio.changeProfile(.camera(nil))
     try studio.changeProfile(.rename("Lights only"))
     #expect(studio.activeProfile.camera == nil)

@@ -107,7 +107,7 @@ import SwiftUI
                     }
                 }
                 if operation != .rename {
-                    Text("Copies this setup’s light assignments with AI adjustments off.").font(.caption)
+                    Text("Copies light assignments and your AI adjustment choices.").font(.caption)
                 }
                 HStack {
                     Button("Cancel") { editor.operation = nil; editor.problem = nil }

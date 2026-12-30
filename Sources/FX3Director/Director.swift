@@ -256,7 +256,11 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     // MARK: Prompts
 
     var cameraPrompt: String {
-        camera.isReady ? camera.source.advice : "Only a preview may be available. Do not assume a camera model or offer camera changes."
+        guard camera.isReady else { return "Only a preview may be available. Do not assume a camera model or offer camera changes." }
+        guard cameraAIEnabled else {
+            return "Camera adjustments are disabled. Leave changes empty. Work with the available lights, colour look and framing."
+        }
+        return camera.source.advice
     }
 
     var system: String { """
@@ -271,14 +275,14 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
 
     When you control lights, build the look with light first and the camera second. You can't see where a light stands, so read its direction from \
     the picture. Keep the light on a face white or near white; strong colour belongs on a background or a clear creative request. Never raise a light aimed at a person \
-    above 35% at night or 50% in daylight unless asked; if a face still looks dark, raise the ISO instead. Expect light and camera changes to land together, and allow for both when you choose exposure.
+    above 35% at night or 50% in daylight unless asked; if a face still looks dark, raise the ISO only if allowed. Account for any permitted camera changes when you choose exposure.
 
     Check for harsh light every time, and be strict. Signs: a shiny hot patch on the forehead, nose or head, pale washed-out skin, a white shirt losing its texture, \
     a hard-edged shadow under the chin, beard or glasses, or a face lit flat from the front. A lower level fixes brightness and shine, so do that first. It does not \
     make light soft: only a bigger source does. So if shadows are still hard-edged, ask the person to put the softbox or diffuser on, or turn the light to bounce off a pale wall beside them, \
     or move it further to one side. When they say the light is harsh, believe them.
 
-    Use fixed white balance in kelvin, not Auto, so colour doesn't drift between shots.
+    If white balance is adjustable, use a fixed temperature in kelvin so colour doesn't drift between shots.
 
     The person knows nothing about cameras or lighting. Never use jargon with them. For things only they can do, name the object you see and the \
     action: "Close the curtain behind you", "Turn on the lamp on your left", "Turn off the ceiling light", "Move your chair a little left". Say left and right as they see it from \
@@ -294,12 +298,13 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     {"type":"object","additionalProperties":false,"required":["title","look","shots"],"properties":{"title":{"type":"string"},"look":{"type":"string","description":"The visual idea in two sentences"},"shots":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","line","framing","light","seconds"],"properties":{"title":{"type":"string"},"line":{"type":"string","description":"Exact words to say. Empty for b-roll"},"framing":{"type":"string"},"light":{"type":"string"},"seconds":{"type":"integer"}}}}}}
     """
     var changesSchema: String {
-        let keys = editableSettings.map { "\"\($0.rawValue)\"" }.joined(separator: ",")
+        let settings = editableSettings
+        let keys = settings.map { "\"\($0.rawValue)\"" }.joined(separator: ",")
         let allowed = keys.isEmpty ? "" : ",\"enum\":[\(keys)]"
         let grades = Grade.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ",")
         return """
         "grade":{"type":"string","enum":[\(grades)]},
-        "changes":{"type":"array","maxItems":\(editableSettings.count),"items":{"type":"object","additionalProperties":false,
+        "changes":{"type":"array","maxItems":\(settings.count),"items":{"type":"object","additionalProperties":false,
           "required":["setting","value","why"],"properties":{"setting":{"type":"string"\(allowed)},"value":{"type":"string"},"why":{"type":"string"}}}},
         "lights":\(lighting.schema)
         """
@@ -328,7 +333,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         return s
     }
     var settingsText: String {
-        Setting.allCases.map { s in
+        let controls = cameraAIEnabled ? Setting.allCases.map { s in
             // Never offer photo modes: they would end movie shooting.
             let o = camera.options(s).filter { s != .mode || !$0.hasPrefix("Photo") }
             var t = "\(s.rawValue): now \(camera.value(s)); "
@@ -337,7 +342,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             } else if s == .kelvin, let hint = camera.kelvinHint { t += hint }
             else { t += o.isEmpty ? "cannot be changed now" : "allowed \(o.joined(separator: ", "))" }
             return t
-        }.joined(separator: "\n") + "\nColour look, added after the camera and already in the picture you see: now \(frames.grade.rawValue); choices: "
+        }.joined(separator: "\n") : "Camera adjustments are disabled. Leave changes empty."
+        return controls + "\nColour look, added after the camera and already in the picture you see: now \(frames.grade.rawValue); choices: "
             + Grade.allCases.map { "\($0.rawValue) (\($0.about))" }.joined(separator: "; ") + ". Not for log profiles."
     }
 
@@ -449,7 +455,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
 
         \(request.map { "The person asks: \($0)\n" } ?? "")
 
-        Set the camera for this shot. List only settings that should change. Make the whole correction in one go rather than in small steps. \
+        Set up this shot using only the permitted controls. List only settings that should change. Make the whole correction in one go rather than in small steps. \
         If the picture already works, change nothing and set ready to true. Set ready to false only when something would spoil the take.
         """, images: [img], schema: lookSchema)
         try await apply(look.changes, look.lights, look.grade, baseline: baseline)
@@ -544,7 +550,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                 \(settingsText)
                 \(lightsText)
 
-                Take charge. Set the camera, lights and colour look yourself, without asking. Ask the person only for what needs hands, one thing at a time, biggest improvement first: \
+                Take charge. Use only permitted controls for the camera, lights and colour look. Ask the person only for what needs hands, one thing at a time, biggest improvement first: \
                 room lights and lamps on or off, curtains, where the light stands, moving the chair, tilting the camera, clearing something out of the frame, posture, where to look. \
                 Name the exact object and say where it is from their seat. Say plainly whether your last request happened, judging only by the pictures. \
                 If it didn't, ask once more in different words; after that, or if they say they can't, drop it and work around it. Never ask twice for something done. \

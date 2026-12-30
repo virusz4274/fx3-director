@@ -153,7 +153,7 @@ import StudioCore
         guard canEditProfiles, endpoints.filter({ $0.id == endpoint }).count == 1,
               role.map(Self.roles.contains) ?? true else { return }
         var next = bindings.filter { $0.value.endpoint != endpoint }
-        if let role { next[role] = LightBinding(endpoint: endpoint) }
+        if let role { next[role] = LightBinding(endpoint: endpoint, allowsAI: activeProfile.allowsAI(for: endpoint)) }
         saveBindings(next)
     }
 
@@ -162,7 +162,42 @@ import StudioCore
         saveBindings(bindings.filter { $0.key != role })
     }
 
-    // Keep revocation available during a job. Enabling a role still requires an unlocked profile.
+    // Keep revocation available during a job. Enabling requires an unlocked profile.
+    func cameraAIEnabled(_ sourceID: String) -> Bool {
+        profileFreshnessProblem == nil && activeProfile.excludedCameras?.contains(sourceID) != true
+    }
+
+    func canToggleCameraAI(_ sourceID: String) -> Bool {
+        !closed && (cameraAIEnabled(sourceID) || canEditProfiles)
+    }
+
+    func setCameraAI(_ enabled: Bool, sourceID: String) {
+        guard canToggleCameraAI(sourceID), cameraAIEnabled(sourceID) != enabled else { return }
+        var next = equipment
+        var excluded = activeProfile.excludedCameras ?? []
+        if enabled { excluded.remove(sourceID) } else { excluded.insert(sourceID) }
+        next.active.excludedCameras = excluded.isEmpty ? nil : excluded
+        saveProfile(next, revoking: !enabled)
+    }
+
+    func canToggleAI(for id: EndpointID) -> Bool {
+        !closed && (activeProfile.allowsAI(for: id) || canEditProfiles)
+    }
+
+    func allowAI(_ enabled: Bool, for id: EndpointID) {
+        guard canToggleAI(for: id), activeProfile.allowsAI(for: id) != enabled,
+              endpoints.filter({ $0.id == id }).count == 1 else { return }
+        if let role = role(for: id) {
+            allowAI(enabled, for: role)
+            return
+        }
+        var next = equipment
+        var excluded = activeProfile.excludedUnassignedLights ?? []
+        if enabled { excluded.remove(id) } else { excluded.insert(id) }
+        next.active.excludedUnassignedLights = excluded.isEmpty ? nil : excluded
+        saveProfile(next, revoking: !enabled)
+    }
+
     func canToggleAI(for role: String) -> Bool {
         guard !closed, let binding = bindings[role] else { return false }
         return binding.allowsAI || canEditProfiles
@@ -172,26 +207,26 @@ import StudioCore
         guard canToggleAI(for: role), bindings[role]?.allowsAI != enabled else { return }
         var next = bindings
         next[role]?.allowsAI = enabled
-        saveBindings(next)
+        saveBindings(next, revoking: !enabled)
     }
 
-    private func saveBindings(_ updated: [String: LightBinding]) {
+    private func saveBindings(_ updated: [String: LightBinding], revoking: Bool = false) {
         guard updated != bindings else { return }
         var next = equipment
-        next.active.bindings = updated
+        next.active.replaceBindings(updated)
+        saveProfile(next, revoking: revoking)
+    }
+
+    private func saveProfile(_ next: EquipmentProfiles, revoking: Bool) {
         do {
             try next.save(defaults, replacing: equipment)
-            if updated.mapValues(\.endpoint) != bindings.mapValues(\.endpoint) { previousScene = nil }
+            if next.active.bindings.mapValues(\.endpoint) != bindings.mapValues(\.endpoint) { previousScene = nil }
             equipment = next
         } catch {
             // A failed save must never leave a revoked permission active here.
-            var revoked = false
-            for (role, binding) in bindings where binding.allowsAI && updated[role]?.allowsAI != true {
-                equipment.active.bindings[role]?.allowsAI = false
-                revoked = true
-            }
+            if revoking { equipment = next }
             status = error.localizedDescription
-            if revoked { status += " AI permission was turned off locally. Check it again after reopening." }
+            if revoking { status += " AI permission was turned off locally. Check it again after reopening." }
             profileProblem = status
         }
     }
@@ -199,13 +234,13 @@ import StudioCore
     func plan(_ changes: [SceneLight], automated: Bool = false) throws -> LightPlan {
         guard !closed, !isLocked() else { throw LightingError("Light controls are locked.") }
         if let problem = profileFreshnessProblem { throw LightingError(problem) }
-        return try ScenePlanner.plan(changes, current: baseline, automated: automated)
+        return try ScenePlanner.plan(changes, current: automated ? aiBaseline : baseline, automated: automated)
     }
 
     func plan(_ proposals: [ProposedLight], baseline earlier: LightBaseline) throws -> LightPlan {
         guard !closed, !isLocked() else { throw LightingError("Light controls are locked.") }
         if let problem = profileFreshnessProblem { throw LightingError(problem) }
-        return try ScenePlanner.plan(proposals.map(\.request), current: baseline, automated: true, baseline: earlier)
+        return try ScenePlanner.plan(proposals.map(\.request), current: aiBaseline, automated: true, baseline: earlier)
     }
 
     private func session(_ id: EndpointID) -> (any LightSession)? {
@@ -216,7 +251,7 @@ import StudioCore
     func apply(_ plan: LightPlan, rememberLights: Bool = true) async -> LightReport {
         pendingScenes += 1
         defer { pendingScenes -= 1 }
-        let result = await plan.apply(current: { self.baseline }, locked: { self.isLocked() || self.closed },
+        let result = await plan.apply(current: { self.aiBaseline }, locked: { self.isLocked() || self.closed },
                                       sessionFor: session)
         // Named scenes own a combined camera, lighting and look recovery.
         if !result.isUnchanged { previousScene = rememberLights ? result : nil }
@@ -225,7 +260,7 @@ import StudioCore
 
     var canRestore: Bool {
         guard let previousScene, canEditProfiles,
-              let plan = try? previousScene.restorePlan(current: baseline) else { return false }
+              let plan = try? previousScene.restorePlan(current: aiBaseline) else { return false }
         return !plan.isEmpty
     }
 
@@ -234,9 +269,9 @@ import StudioCore
         pendingScenes += 1
         defer { pendingScenes -= 1 }
         do {
-            let plan = try previousScene.restorePlan(current: baseline)
+            let plan = try previousScene.restorePlan(current: aiBaseline)
             self.previousScene = nil
-            let result = await plan.apply(current: { self.baseline }, locked: { self.isLocked() || self.closed },
+            let result = await plan.apply(current: { self.aiBaseline }, locked: { self.isLocked() || self.closed },
                                           sessionFor: session)
             status = result.messages.joined(separator: " ")
         } catch { status = error.localizedDescription }

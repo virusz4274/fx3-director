@@ -170,7 +170,8 @@ import StudioCore
         return compatible(value, with: current)
     }
 
-    @discardableResult func setExact(_ setting: Setting, to wanted: String) async throws -> String {
+    @discardableResult func setExact(_ setting: Setting, to wanted: String,
+                                     beforeWrite: @MainActor () throws -> Void = {}) async throws -> String {
         if !usesTether, setting == .kelvin, value(.wb) == "Kelvin" {
             // On the FX3 the white-balance change can be visible one property
             // poll before the temperature descriptor becomes writable.
@@ -185,6 +186,8 @@ import StudioCore
             throw CameraError("\(setting.title) is locked or unavailable on this camera.")
         }
         if target == current.value { return target }
+        // The active profile or AI permission could change during the descriptor wait.
+        try beforeWrite()
         return try await set(current, to: target)
     }
 

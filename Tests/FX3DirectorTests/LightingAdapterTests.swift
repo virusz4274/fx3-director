@@ -151,7 +151,7 @@ private func strip(level: Int = 51, master: Int = 220, start: Int = 60, fx: Int 
                         #"{"bri":102,"udpn":{"nn":true},"v":true}"#])
 }
 
-@MainActor @Test func lightingProposalIsPrivateStrictAndOptIn() async throws {
+@MainActor @Test func lightingProposalIsPrivateStrictAndRespectsOptOut() async throws {
     let studio = StudioLighting(amaran: Amaran(), demo: true, defaults: nil)
     await studio.ledlyd.scan()
     let device = try #require(studio.ledlyd.available.first)
@@ -163,6 +163,9 @@ private func strip(level: Int = 51, master: Int = 220, start: Int = 60, fx: Int 
         try JSONDecoder().decode(ProposedLight.self, from: Data(value.utf8))
     }
     let suggestion = try decode(json)
+    #expect(studio.bindings["key"]?.allowsAI == true)
+    _ = try studio.plan([suggestion], baseline: studio.aiBaseline)
+    studio.allowAI(false, for: "key")
     let earlier = studio.baseline
     #expect(throws: LightingError.self) { try studio.plan([suggestion], baseline: earlier) }
     studio.allowAI(true, for: "key")

@@ -15,6 +15,12 @@ After reopening, the provider menu shows the saved model, effort and sharing cho
 
 A job keeps its model and effort through follow-ups and review. A removed model or unsupported effort blocks the request until you change the selection. The last response shows the requested and reported model, or **unknown** when the runtime supplies no evidence. A detected reroute discards the answer. Model lists expire after five minutes. Availability, cost and access limits depend on your provider.
 
+## Choose what the Director can adjust
+
+Before asking for a look or direction, check **Allow AI adjustments** in **Studio** for the camera and **Lights** for each light or segment. It starts on for new supported equipment, including lights without a scene role. Existing off choices stay off. Connecting equipment does not trigger AI adjustments. Choosing a provider and allowing sharing are separate steps.
+
+The active [equipment profile](SCENES.md) remembers the switch for each camera source and each light or segment. All phones using the Blackmagic Camera source share one camera switch in that profile. Changing a light’s role keeps its choice. Turning a switch off blocks future AI commands for that device. Commands already sent can still take effect. Manual controls and local scene recall remain available.
+
 ## What leaves the Mac
 
 | Task | Shared material |

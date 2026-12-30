@@ -19,7 +19,7 @@ New drivers implement `TetherCamera` and supply a `TetherModel`. Preview and mov
 2. Measure brightness, blown-out areas, crushed blacks and colour balance locally.
 3. With sharing enabled, send the selected provider the still, measurements, available controls and relevant conversation.
 4. The provider returns structured suggestions for what to say, one thing to ask for and any proposed changes.
-5. Validate the proposal against the current device sessions and permissions. Apply supported settings and check the resulting readings.
+5. Validate the proposal against the current sessions, active equipment profile and [AI adjustment choices](AI.md#choose-what-the-director-can-adjust). Unassigned lights use temporary labels for direction. Apply permitted settings and check the resulting readings.
 6. It speaks, then waits for you to answer or for the picture to change and settle.
 7. Repeat, usually until it says you're ready.
 

@@ -60,6 +60,9 @@ struct StudioInspector: View {
         Divider()
         VStack(alignment: .leading, spacing: 6) {
             Text(camera.source.rawValue).font(.headline)
+            if camera.source.id != "gphoto" && (!camera.demo || !d.persists) {
+                CameraAIControl(lighting: d.lighting, source: camera.source.id)
+            }
             if camera.isReady {
                 Text(d.editsLocked ? "Camera settings are locked." : "Changes apply immediately.")
                     .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
@@ -119,6 +122,23 @@ struct StudioInspector: View {
         }
         Divider()
         CleanRow(c: d.cleaner, folder: d.obs.folder)
+    }
+}
+
+private struct CameraAIControl: View {
+    @ObservedObject var lighting: StudioLighting
+    let source: String
+
+    var body: some View {
+        Toggle("Allow AI adjustments", isOn: Binding(
+            get: { lighting.cameraAIEnabled(source) },
+            set: { lighting.setCameraAI($0, sourceID: source) }))
+            .font(.callout)
+            .disabled(!lighting.canToggleCameraAI(source))
+            .help("Let the Director change camera settings when you ask for a look or direction. Manual controls stay available.")
+        if let problem = lighting.profileFreshnessProblem {
+            Label(problem, systemImage: "exclamationmark.triangle").font(.callout)
+        }
     }
 }
 

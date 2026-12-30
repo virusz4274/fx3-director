@@ -4,6 +4,8 @@ import StudioCore
 /// A suggestion belongs to the exact observation from which it was made.
 struct ProposalBaseline {
     let camera: CameraSnapshot
+    let cameraAIEnabled: Bool
+    let profile: UUID
     let lights: LightBaseline
     let preview: FrameStore.Source?
     let grade: Grade
@@ -11,12 +13,14 @@ struct ProposalBaseline {
 }
 
 extension Director {
+    var cameraAIEnabled: Bool { lighting.cameraAIEnabled(camera.source.id) }
+
     var proposalBaseline: ProposalBaseline {
-        .init(camera: camera.cameraSnapshot, lights: lighting.baseline, preview: frames.stamp?.source,
-              grade: frames.grade, adjust: frames.adjust)
+        .init(camera: camera.cameraSnapshot, cameraAIEnabled: cameraAIEnabled, profile: lighting.activeProfile.id,
+              lights: lighting.aiBaseline, preview: frames.stamp?.source, grade: frames.grade, adjust: frames.adjust)
     }
     var editableSettings: [Setting] {
-        guard !editsLocked, camera.isReady else { return [] }
+        guard !editsLocked, camera.isReady, cameraAIEnabled else { return [] }
         return Setting.allCases.filter { key in
             if key == .kelvin && camera.kelvinHint != nil { return camera.options(.wb).contains("Kelvin") }
             return camera.options(key).contains { !$0.hasPrefix("Photo") }
@@ -27,13 +31,18 @@ extension Director {
                baseline: ProposalBaseline) async throws {
         try Task.checkCancellation()
         guard let look = Grade(rawValue: grade), baseline.camera == camera.cameraSnapshot,
+              baseline.profile == lighting.activeProfile.id,
               baseline.preview == frames.stamp?.source, frames.live != nil,
               baseline.grade == frames.grade, baseline.adjust == frames.adjust else {
-            throw CameraError("The camera or preview changed. Request a fresh look.")
+            throw CameraError("The camera, equipment profile or preview changed. Request a fresh look.")
         }
         if editsLocked {
             guard changes.isEmpty, lights.isEmpty, look == frames.grade else { throw AIError.invalidAnswer }
             return
+        }
+        // A delayed response needs permission both at request time and now.
+        if !changes.isEmpty && (!baseline.cameraAIEnabled || !cameraAIEnabled) {
+            throw CameraError("AI camera control was off or changed. Request a fresh look.")
         }
         let offered = Set(editableSettings)
         var values: [String: String] = [:]
@@ -43,7 +52,7 @@ extension Director {
                   camera.exactTarget(change.setting, value: change.value) != nil else { throw AIError.invalidAnswer }
         }
         let plan = try lights.isEmpty ? nil : lighting.plan(lights, baseline: baseline.lights)
-        try await execute(values, plan: plan, grade: look, adjust: frames.adjust)
+        try await execute(values, plan: plan, grade: look, adjust: frames.adjust, automated: true)
     }
 
     /// Local recall is independent of coaching, OBS format and the recording destination.
@@ -70,14 +79,18 @@ extension Director {
     }
 
     func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust,
-                 includesGrade: Bool = true, tracking: SceneRecovery? = nil) async throws {
+                 includesGrade: Bool = true, tracking: SceneRecovery? = nil, automated: Bool = false) async throws {
         let session = camera.sessionID
         let source = camera.source.id
         let profile = lighting.activeProfile.id
         func check() throws {
             try Task.checkCancellation()
-            if !values.isEmpty { try checkProfileCamera() }
-            else if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
+            if !values.isEmpty {
+                try checkProfileCamera()
+                if automated && !cameraAIEnabled {
+                    throw CameraError("AI camera control is off. Check the current camera settings.")
+                }
+            } else if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
             guard !editsLocked, session == camera.sessionID, source == camera.source.id,
                   profile == lighting.activeProfile.id else {
                 throw CameraError("Settings are locked or the session changed. Check the most recent readings.")
@@ -108,7 +121,7 @@ extension Director {
             guard let value = ordered[key.rawValue], camera.value(key) != value else { continue }
             try check()
             let before = camera.value(key)
-            let result = try await camera.setExact(key, to: value)
+            let result = try await camera.setExact(key, to: value, beforeWrite: check)
             tracking?.confirmedCamera[key.rawValue] = result
             say(.change, "\(key.title) \(before) → \(result)")
         }

@@ -7,7 +7,7 @@ Choose **Scenes** in the toolbar or press **Shift-Command-S**. A profile assigns
 1. Connect the camera in standby and connect the [lights](LIGHTS.md) you want to use. A light must report its current settings before you can capture them.
 2. Open **Equipment profiles**. **My studio** inherits the previous light assignments on first launch. Select **New** and enter a name such as “Desk”. Use **Include current camera** to limit scene camera changes to that camera. If the camera has no stable identifier, the app can check only the model. An unpinned profile can work with lights alone or with the currently connected camera.
 3. Assign a light or segment to each role. You can remove an assignment while a device is disconnected. A light can fill one role in the active profile. Edits are saved in that profile on this Mac.
-4. Choose a profile to make it active. Changing profiles does not connect hardware or send settings. Reconnect your equipment, including WLED, when needed. **New** copies the active light assignments. **Duplicate** also copies the saved camera choice. Both start with AI adjustment permissions off. To delete a profile, select another one first.
+4. Choose a profile to make it active. Changing profiles does not connect hardware or send settings. **New** and **Duplicate** copy the active light assignments and AI adjustment choices for cameras and lights. **Duplicate** also copies the camera pin. To delete a profile, select another one first.
 
 ## Save and recall a scene
 

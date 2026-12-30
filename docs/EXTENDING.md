@@ -22,6 +22,7 @@ The app controls one selected USB camera, an independent preview route and sever
 2. Add a [CameraSource](../Sources/FX3Director/CameraProviders.swift) to the registration list. Give it a unique profile ID, a setup description and a factory. Use `usesUSB: true` for USB hardware. The shared lease prevents another backend claiming the port until the owner closes. Keep simulated providers independent of USB.
 3. Implement `CameraStream`, `CameraMovieObserver` and `CameraMovie` only for qualified operations. A recording observer can report an external take without exposing start or stop. Provide a reconciliation check for devices with delayed status. The tether loop serializes reads, pending commands and preview. Keep native preview cleanup inside the adapter.
 4. Map measurements to the common field keys in `CameraReadout`. The snapshot records the device, connection generation, revision, current value and offered choices. The driver still has to recheck the live descriptor at the write and confirm the result.
+5. Keep the source ID stable. The active equipment profile uses it for the camera’s **Allow AI adjustments** choice. Respect the permission at request time and recheck before automated changes. A switch cannot grant a capability the driver lacks.
 
 A minimal read-only fixture in the executable can use the existing ISO control.
 
@@ -46,7 +47,7 @@ See [the third camera fixture](../Sources/FX3Director/TetherTests.swift) and [he
 
 Implement `LightSession` from [Lighting.swift](../Sources/StudioCore/Lighting.swift). Register an instance with `StudioLighting.register` when explicitly connected. Publish an endpoint per controllable channel. A device identity survives an address or nickname change. A new connection needs a fresh generation. A changed segment layout must invalidate old targets.
 
-The [fixture provider](../Tests/StudioCoreTests/LightingTests.swift) demonstrates different capabilities under the same display name. Validate the patch, check the supplied permission closure before writing, and return an observed receipt. Serialize each physical device and any shared socket. On a lost reply, read again before accepting another edit. Never replay a write after reconnect. Save role requests separately from the local role-to-endpoint bindings. Reassigning a role revokes AI permission.
+The [fixture provider](../Tests/StudioCoreTests/LightingTests.swift) demonstrates different capabilities under the same display name. Validate the patch, check the supplied permission closure before writing, and return an observed receipt. Serialize each physical device and any shared socket. On a lost reply, read again before accepting another edit. Never replay a write after reconnect. Save role requests separately from the local role-to-endpoint bindings. AI adjustment choices follow endpoint IDs across role changes. Use `aiBaseline` for temporary aliases on unassigned lights and `baseline` for saved roles.
 
 ## Add an advisor
 

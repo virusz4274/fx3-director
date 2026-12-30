@@ -22,6 +22,24 @@ struct EquipmentProfile: Identifiable, Codable, Equatable {
     var name: String
     var camera: CameraPin?
     var bindings: [String: LightBinding]
+    // Optional for compatibility with existing profiles. Bound lights keep
+    // their original, explicit permission even when it was set to off.
+    var excludedCameras: Set<String>?
+    var excludedUnassignedLights: Set<EndpointID>?
+
+    func allowsAI(for id: EndpointID) -> Bool {
+        if let match = bindings.values.first(where: { $0.endpoint == id }) { return match.allowsAI }
+        return excludedUnassignedLights?.contains(id) != true
+    }
+
+    mutating func replaceBindings(_ updated: [String: LightBinding]) {
+        var excluded = excludedUnassignedLights ?? []
+        for old in bindings.values where !old.allowsAI { excluded.insert(old.endpoint) }
+        excluded.subtract(updated.values.map(\.endpoint))
+        excludedUnassignedLights = excluded.isEmpty ? nil : excluded
+        bindings = updated
+    }
+
     var cameraSourceID: String? { camera?.sourceID }
     var cameraIdentity: String? { camera?.identity }
 }
@@ -100,8 +118,9 @@ struct EquipmentProfiles: Codable, Equatable {
         case .duplicate(let name): try change(.create(name, camera: active.camera))
         case .create(let name, let camera):
             others.append(active)
-            let bindings = active.bindings.mapValues { LightBinding(endpoint: $0.endpoint) }
-            active = EquipmentProfile(id: UUID(), name: clean(name), camera: camera, bindings: bindings)
+            active = EquipmentProfile(id: UUID(), name: clean(name), camera: camera, bindings: active.bindings,
+                                      excludedCameras: active.excludedCameras,
+                                      excludedUnassignedLights: active.excludedUnassignedLights)
         case .rename(let name): active.name = clean(name)
         case .camera(let pin): active.camera = pin
         case .select(let id):

@@ -11,6 +11,7 @@ Press **Try demo** to look around first. **Simulate take** runs the camera timer
 1. Sign in to your preferred CLI. Open the Director's **AI off** menu and choose **Codex** or **Claude Code**.
 2. Review the available models and efforts. Choose a model or follow the provider default. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
 3. Allow text sharing and, for visual tasks, stills. Script images and automatic advice each have a separate opt-in. Applying a saved set stays local.
+4. Check [**Allow AI adjustments**](AI.md#choose-what-the-director-can-adjust) in **Studio** for the camera and **Lights** for each light. New supported devices start with this switch on. Turn it off for any device you want to adjust yourself.
 
 **Director → Tell me when the light changes** is off on fresh installations. Older versions defaulted to on. Explicit preferences are retained. Automatic advice also requires the provider’s permission to share text and stills in the background. See [privacy](../README.md#your-privacy).
 
@@ -78,7 +79,7 @@ Finding, connecting, refreshing and saving a reading leave the light unchanged. 
 
 **Reconnecting** means the app is trying to reach the same light again. It reads the light before enabling adjustments and never replays an interrupted command. If all three attempts fail, check the light’s power and range, then click **Reconnect**. Other lights remain independent.
 
-This integration requires connected mode. Broadcast-only lamps, power and effects are unsupported. A matching name does not guarantee compatibility. To authorise a lamp for the Director, bind its role and enable **Allow AI adjustments**. This permission is separate from image sharing.
+This integration requires connected mode. Broadcast-only lamps, power and effects are unsupported. A matching name does not guarantee compatibility.
 
 ### amaran
 

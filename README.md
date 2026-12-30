@@ -90,6 +90,7 @@ With sharing enabled, a direction request sends the selected provider a still, l
 ## Your privacy
 
 - **AI starts off.** The [provider menu](docs/AI.md) controls text, stills, script images and automatic lighting advice separately for each provider. Direction and review can include live, reference or sampled stills. Applying a saved set stays local.
+- **Allow AI adjustments** starts on for new supported cameras and lights. To exclude a device from AI changes, turn off its switch in **Studio** for the camera or **Lights** for individual lights. Connecting equipment alone never starts AI direction.
 - **Automatic lighting advice is opt-in.** In **Director**, look for **Tell me when the light changes**. Earlier releases enabled it by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.
 - Camera recordings stay on the card or phone. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.

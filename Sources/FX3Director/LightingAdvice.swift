@@ -43,10 +43,22 @@ struct ProposedLight: Decodable, Equatable {
 }
 
 extension StudioLighting {
+    /// Temporary aliases never resolve a role in a saved scene. Keep disabled
+    /// devices in the numbering so switching one off cannot retarget another.
+    var aiBaseline: LightBaseline {
+        let devices = endpoints
+        guard profileFreshnessProblem == nil else { return .init(bindings: [:], endpoints: devices) }
+        var aliases = bindings
+        for (index, light) in devices.enumerated() where role(for: light.id) == nil {
+            aliases["light\(index + 1)"] = LightBinding(endpoint: light.id, allowsAI: activeProfile.allowsAI(for: light.id))
+        }
+        return .init(bindings: aliases, endpoints: devices)
+    }
+
     private var authorised: [(String, LightEndpoint)] {
-        let now = baseline
+        let now = aiBaseline
         guard !isLocked() else { return [] }
-        return Self.roles.compactMap { role in
+        return now.bindings.keys.sorted().compactMap { role in
             guard let endpoint = try? now.endpoint(for: role, automated: true), endpoint.blocked == nil else { return nil }
             return (role, endpoint)
         }
