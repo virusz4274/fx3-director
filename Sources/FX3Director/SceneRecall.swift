@@ -18,6 +18,7 @@ struct SceneReview: Equatable {
     let includesGrade: Bool
     let recoveryID: UUID?
     let profileID: UUID
+    let cameraSourceID: String?
     let camera: CameraSnapshot?
     let cameraTargets: [String: String]
     let lights: LightBaseline
@@ -71,8 +72,10 @@ func sceneSettingTitle(_ key: String) -> String {
     }
 
     func previous(_ d: Director) throws -> Recipe {
+        // Disconnected tether sources share an idle session, but each has its own saved look.
+        let sameCamera = d.camera.sessionID == session && d.camera.source.id == original.cameraProfile
         guard profile == d.lighting.activeProfile.id,
-              (confirmedCamera.isEmpty && newLook == nil) || d.camera.sessionID == session,
+              (confirmedCamera.isEmpty && newLook == nil) || sameCamera,
               newLook == nil || newLook == d.currentLook,
               confirmedCamera.allSatisfy({ d.sceneReading($0.key) == $0.value }) else {
             throw CameraError("The profile, camera or look changed. Check the setup before making further edits.")
@@ -93,7 +96,7 @@ extension Director {
     }
 
     func checkProfileCamera() throws {
-        if let problem = lighting.profileProblem { throw CameraError(problem) }
+        if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
         let profile = lighting.activeProfile
         guard let expected = profile.cameraSourceID else { return }
         guard camera.isReady, camera.source.id == expected,
@@ -104,9 +107,9 @@ extension Director {
 
     func review(_ recipe: Recipe, includesGrade: Bool, recoveryID: UUID? = nil) -> SceneReview {
         var changes = [SceneReview.Change](), warnings = [String](), problems = [String]()
-        if recipe.camera.isEmpty, let problem = lighting.profileProblem { problems.append(problem) }
+        if recipe.camera.isEmpty, let problem = lighting.profileFreshnessProblem { problems.append(problem) }
         if editsLocked || busy != nil || takeSince != nil || (persists && camera.demo) ||
-            (!recipe.sceneLights.isEmpty && !lighting.canEditProfiles && lighting.profileProblem == nil) {
+            (!recipe.sceneLights.isEmpty && !lighting.canEditProfiles && lighting.profileFreshnessProblem == nil) {
             problems.append("Finish the current operation or leave camera demo mode before applying.")
         }
         var targets = [String: String]()
@@ -161,8 +164,10 @@ extension Director {
             if obs.isReady { warnings.append("The look also updates the connected OBS output.") }
         }
         if changes.isEmpty && problems.isEmpty { problems.append("Select at least one available setting.") }
+        let usesCamera = !recipe.camera.isEmpty || includesGrade
         return SceneReview(recipe: recipe, includesGrade: includesGrade, recoveryID: recoveryID,
-                           profileID: lighting.activeProfile.id, camera: recipe.camera.isEmpty && !includesGrade ? nil : camera.cameraSnapshot,
+                           profileID: lighting.activeProfile.id, cameraSourceID: usesCamera ? camera.source.id : nil,
+                           camera: usesCamera ? camera.cameraSnapshot : nil,
                            cameraTargets: targets, lights: selected, look: includesGrade ? currentLook : nil,
                            obsReady: includesGrade && obs.isReady, changes: changes, warnings: warnings, problems: problems)
     }

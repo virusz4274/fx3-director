@@ -72,11 +72,14 @@ extension Director {
     func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust,
                  includesGrade: Bool = true, tracking: SceneRecovery? = nil) async throws {
         let session = camera.sessionID
+        let source = camera.source.id
         let profile = lighting.activeProfile.id
         func check() throws {
             try Task.checkCancellation()
             if !values.isEmpty { try checkProfileCamera() }
-            guard !editsLocked, session == camera.sessionID, profile == lighting.activeProfile.id else {
+            else if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
+            guard !editsLocked, session == camera.sessionID, source == camera.source.id,
+                  profile == lighting.activeProfile.id else {
                 throw CameraError("Settings are locked or the session changed. Check the most recent readings.")
             }
         }

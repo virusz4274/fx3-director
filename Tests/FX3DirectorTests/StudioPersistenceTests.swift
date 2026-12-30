@@ -169,6 +169,75 @@ import Testing
     #expect(!reopened.camera.isReady && !reopened.isRecording && !reopened.cleaner.auto)
 }
 
+@Test @MainActor func lookReviewAndRestoreStayWithTheirDisconnectedCameraSource() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let monitor = HDMI(camera: f.director(offline: true).camera)
+    let d = f.director()
+    let correction = Adjust(contrast: 7)
+    let phone = CameraSource.blackmagic
+    f.defaults.set(Grade.film.rawValue, forKey: "grade" + phone.preferenceSuffix)
+    f.defaults.set(try JSONEncoder().encode(correction), forKey: "adjust" + phone.preferenceSuffix)
+
+    d.select(.fuji, hdmi: monitor, connect: false)
+    await d.task?.value
+    try #require(d.camera.isFuji && !d.camera.isReady && d.frames.grade == .off)
+    var recipe = Recipe(name: "Look only", about: "", room: "", camera: [:], grade: .film, adjust: correction)
+    _ = try await d.applyScene(d.review(recipe, includesGrade: true))
+    let applied = d.currentLook
+    let restore = try d.reviewRecovery()
+    recipe.grade = .night
+    let checked = d.review(recipe, includesGrade: true)
+    try #require(checked.problems.isEmpty)
+
+    // Both sources have the same idle tether and identical colour settings.
+    d.select(phone, hdmi: monitor, connect: false)
+    await d.task?.value
+    try #require(d.camera.isPhone && !d.camera.isReady && d.currentLook == applied)
+    await #expect(throws: CameraError.self) { try await d.applyScene(checked) }
+    #expect(throws: CameraError.self) { try d.reviewRecovery() }
+    await #expect(throws: CameraError.self) { try await d.applyScene(restore) }
+    #expect(d.currentLook == applied)
+
+    let reopened = f.director()
+    reopened.select(phone, hdmi: monitor, connect: false)
+    await reopened.task?.value
+    #expect(reopened.currentLook == applied)
+}
+
+@Test @MainActor func changedEquipmentPinBlocksScenesAndQuickSetsBeforeAnyWrite() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let d = f.director(), other = f.director()
+    await d.camera.select(.fuji, connect: false)
+    let model = TetherModel(name: "Fixture", setup: "", make: { DemoTetherCamera() })
+    d.camera.tether.connect(model, demo: false, preview: false)
+    for _ in 0..<150 where !d.camera.isReady { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(d.camera.isReady && d.camera.value(.iso) == "Auto")
+    let recipe = Recipe(name: "Camera", about: "", room: "", camera: ["iso": "400"], grade: .film)
+    let checked = d.review(recipe, includesGrade: true)
+    let lights = [SceneLight(role: "key", change: .init(brightness: 20), required: false)]
+    let plan = try d.lighting.plan(lights)
+    try #require(checked.problems.isEmpty)
+    try other.lighting.changeProfile(.camera(.init(sourceID: CameraSource.sony.id, identity: nil)))
+    #expect(d.lighting.activeProfile.id == other.lighting.activeProfile.id)
+    #expect(throws: CameraError.self) { try d.captureScene() }
+    #expect(!d.review(recipe, includesGrade: true).problems.isEmpty)
+    await #expect(throws: CameraError.self) { try await d.applyScene(checked) }
+    await #expect(throws: CameraError.self) { try await d.apply(recipe) }
+
+    var optional = recipe
+    optional.camera = [:]
+    optional.lights = lights
+    #expect(!d.review(optional, includesGrade: true).problems.isEmpty)
+    await #expect(throws: CameraError.self) {
+        try await d.execute([:], plan: plan, grade: .film, adjust: .none)
+    }
+    #expect(d.camera.value(.iso) == "Auto" && d.frames.grade == .off)
+    #expect(f.defaults.object(forKey: "grade.fujifilm") == nil)
+    await d.camera.finish()
+}
+
 @Test @MainActor func restartKeepsWhiteAndColourPresetsAndProtectsUnreadableEntries() throws {
     let f = RestartFixture()
     defer { f.clean() }

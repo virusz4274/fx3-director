@@ -76,7 +76,7 @@ extension Recipe {
 
 extension Director {
     func captureScene(replacing previous: NamedScene? = nil) throws -> SceneDraft {
-        if let problem = lighting.profileProblem { throw CameraError(problem) }
+        if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
         guard busy == nil, !editsLocked, takeSince == nil, lighting.canEditProfiles, !camera.demo || !persists else {
             throw CameraError("Finish the current operation before saving a scene.")
         }
