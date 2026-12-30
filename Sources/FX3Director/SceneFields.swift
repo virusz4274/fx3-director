@@ -43,6 +43,51 @@ import SwiftUI
     }
 }
 
+/// Keep fine-grained selection available without asking a creator to configure
+/// every field just to save the picture and lights they already have.
+@MainActor struct SetupContents: View {
+    @Binding var draft: SceneDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !draft.source.camera.isEmpty {
+                Toggle(draft.source.cameraName ?? "Camera", isOn: Binding(
+                    get: { !draft.cameraKeys.isEmpty },
+                    set: { draft.cameraKeys = $0 ? Set(draft.source.camera.keys) : [] }))
+                    .font(.headline)
+                Text("\(draft.cameraKeys.count) of \(draft.source.camera.count) camera settings")
+                    .font(.callout).foregroundStyle(.secondary).padding(.leading, 20)
+            }
+            if !draft.suggestedLights.isEmpty {
+                Text("New light roles are saved in this equipment profile only for the lights you include.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(draft.source.sceneLights, id: \.role) { light in
+                let role = light.role
+                let name = draft.lightNames[role] ?? role.capitalized
+                let patch = draft.patches[role]
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Toggle(name, isOn: Binding(
+                        get: { draft.patches[role]?.isEmpty == false },
+                        set: { draft.patches[role] = $0 ? light.change : nil }))
+                        .font(.headline)
+                    Text(role.capitalized + (draft.suggestedLights[role] == nil ? "" : " · Suggested"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    if let patch, !patch.isEmpty {
+                        Text(patch.summary).monospacedDigit()
+                    }
+                }
+            }
+            Toggle("Monitor look and colour corrections", isOn: $draft.includesGrade)
+            Divider()
+            DisclosureGroup("Choose individual settings") {
+                SceneFields(draft: $draft, editing: true).padding(.top, 10)
+            }
+        }.toggleStyle(.checkbox)
+    }
+}
+
 @MainActor struct SceneFields: View {
     @Binding var draft: SceneDraft
     let editing: Bool
@@ -86,7 +131,8 @@ import SwiftUI
             ForEach(draft.source.sceneLights, id: \.role) { light in
                 Divider()
                 HStack {
-                    Label(light.role.capitalized, systemImage: "lightbulb").font(.headline)
+                    Label(draft.lightNames[light.role].map { "\($0) · \(light.role.capitalized)" } ?? light.role.capitalized,
+                          systemImage: "lightbulb").font(.headline)
                     Spacer()
                     if editing {
                         Toggle("Optional", isOn: optional(light.role))

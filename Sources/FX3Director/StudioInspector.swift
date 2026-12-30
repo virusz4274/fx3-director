@@ -54,7 +54,7 @@ struct StudioInspector: View {
     @ViewBuilder private var studio: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Studio").font(.title2.bold()).frame(minHeight: 24)
-            StudioProfile(lighting: d.lighting, show: { ui.showLibrary = true })
+            StudioProfile(lighting: d.lighting, library: d.sceneLibrary, ui: ui)
                 .disabled(d.libraryLocked)
         }
         Divider()
@@ -144,15 +144,36 @@ private struct CameraAIControl: View {
 
 private struct StudioProfile: View {
     @ObservedObject var lighting: StudioLighting
-    let show: () -> Void
+    @ObservedObject var library: SceneLibrary
+    let ui: UIState
+
     var body: some View {
-        Button(action: show) {
+        Button { ui.openLibrary() } label: {
             HStack {
                 Label(lighting.activeProfile.name, systemImage: "camera.aperture").lineLimit(1)
                 Spacer()
                 Text("Scenes & profiles…").fixedSize()
             }.contentShape(Rectangle())
         }.buttonStyle(.link)
+        HStack {
+            Button("Save this setup…") { ui.openLibrary(.save) }
+                .disabled(library.problem != nil || lighting.reconnectingSavedLights)
+            if let scene = library.lastSetup {
+                Button("Review last setup…") { ui.openLibrary(.reviewLast) }
+                    .help("Review “\(scene.recipe.name)” before applying changes")
+            }
+        }.padding(.vertical, 3)
+        ReconnectSavedLightsButton(lighting: lighting, locked: false)
+        if (lighting.reconnectingSavedLights || lighting.offlineSavedLightCount > 0), !lighting.status.isEmpty {
+            Text(lighting.status).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else if !lighting.reconnectingSavedLights && lighting.offlineSavedLightCount == 0 {
+            let count = Set(lighting.endpoints.map(\.id.device)).count
+            if count > 0 {
+                Button { ui.show(.lights) } label: {
+                    Label(count == 1 ? "1 light connected" : "\(count) lights connected", systemImage: "lightbulb")
+                }.buttonStyle(.link).font(.callout)
+            }
+        }
     }
 }
 

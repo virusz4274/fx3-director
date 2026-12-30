@@ -178,6 +178,12 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     @Published var ask = ""
     @Published var wledAddress = ""
     @Published var showLibrary = false
+    var libraryAction = LibraryAction.browse
+
+    func openLibrary(_ action: LibraryAction = .browse) {
+        libraryAction = action
+        showLibrary = true
+    }
     @Published var showingPrompter = false
     @Published var colourReplacement: CameraSource?
     @Published var replacingScript: Script?
@@ -300,7 +306,7 @@ struct RootView: View {
                 }.help(prompter.active ? "Show prompter controls" : "Set up a Mac or browser teleprompter")
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { ui.showLibrary = true } label: {
+                Button { ui.openLibrary() } label: {
                     Label("Scenes", systemImage: "rectangle.stack").labelStyle(.titleAndIcon)
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
@@ -315,7 +321,8 @@ struct RootView: View {
             BlackmagicConnectionView(camera: camera)
         }
         .sheet(isPresented: $ui.showLibrary) {
-            StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting, camera: camera, obs: obs)
+            StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting,
+                              camera: camera, obs: obs, action: ui.libraryAction)
         }
     }
 

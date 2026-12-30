@@ -46,7 +46,13 @@ extension LightPatch {
 }
 
 func sceneSettingTitle(_ key: String) -> String {
-    key == "compensation" ? "Exposure compensation" : Setting(rawValue: key)?.title ?? key
+    switch key {
+    case "compensation": "Exposure compensation"
+    case "iris": "Aperture"
+    case "wb": "White balance"
+    case "kelvin": "Temperature"
+    default: Setting(rawValue: key)?.title ?? key
+    }
 }
 
 /// One level of recovery for named scenes. Only writes with confirmed readback

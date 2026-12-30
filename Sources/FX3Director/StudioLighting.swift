@@ -162,6 +162,40 @@ import StudioCore
         saveBindings(bindings.filter { $0.key != role })
     }
 
+    /// Save a new role only together with the scene that needs it. No device commands.
+    func withAssignments<T>(_ additions: [String: LightEndpoint], captured: EquipmentProfile?,
+                            save: () throws -> T) throws -> T {
+        guard let captured else { return try save() }
+        guard canEditProfiles, captured == activeProfile else {
+            throw LightingError(profileFreshnessProblem ?? "The setup changed. Close this draft and capture it again.")
+        }
+        guard !additions.isEmpty else { return try save() }
+        var updated = bindings
+        for (role, lamp) in additions {
+            guard updated[role] == nil, !updated.values.contains(where: { $0.endpoint == lamp.id }),
+                  endpoints.filter({ $0.id == lamp.id }) == [lamp] else {
+                throw LightingError("A light changed. Capture the setup again or uncheck that light.")
+            }
+            updated[role] = LightBinding(endpoint: lamp.id, allowsAI: captured.allowsAI(for: lamp.id))
+        }
+        var next = equipment
+        next.active.replaceBindings(updated)
+        try next.save(defaults, replacing: equipment)
+        do {
+            let result = try save()
+            equipment = next
+            previousScene = nil
+            return result
+        } catch {
+            do { try equipment.save(defaults, replacing: next) }
+            catch {
+                profileProblem = "The scene could not be saved. Reopen the app to check light assignments."
+                throw LightingError(profileProblem ?? error.localizedDescription)
+            }
+            throw error
+        }
+    }
+
     // Keep revocation available during a job. Enabling requires an unlocked profile.
     func cameraAIEnabled(_ sourceID: String) -> Bool {
         profileFreshnessProblem == nil && activeProfile.excludedCameras?.contains(sourceID) != true

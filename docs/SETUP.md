@@ -46,9 +46,9 @@ The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additio
 
 ## 4. Light
 
-Open **Lights** in the inspector. Connect each lamp once and choose **Assign role**. Legacy sets use the optional **Key** role. New sets can include several different providers. Confirm what each lamp reports before saving a set. See [lighting roles and recovery](LIGHTS.md).
+Open **Lights**, connect each lamp and confirm its reading. On later visits use **Studio → Reconnect saved lights** for disconnected LEDLYD lamps and WLED controllers. Check [Lights](LIGHTS.md) for individual connections and recovery.
 
-Choose **Scenes** in the toolbar to save a room's equipment assignments and create any number of named scenes. The [scene guide](SCENES.md) explains camera matching, selective recall, JSON sharing and recovery. Existing Day and Night slots remain available.
+Choose **Studio → Save this setup…**. Check the name, included lights and suggested roles, then choose **Save scene**. Next time choose **Review last setup…** before applying changes. For Day and Night quick sets, use **Assign role** in **Lights** first. See the [scene guide](SCENES.md) for profiles and selective recall.
 
 ### WLED
 
@@ -139,8 +139,8 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 
 | On this Mac | When you reopen FX3 Director |
 | --- | --- |
-| Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Select **Reconnect** for current readings. amaran Desktop manages its own paired lights. |
-| Lighting and camera settings | Use **Save reading…** for a LEDLYD preset. Assign roles and save a [scene or Quick Set](SCENES.md) to capture a setup. Check for omissions. Reopening the app never sends the last slider values to hardware. |
+| Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Use **Reconnect saved lights** or **Reconnect** beside a device to read current settings. amaran Desktop manages its own paired lights. |
+| Lighting and camera settings | Use **Save reading…** for an LEDLYD preset or **Save this setup…** for a [scene](SCENES.md). The active equipment profile remembers roles and AI adjustment choices. Reopening the app never sends the last slider values to hardware. |
 | Layout and colour | The inspector section and visibility, framing guides, shot preview visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
 | Prompter | Text size and mirroring for each view, named layouts and the microphone choice are in `prompter.v1.json`. The draft clears on quit. A reader, microphone or browser session requires a new action. |
 | Director | The generated script, selected shot, take counts and keep marks are in `script.json`. **Speak notes** and the lighting advice preference are remembered. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |

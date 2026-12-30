@@ -3,6 +3,8 @@ import StudioCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum LibraryAction { case browse, save, reviewLast }
+
 @MainActor final class LibraryState: ObservableObject {
     @Published var equipment = false
     @Published var search = ""
@@ -67,6 +69,7 @@ import UniformTypeIdentifiers
     @ObservedObject var lighting: StudioLighting
     @ObservedObject var camera: Camera
     @ObservedObject var obs: OBS
+    var action: LibraryAction = .browse
     @StateObject private var ui = LibraryState()
     @Environment(\.dismiss) private var dismiss
 
@@ -130,7 +133,18 @@ import UniformTypeIdentifiers
         }
         .padding(20).frame(width: 810, height: 560, alignment: .topLeading)
         .interactiveDismissDisabled(focused)
-        .onAppear { ui.selected = library.scenes.first?.id }
+        .onAppear {
+            guard ui.selected == nil, !focused else { return }
+            ui.selected = library.lastSetup?.id
+            switch action {
+            case .browse: break
+            case .save: startSetup()
+            case .reviewLast:
+                if let scene = library.lastSetup {
+                    ui.review = director.review(scene.recipe, includesGrade: scene.includesGrade)
+                }
+            }
+        }
         .onChange(of: ui.equipment) { _, _ in ui.tell() }
         .alert("Rename scene", isPresented: $ui.renaming) {
             TextField("Scene name", text: $ui.newName)
@@ -146,20 +160,25 @@ import UniformTypeIdentifiers
                 guard let scene = selected else { return }
                 ui.attempt {
                     try library.delete(scene.id)
-                    ui.selected = library.scenes.first?.id
+                    ui.selected = library.lastSetup?.id
                     ui.search = ""
                 }
             }
         }
     }
 
+    private func startSetup() {
+        guard !locked, library.problem == nil else { return }
+        ui.attempt { ui.editing = try director.captureScene(suggestRoles: true) }
+    }
+
     private var browser: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                Button { ui.attempt { ui.editing = try director.captureScene() } } label: {
+                Button(action: startSetup) {
                     HStack(spacing: 6) {
                         Image(systemName: "plus").accessibilityHidden(true)
-                        Text("New scene from setup")
+                        Text("Save this setup")
                     }.frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(locked || library.problem != nil)
                 HStack(spacing: 6) {
@@ -207,7 +226,7 @@ import UniformTypeIdentifiers
                                 ui.editing = SceneDraft(scene.recipe, id: scene.id, includesGrade: scene.includesGrade)
                             }
                             Button("Update from current setup…") {
-                                ui.attempt { ui.editing = try director.captureScene(replacing: scene) }
+                                ui.attempt { ui.editing = try director.captureScene(replacing: scene, suggestRoles: true) }
                             }
                             Divider()
                             Button("Export…") { exportFile(scene) }
@@ -230,7 +249,7 @@ import UniformTypeIdentifiers
             ContentUnavailableView("Scene library unavailable", systemImage: "exclamationmark.triangle")
         } else if library.scenes.isEmpty {
             ContentUnavailableView("Save your first scene", systemImage: "rectangle.stack.badge.plus",
-                description: Text("Choose New scene from setup to save camera settings, lights or a look. You can also import a scene or copy a quick set."))
+                description: Text("Choose Save this setup to remember your camera, lights and monitor look. Review the scene before applying it next time."))
         } else if matches.isEmpty {
             ContentUnavailableView {
                 Label("No matching scenes", systemImage: "magnifyingglass")
@@ -253,9 +272,13 @@ import UniformTypeIdentifiers
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Only checked settings will be saved. Your devices stay as they are.").foregroundStyle(.secondary)
+                    Text("Saving leaves your devices unchanged.").foregroundStyle(.secondary)
                     ForEach(draft.wrappedValue.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
-                    SceneFields(draft: draft, editing: true)
+                    if draft.wrappedValue.capturedProfile != nil {
+                        SetupContents(draft: draft)
+                    } else {
+                        SceneFields(draft: draft, editing: true)
+                    }
                     if let image = draft.wrappedValue.picture, director.persists {
                         HStack {
                             Image(decorative: image, scale: 1).resizable().scaledToFit().frame(width: 104, height: 62)
@@ -267,12 +290,14 @@ import UniformTypeIdentifiers
             HStack {
                 Button("Cancel") { ui.editing = nil; ui.tell() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if draft.wrappedValue.empty { Text("Select a setting to save.").foregroundStyle(.secondary) }
+                Text(draft.wrappedValue.empty ? "Select a setting to save." : draft.wrappedValue.summary)
+                    .lineLimit(1).foregroundStyle(.secondary)
                 Button(draft.wrappedValue.id == nil ? "Save scene" : "Update scene") {
                     guard let item = ui.editing else { return }
                     if item.removals.isEmpty { saveScene(item) }
                     else { ui.confirmingUpdate = true }
-                }.disabled(locked || draft.wrappedValue.empty).buttonStyle(.borderedProminent)
+                }.disabled(locked || draft.wrappedValue.empty || draft.wrappedValue.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(.borderedProminent)
                 .confirmationDialog("Update the scene without unavailable settings?", isPresented: $ui.confirmingUpdate,
                                     titleVisibility: .visible, presenting: ui.editing) { item in
                     Button("Update scene", role: .destructive) { saveScene(item) }.disabled(locked)
@@ -287,9 +312,9 @@ import UniformTypeIdentifiers
     private func saveScene(_ item: SceneDraft) {
         guard !locked, !item.empty else { return }
         ui.attempt {
-            ui.choose(try library.save(id: item.id, recipe: item.recipe, includesGrade: item.includesGrade,
-                                       picture: item.keepPicture ? item.picture : nil))
-            ui.tell("Scene saved.")
+            let saved = try director.saveSetup(item)
+            ui.choose(saved)
+            ui.tell("Saved “\(saved.recipe.name)”. \(item.summary).")
         }
     }
 

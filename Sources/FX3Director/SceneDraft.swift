@@ -16,6 +16,19 @@ struct SceneDraft {
     var keepPicture = false
     var warnings = [String]()
     var removals = [String]()
+    // These live only in the editor. Portable recipes contain roles, never device identities.
+    var capturedProfile: EquipmentProfile?
+    var suggestedLights = [String: LightEndpoint]()
+    var lightNames = [String: String]()
+
+    var summary: String {
+        let count = recipe.sceneLights.count
+        var included = [String]()
+        if !cameraKeys.isEmpty { included.append(source.cameraName ?? "Camera") }
+        if count > 0 { included.append(count == 1 ? "1 light" : "\(count) lights") }
+        if includesGrade { included.append("Monitor look") }
+        return included.isEmpty ? "Nothing selected" : included.joined(separator: " · ")
+    }
 
     init(_ recipe: Recipe, id: UUID? = nil, includesGrade: Bool = true) {
         self.id = id
@@ -75,7 +88,7 @@ extension Recipe {
 }
 
 extension Director {
-    func captureScene(replacing previous: NamedScene? = nil) throws -> SceneDraft {
+    func captureScene(replacing previous: NamedScene? = nil, suggestRoles: Bool = false) throws -> SceneDraft {
         if let problem = lighting.profileFreshnessProblem { throw CameraError(problem) }
         guard busy == nil, !editsLocked, takeSince == nil, lighting.canEditProfiles, !camera.demo || !persists else {
             throw CameraError("Finish the current operation before saving a scene.")
@@ -93,13 +106,57 @@ extension Director {
         for role in missing.sorted() {
             messages.append("\(role.capitalized) omitted. Connect the light and confirm its reading first.")
         }
-        let unassigned = lighting.endpoints.filter { lighting.role(for: $0.id) == nil }.map(lighting.name)
-        if !unassigned.isEmpty {
-            let names = unassigned.prefix(3).joined(separator: ", ")
+        let unassigned = lighting.endpoints.filter { lighting.role(for: $0.id) == nil }
+        var suggestions = [String: LightEndpoint]()
+        if suggestRoles {
+            // An unbound role from the old scene is still missing. Never let a
+            // different lamp silently inherit its settings during an update.
+            let reserved = Set(previous?.recipe.sceneLights.map(\.role) ?? [])
+            var available = StudioLighting.roles.filter { lighting.bindings[$0] == nil && !reserved.contains($0) }
+            var candidates = [LightEndpoint]()
+            for light in unassigned {
+                guard unassigned.filter({ $0.id == light.id }).count == 1, !light.reading.isEmpty,
+                      (try? light.validate(light.reading)) != nil else {
+                    messages.append("\(lighting.name(for: light)) omitted. Check its connection and reading.")
+                    continue
+                }
+                candidates.append(light)
+            }
+            // A name can suggest a label. Only the exact endpoint and session can bind it.
+            for light in candidates {
+                let words = lighting.name(for: light).lowercased().split { !$0.isLetter }
+                if let index = available.firstIndex(where: { role in
+                    words.contains(Substring(role)) || (role == "background" && words.contains("backlight"))
+                }) {
+                    suggestions[available.remove(at: index)] = light
+                }
+            }
+            for light in candidates where !suggestions.values.contains(where: { $0.id == light.id }) {
+                guard !available.isEmpty else {
+                    messages.append("\(lighting.name(for: light)) omitted. All eight light roles are in use.")
+                    continue
+                }
+                suggestions[available.removeFirst()] = light
+            }
+            snapshot.lights = snapshot.sceneLights + suggestions.keys.sorted().compactMap { role in
+                suggestions[role].map { SceneLight(role: role, change: $0.reading) }
+            }
+        } else if !unassigned.isEmpty {
+            let names = unassigned.prefix(3).map(lighting.name).joined(separator: ", ")
             let more = unassigned.count > 3 ? " and \(unassigned.count - 3) more" : ""
-            messages.append("Unassigned lights omitted (\(names)\(more)). Assign roles in Lights to include them.")
+            messages.append("Unassigned lights omitted (\(names)\(more)). Assign roles in Lights or choose Save this setup in Studio.")
         }
         var draft = SceneDraft(snapshot, id: previous?.id)
+        if suggestRoles {
+            draft.capturedProfile = lighting.activeProfile
+            draft.suggestedLights = suggestions
+            if previous == nil { draft.name = sceneLibrary.suggestedName }
+            for light in snapshot.sceneLights {
+                if let device = suggestions[light.role] ?? (try? lighting.baseline.endpoint(for: light.role)) {
+                    draft.lightNames[light.role] = lighting.name(for: device)
+                }
+            }
+        }
         draft.picture = frames.graded
         if let previous {
             // Updating from current readings keeps the user's previous mask.
@@ -116,7 +173,20 @@ extension Director {
                 }
             }
         }
+        if suggestRoles, previous == nil, snapshot.camera.isEmpty, snapshot.sceneLights.isEmpty {
+            messages.append("Only the monitor look is available. Connect a camera or light to include its settings.")
+        }
         draft.warnings = messages + draft.removals
         return draft
+    }
+
+    func saveSetup(_ draft: SceneDraft) throws -> NamedScene {
+        guard !libraryLocked, !draft.empty else { throw CameraError("Check your settings and try saving again.") }
+        let included = Set(draft.recipe.sceneLights.map(\.role))
+        let additions = draft.suggestedLights.filter { included.contains($0.key) }
+        return try lighting.withAssignments(additions, captured: draft.capturedProfile) {
+            try sceneLibrary.save(id: draft.id, recipe: draft.recipe, includesGrade: draft.includesGrade,
+                                  picture: draft.keepPicture ? draft.picture : nil, rememberSetup: true)
+        }
     }
 }

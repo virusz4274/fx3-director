@@ -52,7 +52,7 @@ import SwiftUI
                         cameraPanel
                         Divider()
                         sectionHeading("Light assignments", symbol: "lightbulb")
-                        Text("Connect lamps in Lights, then assign their roles here. Moving a light to another role clears its AI permission.")
+                        Text("Saving a setup suggests roles for new lights. You can change them here. AI choices stay with each light.")
                             .font(.callout).foregroundStyle(.secondary)
                         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
                             ForEach(StudioLighting.roles, id: \.self) { role in roleRow(role) }

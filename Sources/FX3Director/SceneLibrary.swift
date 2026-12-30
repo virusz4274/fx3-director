@@ -11,12 +11,18 @@ struct NamedScene: Identifiable, Codable, Equatable {
 /// Named scenes and their reference images are separate from the eight quick sets.
 @MainActor final class SceneLibrary: ObservableObject {
     @Published private(set) var scenes: [NamedScene] = []
+    private var lastSetupID: UUID?
+    var lastSetup: NamedScene? {
+        scenes.first { $0.id == lastSetupID } ?? scenes.last
+    }
+    var suggestedName: String { availableName("My setup") }
     @Published private(set) var problem: String?
     private let store: StudioStorage.ArchiveFile?
 
     private struct Archive: Codable, Equatable {
         let version: Int
         let scenes: [NamedScene]
+        var lastSetupID: UUID?
     }
 
     /// Explicit allowlist. Never serialize the local Recipe, device bindings or picture IDs for sharing.
@@ -40,6 +46,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
             else { throw CameraError("Invalid scene library.") }
             for scene in archive.scenes { try validate(scene) }
             scenes = archive.scenes
+            lastSetupID = archive.lastSetupID
         } catch {
             problem = "Could not open the scene library. The original file is unchanged. Check scenes.v1.json in Application Support."
         }
@@ -109,14 +116,16 @@ struct NamedScene: Identifiable, Codable, Equatable {
     }
 
     /// Pictures are immutable. Duplicates can share a JPEG until the last reference goes away.
-    private func commit(_ updated: [NamedScene]) throws {
+    private func commit(_ updated: [NamedScene], savedSetup: UUID? = nil) throws {
         if let problem { throw CameraError(problem) }
-        do { try store?.save(Archive(version: 1, scenes: updated)) }
+        let latest = savedSetup ?? updated.first(where: { $0.id == lastSetupID })?.id
+        do { try store?.save(Archive(version: 1, scenes: updated, lastSetupID: latest)) }
         catch let conflict as StudioStorage.Conflict {
             problem = conflict.localizedDescription
             throw conflict
         }
         let unused = Set(scenes.compactMap(\.recipe.pictureID)).subtracting(updated.compactMap(\.recipe.pictureID))
+        lastSetupID = latest
         scenes = updated
         for id in unused {
             if let url = imageURL(id) { try? FileManager.default.removeItem(at: url) }
@@ -124,14 +133,16 @@ struct NamedScene: Identifiable, Codable, Equatable {
     }
 
     @discardableResult
-    func save(id: UUID? = nil, recipe: Recipe, includesGrade: Bool, picture: CGImage? = nil) throws -> NamedScene {
+    func save(id: UUID? = nil, recipe: Recipe, includesGrade: Bool, picture: CGImage? = nil,
+              rememberSetup: Bool = false) throws -> NamedScene {
         var copy = recipe.portable
         copy.name = copy.name.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.pictureID = try id.flatMap { try find($0).recipe.pictureID }
-        return try put(.init(id: id ?? UUID(), recipe: copy, includesGrade: includesGrade), picture: picture)
+        return try put(.init(id: id ?? UUID(), recipe: copy, includesGrade: includesGrade), picture: picture,
+                       rememberSetup: rememberSetup)
     }
 
-    private func put(_ scene: NamedScene, picture: CGImage? = nil) throws -> NamedScene {
+    private func put(_ scene: NamedScene, picture: CGImage? = nil, rememberSetup: Bool = false) throws -> NamedScene {
         if let problem { throw CameraError(problem) }
         try validate(scene)
         guard !scenes.contains(where: { $0.id != scene.id && $0.recipe.name.lowercased() == scene.recipe.name.lowercased() })
@@ -150,7 +161,7 @@ struct NamedScene: Identifiable, Codable, Equatable {
         var updated = scenes
         if let index = updated.firstIndex(where: { $0.id == scene.id }) { updated[index] = scene }
         else { updated.append(scene) }
-        do { try commit(updated) }
+        do { try commit(updated, savedSetup: rememberSetup ? scene.id : nil) }
         catch {
             if let staged { try? FileManager.default.removeItem(at: staged) }
             throw error

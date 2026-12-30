@@ -1,19 +1,19 @@
 # Scenes and equipment profiles
 
-Choose **Scenes** in the toolbar or press **Shift-Command-S**. A profile assigns real equipment to roles. A scene stores the settings for those roles. You can keep several scenes for the same room and reuse a scene with compatible equipment in another room. Neither collection has a fixed number of slots.
+For your first scene, connect your equipment and [save the setup](#save-and-recall-a-scene) in **Studio**. The default **My studio** profile is ready to use. Choose **Scenes** in the toolbar or press **Shift-Command-S** to manage the library. A profile assigns equipment to roles. A scene stores the settings for those roles. You can reuse a scene with compatible equipment in another room.
 
 ## Set up a room
 
 1. Connect the camera in standby and connect the [lights](LIGHTS.md) you want to use. A light must report its current settings before you can capture them.
 2. Open **Equipment profiles**. **My studio** inherits the previous light assignments on first launch. Select **New** and enter a name such as “Desk”. Use **Include current camera** to limit scene camera changes to that camera. If the camera has no stable identifier, the app can check only the model. An unpinned profile can work with lights alone or with the currently connected camera.
-3. Assign a light or segment to each role. You can remove an assignment while a device is disconnected. A light can fill one role in the active profile. Edits are saved in that profile on this Mac.
+3. Assign roles yourself or use the suggestions when saving a setup. A light or segment can fill one role in the active profile. You can remove an assignment while a device is disconnected. The profile keeps each light’s [AI adjustment choice](AI.md#choose-what-the-director-can-adjust) when you change or remove its role.
 4. Choose a profile to make it active. Changing profiles does not connect hardware or send settings. **New** and **Duplicate** copy the active light assignments and AI adjustment choices for cameras and lights. **Duplicate** also copies the camera pin. To delete a profile, select another one first.
 
 ## Save and recall a scene
 
-- Choose **New scene from setup**. The app takes a snapshot at that moment. Give it a unique name and select the camera settings, individual light controls and colour look you want to keep. Including temperature also selects Kelvin white balance when needed. A reference picture is optional and stays local.
-- Check any omissions before saving. An unassigned lamp or a lamp without a valid reading cannot be captured. Mark a light **Optional** if the scene should still work when that light is absent or incompatible.
-- Select the scene in the library. Uncheck settings to leave them alone for this recall. Choose **Review changes…** and compare the current and requested values. A missing required light, unavailable camera choice or camera mismatch blocks the change. Connect the equipment, choose another profile or exclude that setting. Use **Refresh** after the app receives new readings.
+- Choose **Studio → Save this setup…** or **Scenes → Save this setup**. The app captures the current readings and suggests a unique name starting with **My setup**. Keep or rename it. Select the camera settings, lights and monitor look you want. Including temperature also selects Kelvin white balance when needed. A reference picture is optional and stays local.
+- Review suggested roles for connected lights with compatible readings. The profile has eight roles in total. Existing assignments stay reserved, even for disconnected lights. Uncheck a light to leave it out. Expand **Choose individual settings** to mark a light **Optional** for recall or select specific controls. Check for omissions, then choose **Save scene** to confirm the included assignments and save the scene.
+- Reconnect your equipment and choose **Studio → Review last setup…** to compare the latest saved setup with current readings. For a different scene, select it in **Scenes**, uncheck settings to leave them alone and choose **Review changes…**. A missing required light, unavailable camera choice or camera mismatch blocks the change. Connect the equipment, choose another profile or exclude that setting. Use **Refresh** after the app receives new readings.
 - Choose **Apply scene**. The app rechecks the review before sending commands. Camera changes run first, then lights and finally the look. A look also updates the managed output if OBS is connected. The scene never starts recording, changes the recording destination or selects an OBS profile. No AI service is needed.
 - Check the results. If something fails, earlier changes can remain. **Review restore…** offers a separate one-level restore for confirmed changes with known prior values while the same equipment and readings are available. Applying an already matching scene again keeps the previous restore if it is still valid. Unchanged lights are left out of the restore. It does not retry uncertain commands or restore after a relaunch.
 
@@ -21,7 +21,7 @@ Choose **Scenes** in the toolbar or press **Shift-Command-S**. A profile assigns
 
 Use **Manage** to rename, duplicate, export or delete a scene. **Edit included settings…** removes settings or changes which lights are optional. **Update from current setup…** captures a fresh snapshot and initially selects the saved fields that are still available. Check the omissions before replacing a scene. The original reference picture stays unless you choose a new one.
 
-**Copy from slot** copies the settings from a Day or Night slot. The eight slots and their existing pictures stay separate. For immediate recall, open **Studio → Quick sets**, choose **Day** or **Night** and click **Apply** beside a set. Its ellipsis menu lets you choose a different look or save the current setup to that slot. Named scenes use the review step.
+**Copy from slot** copies the settings from a Day or Night slot. The eight slots and their existing pictures stay separate. For immediate recall, open **Studio → Quick sets**, choose **Day** or **Night** and click **Apply** beside a set. Its ellipsis menu lets you choose a different look or save the current setup to that slot. Quick sets capture only lights with assigned roles. Named scenes use the review step.
 
 When the app warns that lights or settings will be left out, choose **Cancel** to keep the previous setup. Reconnect the equipment, assign missing roles in **Lights** and capture again. Updating a scene with unavailable settings asks for confirmation. Quick Sets also ask before dropping an existing reference picture or replacing a custom setup with a built-in look. If a new Quick Set picture or its archive fails to save, the previous pair stays in place.
 
