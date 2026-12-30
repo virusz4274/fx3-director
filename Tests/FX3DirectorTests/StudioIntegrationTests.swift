@@ -150,15 +150,33 @@ private actor InvalidProposal: AIProvider {
     }
 }
 
+@Test @MainActor func limitedSharingStopsDirectionBeforeMakingChanges() async throws {
+    let fake = InvalidProposal(), suite = UUID().uuidString
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let advisor = StudioAdvisor(registry: .init(providers: [fake]), defaults: preferences)
+    await advisor.connect(to: fake.id)
+    await advisor.setSharing(.text)
+    let frames = FrameStore(), camera = Camera(frames: frames, simulatedOnly: true)
+    let director = Director(camera: camera, frames: frames, advisor: advisor, defaults: preferences)
+    director.speak = false
+    camera.startDemo()
+    director.setLook("A warm key light")
+    director.directMe()
+    director.runShot()
+    let problems = director.notes.filter { $0.kind == .problem }
+    #expect(problems.count == 3 && problems.allSatisfy { $0.text.contains("Enable direction") })
+    #expect(director.busy == nil && director.countdown == nil && !camera.recording)
+    #expect(await fake.calls == 0)
+    await camera.finish()
+}
+
 @Test @MainActor func readyCannotOverrideARejectedAdjustment() async throws {
     let fake = InvalidProposal(), suite = UUID().uuidString
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     let advisor = StudioAdvisor(registry: .init(providers: [fake]), defaults: preferences)
-    advisor.select(provider: fake.id)
-    await advisor.refresh()
-    advisor.permit(\.text, true)
-    advisor.permit(\.stills, true)
+    await advisor.connect(to: fake.id)
     let frames = FrameStore(), camera = Camera(frames: frames, simulatedOnly: true)
     let director = Director(camera: camera, frames: frames, advisor: advisor)
     director.speak = false

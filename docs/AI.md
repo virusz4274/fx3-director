@@ -5,19 +5,29 @@ AI starts **off**. Preview, manual camera and light controls, saved looks and ti
 ## Choose a model
 
 1. Sign in using your own [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference). The app starts the selected executable directly. It does not install a runtime, prompt for secrets or copy login tokens.
-2. Choose **Director** in the inspector, open the **AI off** menu and select the provider. This requests account and model metadata only. Select **Refresh models** after an account or configuration change. The provider can use the network for these checks.
+2. In **Director → AI off**, choose **Codex** or **Claude Code**. The first successful account and model check for a new provider enables **Text & preview**. Existing sharing choices stay in place. The check can use the network but sends no prompt or image. Use **Refresh models** in the same menu after an account or configuration change.
 3. Follow the provider default or choose a specific catalogue entry. The menu shows the model ID beside its label. The **Effort** menu appears when the provider offers effort levels. Leave it at **Provider default** to omit the override.
-4. Enable **Share text** for that provider. Enable **Share stills** only for material you can send. **Include a still when writing scripts** and **Allow automatic lighting advice** are separate opt-ins. Automatic advice also needs **Director → Tell me when the light changes**.
 
-The app stores provider preferences and an opaque fingerprint of the reported account and runtime in local defaults. A detected change clears that provider's sharing permissions. Some authentication methods expose only the kind of login, so a switch between two keys may be indistinguishable. Turn off sharing before changing accounts. **AI off** disables requests while retaining saved settings for later use.
+## Choose what to share
 
-After reopening, the provider menu shows the saved model, effort and sharing choices even before a refresh. You can turn sharing off while offline. Refresh the models before enabling new permissions. Turning off stills also turns off script images and automatic lighting advice. If the app detects that another window changed the saved preferences, it pauses sharing here. Reopen the app to see the latest choices.
+In **Director**, find **AI sharing** below the model menu. The app saves your choices separately for each provider and verifies the provider when needed. Connecting equipment alone never captures a still for AI or sends a request.
+
+- **Off** blocks requests to this provider. You can turn sharing off while offline.
+- **Text only** lets you request a script using your brief and production context.
+- **Text & preview** also lets you request a look, live direction or take review using stills. **Enable direction** selects this level when sharing is limited.
+
+Two optional switches are available with **Text & preview**. Both start off and turn off again if you limit sharing.
+
+- **Include a preview when writing scripts** adds a still to script requests.
+- **Alert me when lighting changes** can automatically send a still for advice, even during a take. Alerts never adjust equipment. Earlier alerts carry over only if both the lighting notification and the provider’s automatic advice permission were on.
+
+The app stores the model, effort, sharing choices and an opaque fingerprint of the reported account and runtime locally. If it detects a different account or runtime, it clears sharing for that provider. Verify the account and choose a sharing level again. Some login methods cannot distinguish between two keys, so turn sharing off before switching accounts. Choosing **AI off** in the model menu pauses requests and keeps saved choices. If another window changes the saved preferences, the app pauses sharing here. Reopen the app to load the latest choices.
 
 A job keeps its model and effort through follow-ups and review. A removed model or unsupported effort blocks the request until you change the selection. The last response shows the requested and reported model, or **unknown** when the runtime supplies no evidence. A detected reroute discards the answer. Model lists expire after five minutes. Availability, cost and access limits depend on your provider.
 
 ## Choose what the Director can adjust
 
-Before asking for a look or direction, check **Allow AI adjustments** in **Studio** for the camera and **Lights** for each light or segment. It starts on for new supported equipment, including lights without a scene role. Existing off choices stay off. Connecting equipment does not trigger AI adjustments. Choosing a provider and allowing sharing are separate steps.
+Before asking for a look or direction, check **Allow AI adjustments** in **Studio** for the camera and **Lights** for each light or segment. It starts on for new supported equipment, including lights without a scene role. Existing off choices stay off. Connecting equipment does not trigger AI adjustments.
 
 The active [equipment profile](SCENES.md) remembers the switch for each camera source and each light or segment. All phones using the Blackmagic Camera source share one camera switch in that profile. Changing a light’s role keeps its choice. Turning a switch off blocks future AI commands for that device. Commands already sent can still take effect. Manual controls and local scene recall remain available.
 

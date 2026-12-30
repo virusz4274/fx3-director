@@ -89,9 +89,9 @@ With sharing enabled, a direction request sends the selected provider a still, l
 
 ## Your privacy
 
-- **AI starts off.** The [provider menu](docs/AI.md) controls text, stills, script images and automatic lighting advice separately for each provider. Direction and review can include live, reference or sampled stills. Applying a saved set stays local.
+- **AI starts off.** In **Director → AI off**, choose Codex or Claude Code. The first successful check for a new provider enables **Text & preview**. The check sends no prompt or image. Use [**AI sharing**](docs/AI.md#choose-what-to-share) below the model menu to limit sharing to text or turn it off for that provider. Applying a saved set stays local.
 - **Allow AI adjustments** starts on for new supported cameras and lights. To exclude a device from AI changes, turn off its switch in **Studio** for the camera or **Lights** for individual lights. Connecting equipment alone never starts AI direction.
-- **Automatic lighting advice is opt-in.** In **Director**, look for **Tell me when the light changes**. Earlier releases enabled it by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
+- **Script previews and lighting alerts are optional.** Both start off under **AI sharing**. If you turn on **Alert me when lighting changes**, a sustained change can send a still for advice at most once every ten minutes, even during recording. Alerts never change equipment settings.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.
 - Camera recordings stay on the card or phone. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.
 - **Save & Connect** stores a Blackmagic phone’s name, address, identifiers and plain-text Remote Camera password in this Mac’s app preferences. **Connect Once** skips saving. Use [Saved phones](docs/BLACKMAGIC.md#reconnect-a-saved-phone) to update or forget a phone.

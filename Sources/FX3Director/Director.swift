@@ -65,8 +65,6 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     @Published var recorderBusy = false
     /// When the current take began, for the prompter. OBS keeps rolling between takes.
     @Published var takeSince: Date?
-    /// Off means no picture is ever sent unless the person asks for something.
-    @Published var watchLight = false { didSet { if canSavePreferences { defaults.set(watchLight, forKey: "watchLight") } } }
     private var reference: FrameStats?, drift = 0, lastAdvice = Date.distantPast
     var isRecording: Bool { camera.recording || obs.active }
     private var gradeKey: String { "grade" + camera.source.preferenceSuffix }
@@ -174,7 +172,6 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private var reply: String?
     private func loadDirectionPreferences() {
         speak = defaults.object(forKey: "speakNotes") as? Bool ?? true
-        watchLight = defaults.object(forKey: "watchLight") as? Bool ?? false
     }
 
     init(camera: Camera, frames: FrameStore, amaran: Amaran? = nil, advisor: StudioAdvisor? = nil,
@@ -417,6 +414,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
 
     func writeScript(replacing current: Script? = nil) {
         guard script == current, !scriptUnreadable, !editsLocked, !camera.demo || !persists else { return }
+        if let issue = advisor.setupIssue(for: .script) { say(.problem, issue); return }
         start("Writing the script") { [self] in
             let s = try await advisor.ask(Script.self, task: .script, system: self.system, text: """
             \(today)
@@ -524,6 +522,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     func coach(_ slot: Slot) { direct(slot) }
 
     private func direct(_ slot: Slot?) {
+        if let issue = advisor.setupIssue(for: .direction) { say(.problem, issue); return }
         start(slot.map { "Setting \($0.rawValue)" } ?? "Directing you") { [self] in
             directing = true
             let recipe = try slot.map { try sets.recipe(for: $0) }
@@ -633,6 +632,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private static func difference(_ a: [UInt8], _ b: [UInt8]) -> Double { zip(a, b).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(a.count) }
 
     func setLook(_ request: String? = nil, spoken: Bool = false, noted: Bool = false) {
+        if let issue = advisor.setupIssue(for: .look) { say(.problem, issue); return }
         if let request, !noted { say(.you, request) }
         start(spoken ? "Thinking" : "Looking at the shot") { [self] in
             try await lookOnce(request.map { spoken ? $0 + "\n(Said out loud, so read past misheard words. Answer them in the note. If it is only a question, change nothing and leave physical empty.)" : $0 })
@@ -665,7 +665,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(20)) } catch { return }
                 guard let self else { return }
-                guard self.watchLight, self.advisor.allowsBackground, self.busy == nil, let ref = self.reference, let now = self.frames.live.flatMap(FrameStats.init) else { continue }
+                guard self.advisor.allowsBackground, self.busy == nil, let ref = self.reference, let now = self.frames.live.flatMap(FrameStats.init) else { continue }
                 let bright = abs(log2(max(now.mean, 1) / max(ref.mean, 1))) > 0.45
                 let colour = abs(log2((max(now.r, 1) / max(now.b, 1)) / (max(ref.r, 1) / max(ref.b, 1)))) > 0.3
                 self.drift = bright || colour ? self.drift + 1 : 0
@@ -686,7 +686,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         \(isRecording ? "Recording is running, so" : "For now,") nothing will be changed for you. In note, say in one sentence what changed. In physical, give the one or two \
         simplest things to do\(obs.format.isPublic && isRecording ? " without leaving the chair, or say to carry on if it still looks fine" : "").
         """, images: [img], schema: Self.driftSchema)
-        guard camera.sessionID == session, !Task.isCancelled, watchLight, advisor.allowsBackground else { return }
+        guard camera.sessionID == session, !Task.isCancelled, advisor.allowsBackground else { return }
         say(.director, l.note); l.physical.prefix(2).forEach { say(.director, $0) }
     }
 }

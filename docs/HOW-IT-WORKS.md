@@ -15,15 +15,18 @@ The X-S20 driver uses ImageCaptureCore and PTP. It checks the model, firmware 3.
 New drivers implement `TetherCamera` and supply a `TetherModel`. Preview and movie control are separate optional capabilities. Validate each body and firmware against hardware before enabling them. Protocol references include [mikefsq/ptp’s Fujifilm implementation](https://github.com/mikefsq/ptp/blob/main/fuji/capture.go) and [libgphoto2’s PTP definitions](https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/ptp.h).
 
 ## One round of directing
+
+Select **Codex** or **Claude Code** in **Director → AI off**. The first successful check for a new provider enables [**Text & preview**](AI.md#choose-what-to-share). Listing models sends no prompt or still. Connecting equipment alone never starts direction. When you choose **Direct me**, the app follows these steps.
+
 1. Take the newest still from the camera.
 2. Measure brightness, blown-out areas, crushed blacks and colour balance locally.
-3. With sharing enabled, send the selected provider the still, measurements, available controls and relevant conversation.
+3. With **Text & preview** enabled, send the selected provider the still, measurements, available controls and relevant conversation.
 4. The provider returns structured suggestions for what to say, one thing to ask for and any proposed changes.
 5. Validate the proposal against the current sessions, active equipment profile and [AI adjustment choices](AI.md#choose-what-the-director-can-adjust). Unassigned lights use temporary labels for direction. Apply permitted settings and check the resulting readings.
 6. It speaks, then waits for you to answer or for the picture to change and settle.
 7. Repeat, usually until it says you're ready.
 
-The [AI provider menu](AI.md) uses Codex or Claude Code model metadata. Listing models sends no prompt or still. A directed job keeps the selected provider, model and effort through review. With no fresh review frames, the app skips review and keeps the local take record. [Automatic lighting advice](../README.md#your-privacy) requires separate permission and has no device actions.
+A directed job keeps the selected provider, model and effort through review. With no fresh review frames, the app skips review and keeps the local take record. If you enable [**Alert me when lighting changes**](../README.md#your-privacy) under **AI sharing**, a sustained change can send a still for advice even while recording. Alerts never adjust equipment.
 
 ## Live LEDLYD controls
 Each lamp has its own Bluetooth connection, target, confirmed reading and update task. **Add light** starts a separate search. Selecting a lamp changes which controls you see. A short rate limit combines rapid edits so each lamp receives its latest target. Finding, connecting, naming, refreshing and saving a reading never change the light.

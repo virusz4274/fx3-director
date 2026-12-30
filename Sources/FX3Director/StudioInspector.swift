@@ -185,7 +185,10 @@ private struct DirectionTools: View {
     @ScaledMetric private var shotRowHeight: CGFloat = 48
     private let shotSpacing: CGFloat = 4
 
-    private var off: Bool { !advisor.offline && advisor.providerID.isEmpty }
+    private var needsDirectionSetup: Bool { advisor.setupIssue(for: .direction) != nil }
+    private var canDirect: Bool {
+        !needsDirectionSetup && d.busy == nil && !d.editsLocked && d.frames.graded != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -198,10 +201,7 @@ private struct DirectionTools: View {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            if off {
-                Text("Choose an AI provider and sharing permissions for direction or script help. Timed takes work with AI off.")
-                    .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
-            }
+            AdvisorAccess(advisor: advisor)
             Toggle("Listen for “Director”", isOn: $d.listening).disabled(StudioStorage.offline || d.prompting)
             if d.prompting {
                 Text("Voice commands are paused while the prompter is in use.")
@@ -209,15 +209,22 @@ private struct DirectionTools: View {
             }
             Toggle("Speak notes", isOn: $d.speak)
             HearingLine(d: d, l: d.listener, big: false)
-            Toggle("Tell me when the light changes", isOn: $d.watchLight)
-                .help("Also requires sharing stills and automatic lighting advice in the provider menu.")
             TextField(d.directing ? "Reply to the Director" : "Describe a look", text: $ui.ask)
                 .textFieldStyle(.roundedBorder).onSubmit { send() }
-            HStack(spacing: 8) {
-                action(d.directing ? "Reply" : "Set the look") { send() }
-                    .disabled(d.directing ? ui.ask.isEmpty : off || d.busy != nil || d.editsLocked)
-                action("Direct me") { d.directMe() }
-                    .disabled(off || d.busy != nil || d.editsLocked || (!camera.isReady && camera.wantsLiveView))
+            // A paused preview can expire without another frame arriving.
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        action(d.directing ? "Reply" : "Set the look") { send() }
+                            .disabled(d.directing ? ui.ask.isEmpty : !canDirect)
+                        action("Direct me") { d.directMe() }
+                            .disabled(!canDirect)
+                    }
+                    if !needsDirectionSetup && d.busy == nil && !d.editsLocked && d.frames.graded == nil {
+                        Text("Direction needs a live preview. Connect a camera or choose an HDMI input in Monitor.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         Divider()
@@ -289,7 +296,7 @@ private struct DirectionTools: View {
             if let script = d.script { ui.replacingScript = script }
             else { d.writeScript() }
         }
-        .disabled(off || d.scriptUnreadable || d.brief.isEmpty || d.busy != nil || d.editsLocked || (camera.demo && d.persists))
+        .disabled(advisor.setupIssue(for: .script) != nil || d.scriptUnreadable || d.brief.isEmpty || d.busy != nil || d.editsLocked || (camera.demo && d.persists))
         .confirmationDialog("Replace the saved script and shot progress?",
             isPresented: Binding(get: { ui.replacingScript != nil }, set: { if !$0 { ui.replacingScript = nil } }),
             titleVisibility: .visible, presenting: ui.replacingScript) { script in
@@ -302,7 +309,7 @@ private struct DirectionTools: View {
 
     private var runShot: some View {
         action("Run this shot") { d.runShot() }
-            .disabled(off || d.busy != nil || camera.busy || !camera.isReady || !d.canStartTake)
+            .disabled(needsDirectionSetup || d.busy != nil || camera.busy || !camera.isReady || !d.canStartTake)
             .help("Use the Director to set up and review the take when preview frames are available.")
     }
 
@@ -312,7 +319,7 @@ private struct DirectionTools: View {
             guard !text.isEmpty else { return }
             d.answer(text)
         } else {
-            guard !off, d.busy == nil, !d.editsLocked else { return }
+            guard canDirect else { return }
             d.setLook(text.isEmpty ? nil : text)
         }
         ui.ask = ""

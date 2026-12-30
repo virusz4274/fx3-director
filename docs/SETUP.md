@@ -8,12 +8,12 @@ Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and mic
 Press **Try demo** to look around first. **Simulate take** runs the camera timer without saving a video. Use the top-left camera menu to switch models or leave the demo.
 
 ## 2. Optional AI direction
-1. Sign in to your preferred CLI. Open the Director's **AI off** menu and choose **Codex** or **Claude Code**.
-2. Review the available models and efforts. Choose a model or follow the provider default. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
-3. Allow text sharing and, for visual tasks, stills. Script images and automatic advice each have a separate opt-in. Applying a saved set stays local.
+1. Sign in to the CLI installed on your Mac. In **Director → AI off**, choose **Codex** or **Claude Code**. The first successful check for a new provider enables **Text & preview** without sending a prompt or image.
+2. Keep the provider default or pick a model and effort in the menu. Use **Refresh models** after changing accounts. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
+3. Check **AI sharing** below the model menu. Choose **Off**, **Text only** for scripts, or **Text & preview** for visual tasks. If sharing is limited, **Enable direction** selects **Text & preview** and verifies the provider when needed.
 4. Check [**Allow AI adjustments**](AI.md#choose-what-the-director-can-adjust) in **Studio** for the camera and **Lights** for each light. New supported devices start with this switch on. Turn it off for any device you want to adjust yourself.
 
-**Director → Tell me when the light changes** is off on fresh installations. Older versions defaulted to on. Explicit preferences are retained. Automatic advice also requires the provider’s permission to share text and stills in the background. See [privacy](../README.md#your-privacy).
+With **Text & preview**, **Include a preview when writing scripts** and **Alert me when lighting changes** are separate options under **AI sharing**. Both start off. Alerts can send a still during recording for [advice only](AI.md#what-leaves-the-mac).
 
 ## 3. Camera
 
@@ -143,7 +143,7 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 | Lighting and camera settings | Use **Save reading…** for an LEDLYD preset or **Save this setup…** for a [scene](SCENES.md). The active equipment profile remembers roles and AI adjustment choices. Reopening the app never sends the last slider values to hardware. |
 | Layout and colour | The inspector section and visibility, framing guides, shot preview visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
 | Prompter | Text size and mirroring for each view, named layouts and the microphone choice are in `prompter.v1.json`. The draft clears on quit. A reader, microphone or browser session requires a new action. |
-| Director | The generated script, selected shot, take counts and keep marks are in `script.json`. **Speak notes** and the lighting advice preference are remembered. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
+| Director | The generated script, selected shot, take counts and keep marks are in `script.json`. The app remembers **Speak notes** and each provider’s model, effort and sharing choices. A detected account or runtime change clears that provider’s sharing permissions. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
 | Output | The selected OBS format and automatic cleanup preference return. Confirm the destination before each shoot. OBS setup, microphone listening and recording require a new action. |
 
 The full offline demo uses temporary settings. **Leave demo** in the camera menu brings back the saved display and colour choices. The standalone LEDLYD demo also keeps changes in memory. If a saved file fails to load, read the warning before making changes. Keep a backup of the original file before repairing it.

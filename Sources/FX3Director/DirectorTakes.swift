@@ -194,6 +194,7 @@ extension Director {
     }
 
     func runShot(directed: Bool = true) {
+        if directed, let issue = advisor.setupIssue(for: .look) { say(.problem, issue); return }
         guard let route = selectedRoute else { say(.problem, "Check the recording destination."); return }
         let plan = TakeCoordinator(route: route, owner: directed ? .directed : .timed,
                                    shotID: shot?.id, title: shot?.title ?? "Take")

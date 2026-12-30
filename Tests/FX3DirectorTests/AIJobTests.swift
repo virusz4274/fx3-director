@@ -48,6 +48,100 @@ private struct DemoAnswer: Decodable {
     }
 }
 
+@Test @MainActor func firstProviderChoiceEnablesDirectionWithoutSendingAnything() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first"), second = ControlledProvider("second")
+    let registry = AIProviderRegistry(providers: [first, second])
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(advisor.providerID.isEmpty && advisor.sharingMode == .off)
+    #expect(advisor.setupIssue(for: .direction) != nil)
+    await advisor.connect(to: first.id)
+    #expect(advisor.sharingMode == .preview && advisor.setupIssue(for: .direction) == nil)
+    #expect(advisor.permissions.allows(.look, images: 1) && advisor.permissions.allows(.review, images: 3))
+    #expect(!advisor.includeScriptImage && !advisor.allowsBackground)
+    #expect(await first.calls.isEmpty)
+    await advisor.setExtra(\.scriptImage, enabled: true)
+    await advisor.setExtra(\.background, enabled: true)
+    #expect(advisor.includeScriptImage && advisor.allowsBackground)
+    await advisor.setSharing(.text)
+    #expect(advisor.setupIssue(for: .script) == nil && advisor.setupIssue(for: .look) != nil)
+    #expect(!advisor.includeScriptImage && !advisor.allowsBackground)
+    await advisor.connect(to: second.id)
+    #expect(advisor.sharingMode == .preview && !advisor.allowsBackground)
+    await advisor.setSharing(.off)
+    advisor.select(provider: "")
+    let restored = StudioAdvisor(registry: registry, defaults: prefs)
+    await restored.connect(to: first.id)
+    #expect(restored.sharingMode == .text)
+    await restored.connect(to: second.id)
+    #expect(restored.sharingMode == .off)
+    let reopened = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(reopened.catalog == nil)
+    await reopened.setSharing(.preview)
+    #expect(reopened.sharingMode == .preview && !reopened.includeScriptImage && !reopened.allowsBackground)
+    #expect(await second.calls.isEmpty)
+    #expect(try await DemoAnswer.get(reopened) == "accepted")
+}
+
+@Test @MainActor func lateOrFailedProviderChecksNeverEnableSharing() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let provider = ControlledProvider("fixture")
+    let registry = AIProviderRegistry(providers: [provider])
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    await provider.pauseNext()
+    let pending = Task { await advisor.connect(to: provider.id) }
+    while !(await provider.isWaiting()) { await Task.yield() }
+    #expect(advisor.loading && advisor.setupIssue(for: .direction) != nil && advisor.sharingMode == .off)
+    await #expect(throws: AIError.checking) { try await DemoAnswer.get(advisor) }
+    advisor.select(provider: "")
+    await provider.resume()
+    await pending.value
+    #expect(advisor.providerID.isEmpty && advisor.catalog == nil && advisor.sharingMode == .off)
+    await provider.changeAccount(to: " ")
+    await advisor.connect(to: provider.id)
+    #expect(advisor.sharingMode == .off && advisor.status != nil)
+    await provider.changeAccount(to: "original")
+    await advisor.connect(to: provider.id)
+    #expect(advisor.sharingMode == .preview)
+    await provider.changeAccount()
+    await advisor.connect(to: provider.id)
+    #expect(advisor.sharingMode == .off && advisor.status == AIError.accountChanged.localizedDescription)
+    await advisor.connect(to: provider.id)
+    #expect(advisor.sharingMode == .off)
+    await provider.changeAccount(to: "third")
+    let restored = StudioAdvisor(registry: registry, defaults: prefs)
+    await restored.setSharing(.preview)
+    #expect(restored.sharingMode == .off && restored.status != nil)
+    #expect(await provider.calls.isEmpty)
+}
+
+@Test(arguments: [true, false])
+@MainActor func oldLightingAlertsRequireBothPreviousSwitches(enabled: Bool) async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let first = ControlledProvider("first"), second = ControlledProvider("second")
+    let registry = AIProviderRegistry(providers: [first, second])
+    let choice: [String: Any] = ["scope": "original", "efforts": [:] as [String: String],
+        "permissions": ["text": true, "stills": true, "background": true, "scriptImage": false]]
+    let settings: [String: Any] = ["provider": first.id, "choices": [first.id: choice, second.id: choice]]
+    prefs.set(try JSONSerialization.data(withJSONObject: settings), forKey: "advisor.preferences.v1")
+    prefs.set(enabled, forKey: "watchLight")
+    let advisor = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(advisor.allowsBackground == enabled)
+    await advisor.setExtra(\.background, enabled: !enabled)
+    #expect(advisor.allowsBackground != enabled)
+    let restored = StudioAdvisor(registry: registry, defaults: prefs)
+    #expect(restored.allowsBackground != enabled)
+    await restored.connect(to: second.id)
+    #expect(restored.allowsBackground == enabled)
+    #expect(await first.calls.isEmpty)
+}
+
 @Test @MainActor func consentAndChoicesAreScopedAndJobsStayPinned() async throws {
     let suite = UUID().uuidString
     let prefs = UserDefaults(suiteName: suite)!
@@ -60,7 +154,7 @@ private struct DemoAnswer: Decodable {
     await advisor.refresh()
     advisor.select(model: "id")
     advisor.select(effort: "new")
-    advisor.permit(\.text, true)
+    await advisor.setSharing(.text)
     advisor.beginJob()
     let one = try await DemoAnswer.get(advisor)
     advisor.select(provider: second.id)
@@ -106,16 +200,13 @@ private final class AdvisorTestPreferences: UserDefaults {
     let provider = ControlledProvider("fixture")
     let registry = AIProviderRegistry(providers: [provider])
     let advisor = StudioAdvisor(registry: registry, defaults: prefs)
-    advisor.select(provider: provider.id)
-    await advisor.refresh()
-    advisor.permit(\.text, true)
-    advisor.permit(\.stills, true)
-    advisor.permit(\.background, true)
+    await advisor.connect(to: provider.id)
+    await advisor.setExtra(\.background, enabled: true)
     let count = prefs.attempts
     await advisor.refresh()
     #expect(prefs.attempts == count)
     prefs.reject = true
-    advisor.permit(\.text, false)
+    await advisor.setSharing(.off)
     #expect(advisor.preferencesProblem != nil && advisor.providerID.isEmpty)
     #expect(advisor.permissions == AIPermissions() && !advisor.allowsBackground)
     await #expect(throws: AIError.disabled) { try await DemoAnswer.get(advisor) }
@@ -132,34 +223,29 @@ private final class AdvisorTestPreferences: UserDefaults {
     let first = ControlledProvider("first")
     let registry = AIProviderRegistry(providers: [first])
     let advisor = StudioAdvisor(registry: registry, defaults: prefs)
-    advisor.select(provider: first.id)
-    await advisor.refresh()
+    await advisor.connect(to: first.id)
     advisor.select(model: "id")
     advisor.select(effort: "new")
-    advisor.permit(\.text, true)
-    advisor.permit(\.stills, true)
-    advisor.permit(\.background, true)
-    advisor.permit(\.scriptImage, true)
+    await advisor.setExtra(\.background, enabled: true)
+    await advisor.setExtra(\.scriptImage, enabled: true)
 
     let restored = StudioAdvisor(registry: registry, defaults: prefs)
     #expect(restored.catalog == nil && restored.selection == advisor.selection)
     #expect(restored.allowsBackground && restored.includeScriptImage)
-    #expect(restored.canChangePermission(\.stills))
-    restored.permit(\.stills, false)
-    #expect(!restored.canChangePermission(\.stills))
-    restored.permit(\.stills, true)
+    await restored.setSharing(.text)
+    await restored.setExtra(\.background, enabled: true)
+    #expect(restored.catalog == nil && restored.sharingMode == .text)
     let next = StudioAdvisor(registry: registry, defaults: prefs)
     #expect(next.permissions.text && !next.permissions.stills)
     #expect(!next.permissions.background && !next.permissions.scriptImage)
-    next.permit(\.text, false)
-    next.permit(\.text, true)
+    await next.setSharing(.off)
     let revoked = StudioAdvisor(registry: registry, defaults: prefs)
     #expect(revoked.permissions == AIPermissions())
     #expect(await first.refreshes == 1)
     await revoked.refresh()
     #expect(revoked.permissions == AIPermissions())
-    #expect(revoked.canChangePermission(\.text))
-    #expect(!revoked.canChangePermission(\.stills))
+    await revoked.setSharing(.text)
+    #expect(revoked.permissions.text && !revoked.permissions.stills)
 }
 
 @Test(arguments: [nil, "", " \n"] as [String?])
@@ -175,10 +261,11 @@ private final class AdvisorTestPreferences: UserDefaults {
     var valid = choice
     valid["scope"] = "original"
     let settings: [String: Any] = ["provider": second.id, "choices": [first.id: choice, second.id: valid]]
+    prefs.set(true, forKey: "watchLight")
     prefs.set(try JSONSerialization.data(withJSONObject: settings), forKey: "advisor.preferences.v1")
     let advisor = StudioAdvisor(registry: registry, defaults: prefs)
     #expect(advisor.allowsBackground)
-    advisor.select(provider: first.id)
+    await advisor.connect(to: first.id)
     #expect(advisor.selection.modelID == "id" && advisor.selection.effort == "new")
     #expect(advisor.permissions == AIPermissions())
     await #expect(throws: AIError.permission) { try await DemoAnswer.get(advisor) }
@@ -200,13 +287,14 @@ private final class AdvisorTestPreferences: UserDefaults {
     let advisor = StudioAdvisor(registry: registry, defaults: prefs)
     advisor.select(provider: first.id)
     await advisor.refresh()
-    advisor.permit(\.text, true)
+    await advisor.setSharing(.text)
     await first.changeAccount(to: " ")
     await advisor.refresh()
     #expect(advisor.catalog == nil && advisor.permissions.text)
-    advisor.permit(\.stills, true)
+    await advisor.setSharing(.preview)
     #expect(!advisor.permissions.stills)
     await #expect(throws: AIError.catalog) { try await DemoAnswer.get(advisor) }
+    #expect(advisor.setupIssue(for: .script) == AIError.catalog.localizedDescription)
     await first.changeAccount(to: "original")
     await advisor.refresh()
     #expect(advisor.permissions.text)
@@ -226,10 +314,10 @@ private final class AdvisorTestPreferences: UserDefaults {
     let original = StudioAdvisor(registry: registry, defaults: prefs)
     original.select(provider: first.id)
     await original.refresh()
-    original.permit(\.text, true)
+    await original.setSharing(.text)
     let stale = StudioAdvisor(registry: registry, defaults: prefs)
     let current = StudioAdvisor(registry: registry, defaults: prefs)
-    current.permit(\.text, false)
+    await current.setSharing(.off)
     await #expect(throws: AIError.permission) { try await DemoAnswer.get(original) }
     #expect(await first.calls.isEmpty)
     await stale.refresh()
@@ -253,7 +341,7 @@ private final class AdvisorTestPreferences: UserDefaults {
     await pending.value
     #expect(advisor.catalog?.provider == second.id)
     #expect(await first.calls.isEmpty)
-    advisor.permit(\.text, true)
+    await advisor.setSharing(.text)
     await second.pauseNext()
     let answer = Task { try await DemoAnswer.get(advisor) }
     while !(await second.isWaiting()) { await Task.yield() }

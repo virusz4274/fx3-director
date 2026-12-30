@@ -69,20 +69,21 @@ public struct AIPermissions: Codable, Equatable, Sendable {
 }
 
 public enum AIError: Error, LocalizedError, Equatable, Sendable {
-    case disabled, permission, missing, signedOut, catalog, retired, effort, unsupported
+    case disabled, permission, checking, missing, signedOut, catalog, retired, effort, unsupported
     case accountChanged, rerouted, protocolFailure, invalidAnswer, unsafeRuntime, timeout, quota, request
 
     public var errorDescription: String? {
         switch self {
-        case .disabled: return "Select an AI provider in the Director menu first."
-        case .permission: return "Allow this kind of request in the selected provider’s sharing settings."
-        case .missing: return "The selected CLI is missing or could not be verified. Check the installation."
-        case .signedOut: return "Sign in using the selected CLI, then refresh its models."
+        case .disabled: return "In Director, open AI off and choose Codex or Claude Code."
+        case .permission: return "In Director, open AI sharing. Choose Text & preview for direction or Text only for scripts."
+        case .checking: return "Wait for the sign-in check to finish, then try again."
+        case .missing: return "Check that the selected AI app is installed on this Mac."
+        case .signedOut: return "Sign in to the selected AI on this Mac, then choose Refresh models in Director."
         case .catalog: return "The model list is unavailable or empty. Refresh it before continuing."
         case .retired: return "The saved model is unavailable. Choose another model."
         case .effort: return "The selected effort is unavailable. Select a supported effort."
         case .unsupported: return "The selected model cannot handle this task or the requested images."
-        case .accountChanged: return "The account or runtime changed. Refresh models and review sharing settings."
+        case .accountChanged: return "The AI account or installation changed. Check the account, then choose what to share in Director → AI sharing."
         case .rerouted: return "The provider changed models. The result was discarded."
         case .protocolFailure: return "The provider returned an unexpected message. Check its version."
         case .invalidAnswer: return "The proposed answer did not match the requested format."

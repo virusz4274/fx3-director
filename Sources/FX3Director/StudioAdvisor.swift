@@ -1,6 +1,10 @@
 import AppKit
 import StudioCore
 
+enum AISharingMode: String, CaseIterable {
+    case off = "Off", text = "Text only", preview = "Text & preview"
+}
+
 private struct AdvisorPreferences: Codable, Equatable {
     struct Choice: Codable, Equatable {
         var modelID: String?
@@ -17,6 +21,8 @@ private struct AdvisorPreferences: Codable, Equatable {
     }
     var provider = ""
     var choices = [String: Choice]()
+    // Older builds also required a global "watchLight" switch for lighting advice.
+    var perProviderAlerts: Bool?
 }
 
 /// A job fixes its route before the first await. A new account or binary invalidates sharing consent.
@@ -44,11 +50,16 @@ private struct AdvisorPreferences: Codable, Equatable {
         self.defaults = defaults
         if !offline, let data = defaults.data(forKey: Self.key),
            var settings = try? JSONDecoder().decode(AdvisorPreferences.self, from: data) {
-            for id in settings.choices.keys { settings.choices[id]?.validateSharing() }
+            let alertsWereOff = settings.perProviderAlerts != true && !defaults.bool(forKey: "watchLight")
+            for id in settings.choices.keys {
+                settings.choices[id]?.validateSharing()
+                if alertsWereOff { settings.choices[id]?.permissions.background = false }
+            }
+            settings.perProviderAlerts = true
             preferences = settings
             savedPreferences = data
         } else {
-            preferences = AdvisorPreferences()
+            preferences = AdvisorPreferences(perProviderAlerts: true)
             if !offline, defaults.object(forKey: Self.key) != nil {
                 preferencesProblem = "Couldn’t read saved AI choices. AI starts off and any new choices last only for this session."
             }
@@ -63,8 +74,27 @@ private struct AdvisorPreferences: Codable, Equatable {
     }
     var model: AIModel? { catalog?.models.first { selection.modelID == nil ? $0.isDefault : $0.id == selection.modelID } }
     var permissions: AIPermissions { choice.permissions }
+    var sharingMode: AISharingMode {
+        permissions.stills ? .preview : (permissions.text ? .text : .off)
+    }
     var includeScriptImage: Bool { permissions.scriptImage && permissions.stills }
-    var allowsBackground: Bool { !offline && permissions.allows(.drift, images: 1) }
+    var allowsBackground: Bool { !offline && !loading && permissions.allows(.drift, images: 1) }
+    private var needsRefresh: Bool {
+        guard let catalog else { return true }
+        return catalog.fetchedAt.timeIntervalSinceNow < -300
+    }
+
+    /// Also used by voice commands and Quick Sets before a local change or countdown.
+    func setupIssue(for task: AdvisorTask) -> String? {
+        guard !offline else { return nil }
+        if providerID.isEmpty { return AIError.disabled.localizedDescription }
+        if loading { return "Checking \(providerName). Try again in a moment." }
+        if let status, catalog == nil { return status }
+        if task == .script {
+            return permissions.text ? nil : "In Director, open AI sharing and choose Text only or Text & preview to write scripts."
+        }
+        return permissions.allows(task, images: 1) ? nil : "In Director, choose Enable direction to share text and preview images with \(providerName)."
+    }
 
     /// A stale window must not re-enable sharing revoked elsewhere, including
     /// during a catalogue refresh. Never silently switch the active job to a new account.
@@ -79,7 +109,7 @@ private struct AdvisorPreferences: Codable, Equatable {
 
     private func disableSharing(_ message: String) {
         preferencesProblem = message
-        preferences = AdvisorPreferences()
+        preferences = AdvisorPreferences(perProviderAlerts: true)
         catalog = nil
         job = nil
     }
@@ -125,32 +155,35 @@ private struct AdvisorPreferences: Codable, Equatable {
         save()
     }
 
-    func canChangePermission(_ key: WritableKeyPath<AIPermissions, Bool>) -> Bool {
-        guard !active, !offline, !providerID.isEmpty else { return false }
-        if permissions[keyPath: key] { return true } // Revocation never needs a provider connection.
-        guard !loading, let catalog, catalog.scope == choice.scope else { return false }
-        if key == \AIPermissions.text { return true }
-        if key == \AIPermissions.stills { return permissions.text }
-        return permissions.stills
-    }
-
-    func permit(_ key: WritableKeyPath<AIPermissions, Bool>, _ enabled: Bool) {
-        guard permissions[keyPath: key] != enabled, canChangePermission(key) else { return }
-        var next = choice
-        next.permissions[keyPath: key] = enabled
-        next.validateSharing()
-        preferences.choices[providerID] = next
-        save()
+    /// Only a deliberate choice of a new provider gets the direction defaults.
+    /// A refresh, a restored provider or an account change never expands access.
+    func connect(to id: String) async {
+        guard !active, !offline, !id.isEmpty, (try? registry.provider(id)) != nil else { return }
+        select(provider: id)
+        guard providerID == id else { return }
+        await refresh(firstSelection: true)
     }
 
     func refresh() async {
-        guard !active, !offline else { return }
-        do { try await reload() }
-        catch is CancellationError {}
-        catch { status = (error as? AIError ?? .catalog).localizedDescription }
+        await refresh(firstSelection: false)
     }
 
-    private func reload() async throws {
+    private func refresh(firstSelection: Bool) async {
+        guard !active, !offline else { return }
+        do { try await reload(firstSelection: firstSelection) }
+        catch is CancellationError {}
+        catch { status = message(for: error as? AIError ?? .catalog) }
+    }
+
+    private func message(for issue: AIError) -> String {
+        switch issue {
+        case .signedOut: return "Sign in to \(providerName) on this Mac, then try again."
+        case .missing: return "Couldn’t find \(providerName) on this Mac. Check its installation and try again."
+        default: return issue.localizedDescription
+        }
+    }
+
+    private func reload(firstSelection: Bool = false) async throws {
         let provider = try registry.provider(providerID)
         let request = UUID()
         refreshID = request
@@ -172,12 +205,53 @@ private struct AdvisorPreferences: Codable, Equatable {
         }
         let changed = choice.scope != nil && choice.scope != fresh.scope
         var next = choice
-        if changed { next.permissions = AIPermissions() }
+        if changed {
+            next.permissions = AIPermissions()
+        } else if firstSelection, preferences.choices[providerID] == nil, preferencesProblem == nil, !active {
+            next.permissions.text = true
+            next.permissions.stills = true
+        }
         next.scope = fresh.scope
         preferences.choices[providerID] = next
         catalog = fresh
         save()
         guard !changed else { throw AIError.accountChanged }
+    }
+
+    /// A single action can enable text and preview. Recheck a restored account
+    /// before adding access, but let people reduce sharing without a connection.
+    private func verifyForGrant() async -> Bool {
+        guard !active, !offline, !loading, !providerID.isEmpty, checkPreferences() else { return false }
+        let original = permissions
+        do {
+            if needsRefresh { try await reload() }
+            guard !active, !loading, permissions == original, let catalog, catalog.provider == providerID,
+                  catalog.scope == choice.scope else { return false }
+            return checkPreferences()
+        } catch is CancellationError { return false }
+        catch { status = message(for: error as? AIError ?? .catalog); return false }
+    }
+
+    func setSharing(_ mode: AISharingMode) async {
+        guard !active, !offline, !providerID.isEmpty, mode != sharingMode, checkPreferences() else { return }
+        if mode == .preview || sharingMode == .off {
+            guard await verifyForGrant() else { return }
+        }
+        var next = choice
+        next.permissions.text = mode != .off
+        next.permissions.stills = mode == .preview
+        next.validateSharing()
+        preferences.choices[providerID] = next
+        if catalog != nil { status = nil }
+        save()
+    }
+
+    func setExtra(_ key: WritableKeyPath<AIPermissions, Bool>, enabled: Bool) async {
+        guard !active, !offline, key == \.scriptImage || key == \.background,
+              sharingMode == .preview, permissions[keyPath: key] != enabled, checkPreferences() else { return }
+        if enabled { guard await verifyForGrant() else { return } }
+        preferences.choices[providerID]?.permissions[keyPath: key] = enabled
+        save()
     }
 
     func beginJob() {
@@ -210,20 +284,21 @@ private struct AdvisorPreferences: Codable, Equatable {
         guard checkPreferences() else { throw AIError.permission }
         guard let route = frozen else { throw AIError.disabled }
         let provider = try registry.provider(route.provider)
+        guard !loading else { throw AIError.checking }
         guard permissions.allows(task, images: images.count) else { throw AIError.permission }
-        if job == nil {
-            if loading || catalog == nil || (catalog?.fetchedAt.timeIntervalSinceNow ?? 0) < -300 { try await reload() }
-            guard token == generation, let catalog else { throw CancellationError() }
-            job = try AIJob(selection: route, catalog: catalog)
-        }
-        guard var pinned = job else { throw AIError.catalog }
-        try pinned.check(task, images: images.count, permissions: permissions)
-        let bytes = try images.map { image -> Data in
-            guard let jpeg = StudioJPEG.encode(image) else { throw AIError.unsupported }
-            return jpeg
-        }
-        let query = AIQuery(job: pinned, task: task, system: system, text: text, images: bytes, schema: schema)
         do {
+            if job == nil {
+                if needsRefresh { try await reload() }
+                guard token == generation, let catalog else { throw CancellationError() }
+                job = try AIJob(selection: route, catalog: catalog)
+            }
+            guard var pinned = job else { throw AIError.catalog }
+            try pinned.check(task, images: images.count, permissions: permissions)
+            let bytes = try images.map { image -> Data in
+                guard let jpeg = StudioJPEG.encode(image) else { throw AIError.unsupported }
+                return jpeg
+            }
+            let query = AIQuery(job: pinned, task: task, system: system, text: text, images: bytes, schema: schema)
             let reply = try await provider.answer(query)
             try Task.checkCancellation()
             guard token == generation else { throw CancellationError() }
@@ -238,12 +313,15 @@ private struct AdvisorPreferences: Codable, Equatable {
         catch {
             guard token == generation else { throw CancellationError() }
             let issue = error as? AIError ?? .request
-            if [.retired, .request, .rerouted, .accountChanged, .signedOut, .missing].contains(issue) { catalog = nil }
-            if issue == .accountChanged, choice.scope == pinned.scope {
+            if [.request, .rerouted, .signedOut, .missing].contains(issue) || (issue == .retired && job != nil) {
+                catalog = nil
+            }
+            if issue == .accountChanged, let job, choice.scope == job.scope {
+                catalog = nil
                 preferences.choices[providerID]?.permissions = AIPermissions()
                 save()
             }
-            status = issue.localizedDescription
+            status = message(for: issue)
             throw issue
         }
     }

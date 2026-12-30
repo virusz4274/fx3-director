@@ -36,7 +36,7 @@ import Testing
     a.script?.shots[1].takes = 3
     a.script?.shots[1].good = true
     a.speak = false
-    a.watchLight = true
+    f.defaults.set(true, forKey: "watchLight")
     a.cleaner.auto = false
     a.brief = "Unsent draft"
     a.choose(.vertical)
@@ -45,7 +45,7 @@ import Testing
     let b = f.director()
     #expect(b.shotIndex == 1 && b.shot?.title == "B" && b.shot == a.shot)
     #expect(b.shot?.takes == 3 && b.shot?.good == true && b.brief.isEmpty)
-    #expect(!b.speak && b.watchLight && !b.cleaner.auto)
+    #expect(!b.speak && !b.advisor.allowsBackground && !b.cleaner.auto)
     #expect(b.obs.format == .vertical && b.obs.state == .off)
     #expect(!b.listening && !b.isRecording && !b.preferOBS && !b.camera.isReady)
     #expect(try Data(contentsOf: f.file) == archive)
@@ -142,7 +142,8 @@ import Testing
     let simulated = f.director(offline: true)
     #expect(!simulated.persists && simulated.frames.grade == .off)
     simulated.cleaner.auto = true
-    simulated.watchLight = true
+    await simulated.advisor.setExtra(\.background, enabled: true)
+    #expect(!simulated.advisor.allowsBackground)
     simulated.speak = true
     simulated.script = Script(title: "Temporary", look: "", shots: [])
     #expect(!FileManager.default.fileExists(atPath: f.file.path))
@@ -150,13 +151,14 @@ import Testing
     d.camera.startDemo()
     d.speak = true
     d.cleaner.auto = true
-    d.watchLight = true
+    await d.advisor.setExtra(\.background, enabled: true)
     try await d.setGrade(.night)
     d.keep(.none)
     d.select(.sony, hdmi: monitor, connect: false)
     await d.task?.value
     #expect(!d.camera.demo && !d.camera.isReady && d.frames.grade == .film && d.frames.adjust == adjustment)
-    #expect(!d.speak && !d.watchLight && !d.cleaner.auto)
+    #expect(!d.speak && !d.advisor.allowsBackground && !d.cleaner.auto)
+    #expect(f.defaults.object(forKey: "watchLight") == nil)
     d.select(.fuji, hdmi: monitor, connect: false)
     await d.task?.value
     #expect(d.frames.grade == .off && d.frames.adjust == .none)
