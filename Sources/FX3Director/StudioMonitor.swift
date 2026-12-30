@@ -24,7 +24,7 @@ struct StudioMonitor: View {
                     Image(systemName: "mic.fill").accessibilityLabel("Director microphone enabled")
                 }
                 if let minutes = camera.minutesLeft {
-                    Label("\(minutes) min on card", systemImage: "sdcard")
+                    Label(camera.isPhone ? "\(minutes) min on phone" : "\(minutes) min on card", systemImage: camera.isPhone ? "iphone" : "sdcard")
                 }
                 if let battery = camera.battery {
                     Label("\(battery)%", systemImage: Self.batterySymbol(battery))
@@ -53,7 +53,7 @@ struct StudioMonitor: View {
             }
             .clipped()
             HStack {
-                Label(hdmi.activeID == nil ? "USB preview" : "HDMI preview", systemImage: "display")
+                Label(hdmi.activeID == nil ? camera.previewTransport + " preview" : "HDMI preview", systemImage: "display")
                 if camera.usesTether, camera.isReady, hdmi.activeID == nil {
                     PreviewRate(frames: camera.tether.frames)
                 }
@@ -116,8 +116,11 @@ struct StudioMonitor: View {
     @ViewBuilder private var picture: some View {
         if hdmi.activeID == nil && !camera.isReady {
             CameraConnection(camera: camera, director: director, hdmi: hdmi)
-        } else if hdmi.activeID == nil && camera.usesTether && camera.tether.transition != nil {
+        } else if hdmi.activeID == nil && camera.usesTether && !camera.isPhone && camera.tether.transition != nil {
             ProgressView().controlSize(.small)
+        } else if hdmi.activeID == nil && camera.isPhone && camera.recording && camera.frames.stamp == nil {
+            Text("Recording on the phone. If preview hasn’t started, it will connect after the take.")
+                .multilineTextAlignment(.center).padding()
         } else if hdmi.activeID == nil && camera.recording && camera.pausesPreviewForTake {
             if !camera.recordingUnknown {
                 VStack(spacing: 8) {
@@ -125,7 +128,7 @@ struct StudioMonitor: View {
                     Text("Preview resumes when the camera confirms the stop.").foregroundStyle(.secondary)
                 }.multilineTextAlignment(.center).padding()
             }
-        } else if hdmi.activeID == nil && camera.usesTether && camera.tether.applying {
+        } else if hdmi.activeID == nil && camera.usesTether && !camera.isPhone && camera.tether.applying {
             ProgressView("Checking camera settings…")
         } else if hdmi.activeID == nil && !camera.supportsPreview {
             Text("USB preview unavailable. Choose an HDMI input in Monitor.").padding()
@@ -215,6 +218,9 @@ struct Viewer: View {
                     Text("Check the HDMI cable and camera output. In Monitor, rescan and select the input again.")
                         .frame(maxWidth: 400)
                 }.multilineTextAlignment(.center).padding()
+            } else if hdmi == nil, case .phone = frames.stamp?.source {
+                Label("Preview interrupted. Check Wi-Fi and Blackmagic Camera.", systemImage: "wifi.exclamationmark")
+                    .multilineTextAlignment(.center).padding()
             } else if hdmi == nil, frames.stamp != nil {
                 Label("USB picture interrupted. Check the camera and cable.", systemImage: "cable.connector")
                     .multilineTextAlignment(.center).padding()

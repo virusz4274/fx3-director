@@ -1,0 +1,45 @@
+# Use Blackmagic Camera on a phone
+
+This experimental Mac build lets you use a phone as the camera. It includes the Remote Camera modules from [CineRemote](https://github.com/jimmyvegas29/cineremote). You only need Blackmagic Camera on the phone. The CineRemote desktop app and OBS are optional.
+
+## Connect
+
+1. Join the same trusted Wi-Fi network on both devices. Open Blackmagic Camera on the phone, in standby. Disconnect other remote controllers.
+2. Under **Settings → Remote Camera Control**, choose **Remote Camera** and **Control and Monitor**. Set a remote password. Keep the app in the foreground.
+3. In FX3 Director, choose **Blackmagic Camera** from the camera menu and click **Connect phone…**. Allow Local Network access if macOS asks.
+4. Select a nearby phone. If the list stays empty, choose **Enter IP address** and enter the phone’s local Wi-Fi IPv4 address without a port. Enter the remote password and click **Connect**.
+5. Choose **Phone** as the recording destination. **Record on phone** starts a movie in Blackmagic Camera. Use **Stop phone** and verify the resulting video and sound on the phone. Selecting **OBS** uses the Mac recorder and its own inputs.
+
+The connection uses Bonjour (`_bmd-cam-control._tcp`), Remote Camera signalling on TCP port 2222, and negotiated WebRTC connections for media and data. Leave the separate HTTP server on port 4444 off. Wi-Fi client isolation can prevent connections even with a manual IP.
+
+## What to expect
+
+- The Wi-Fi preview is silent. The Mac receives the negotiated stream, discards audio and scales the preview to at most 1280 pixels on its long side. Check the phone for the original framing, resolution, orientation and audio settings. Use **Disconnect** to end the session. Switching to HDMI suspends delivery to the viewer and can keep the remote stream connected.
+- Available readings include ISO, aperture, shutter, white balance, focus, lens, recording format, battery and time remaining. ISO is the only editable setting. The menu offers Auto and supported steps within the current range when the phone grants control and is idle. Changes require a matching readback.
+- Recording status comes from the phone. The timer shows the approximate time observed by the Mac. Joining an existing take can defer preview until the phone returns to standby. A preview already running can continue during a take.
+- If a command fails or the picture freezes, **check recording on the phone first**. Stop there if necessary. Reconnect to the same phone to refresh its state. FX3 Director does not replay a failed recording command or copy the movie to the Mac.
+- The password goes to one local helper over a pipe. The app does not store it or put it in process arguments. Each reconnection requires selection and password entry. The usual [AI and privacy settings](../README.md) apply when you use the director with a live picture.
+
+## Build a phone-enabled Mac app
+
+Use a local Python environment. The lock was tested with Python 3.15 on Apple silicon. Run these commands from the repository root with an installed compatible interpreter.
+
+```zsh
+python3 --version
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r Helpers/Blackmagic/requirements-mac.lock
+.venv/bin/python -m pip check
+.venv/bin/python -I -B Helpers/Blackmagic/test_bridge.py
+BLACKMAGIC_PYTHON="$PWD/.venv/bin/python" zsh ./build.sh
+BLACKMAGIC_TEST_BUNDLE="$PWD/FX3 Director.app" swift test
+```
+
+The tests use synthetic frames and messages. The optional bundle check runs a disconnected status request and closes the helper. It never initiates pairing.
+
+The build checks the installed package versions, copies the bridge, approved protocol files and licence into the signed app, and records the absolute path of the environment’s Python. Keep that environment in place. This is a local developer build. Moving to another Mac requires recreating the environment and rebuilding. An ordinary `zsh ./build.sh` omits this provider. The [libgphoto2 helper](GPHOTO.md) can be enabled independently.
+
+## Compatibility and credits
+
+Remote Camera pairing, live preview, ISO and a short phone recording were tested with a standalone client on a Galaxy S23 Ultra running Blackmagic Camera for Android 3.6.1.0001. The integrated UI has offline coverage. Check it on the intended phone before relying on it for a shoot. Other devices and app versions remain unverified.
+
+The [pinned modules](../Helpers/Blackmagic/vendor/cineremote.json) and schemas come from [CineRemote](https://github.com/jimmyvegas29/cineremote/tree/v1.1.12/cineremote) by jimmyvegas29 and CineRemote contributors, under the [MIT licence](../Helpers/Blackmagic/vendor/cineremote/LICENSE). This is a community implementation. When updating camera support, review upstream releases for CineRemote and [libgphoto2](https://github.com/gphoto/libgphoto2), refresh the affected helper, pins and [credits](../ACKNOWLEDGEMENTS.md), then rebuild and rerun the offline checks.

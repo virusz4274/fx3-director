@@ -3,7 +3,7 @@ import SwiftUI
 /// A stream, a countdown and a recording are separate events. Mirror the
 /// stop priority in Director.toggleRecord(), even for a body-started take.
 struct RecordingBarState: Equatable {
-    enum Destination { case card, simulation, obs }
+    enum Destination { case card, phone, simulation, obs }
     let destination: Destination
     let stopping: Bool
     let canRecord: Bool
@@ -21,7 +21,7 @@ struct RecordingBarState: Equatable {
         let camera = director.camera, obs = director.obs
         stopping = camera.recording || obs.recording
         let useOBS = !camera.recording && (obs.recording || director.targetsOBS)
-        destination = useOBS ? .obs : camera.demo ? .simulation : .card
+        destination = useOBS ? .obs : camera.demo ? .simulation : camera.isPhone ? .phone : .card
         recorderID = useOBS ? obs.sessionID : camera.sessionID
         recordingSince = useOBS ? obs.recordingSince : camera.recordingSince
 
@@ -48,6 +48,7 @@ struct RecordingBarState: Equatable {
 
     var action: String {
         switch destination {
+        case .phone: return stopping ? "Stop phone" : "Record on phone"
         case .card: return stopping ? "Stop camera" : "Record to card"
         case .simulation: return stopping ? "Stop demo" : "Simulate take"
         case .obs: return stopping ? "Stop OBS" : "Record in OBS"
@@ -79,6 +80,7 @@ struct RecordingBarState: Equatable {
         switch destination {
         case .obs: return timing + " OBS keeps recording until you stop it."
         case .simulation: return timing + " No video is saved."
+        case .phone: return timing + " The phone stops automatically."
         case .card: return timing + " The camera stops automatically."
         }
     }
@@ -211,7 +213,7 @@ struct RecordingRow: Layout {
         return Menu {
             Button {
                 if RecordingBarState(director).canChooseCard { director.preferOBS = false }
-            } label: { Label("Camera card", systemImage: inOBS ? "sdcard" : "checkmark") }
+            } label: { Label(camera.isPhone ? "Phone" : "Camera card", systemImage: inOBS ? (camera.isPhone ? "iphone" : "sdcard") : "checkmark") }
             .disabled(!state.canChooseCard || !inOBS)
             Button {
                 if RecordingBarState(director).canChooseOBS { director.preferOBS = true }
@@ -221,14 +223,14 @@ struct RecordingRow: Layout {
             Button(obs.isReady ? "Show Output" : "OBS setup…", action: showOutput)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: inOBS ? "desktopcomputer" : "sdcard")
-                Text(inOBS ? "OBS" : "Camera card")
+                Image(systemName: inOBS ? "desktopcomputer" : camera.isPhone ? "iphone" : "sdcard")
+                Text(inOBS ? "OBS" : camera.isPhone ? "Phone" : "Camera card")
                 Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
             }
         }
         .menuStyle(.button).buttonStyle(.bordered).menuIndicator(.hidden)
         .accessibilityLabel("Recording destination")
-        .accessibilityValue(inOBS ? "OBS" : "Camera card")
+        .accessibilityValue(inOBS ? "OBS" : camera.isPhone ? "Phone" : "Camera card")
         .help(camera.demo ? "Demo takes are simulated. No video is saved." : "Choose where to record or open Output to set up OBS.")
     }
 
@@ -237,7 +239,7 @@ struct RecordingRow: Layout {
             if let start = state.cameraStart {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let elapsed = RecordingBarState.timecode(Int(tick.date.timeIntervalSince(start)))
-                    Text((camera.demo ? "Demo " : "Camera ") + elapsed)
+                    Text((camera.demo ? "Demo " : camera.isPhone ? "Phone " : "Camera ") + elapsed)
                 }
             }
             if let seconds = state.obsSeconds {
@@ -292,6 +294,7 @@ struct RecordingRow: Layout {
         }
         switch state.destination {
         case .simulation: return "Demo takes are simulated. No video is saved."
+        case .phone: return state.stopping ? "Stop recording on the phone." : "Record video and sound in Blackmagic Camera."
         case .card: return state.stopping ? "Stop recording on the camera." : "Record to the camera’s memory card."
         case .obs: return state.stopping ? "Stop the OBS recording only." : "Check the selected scene and inputs in OBS before recording."
         }

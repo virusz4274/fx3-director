@@ -2,6 +2,14 @@
 # Builds "FX3 Director.app" in this folder. Run: zsh build.sh
 set -e
 cd "${0:A:h}"
+# Opt in with a local virtual environment. Never install packages at build time.
+if [[ -n "${BLACKMAGIC_PYTHON:-}" ]]; then
+    if [[ "$BLACKMAGIC_PYTHON" != /* || ! -x "$BLACKMAGIC_PYTHON" ]]; then
+        echo "Set BLACKMAGIC_PYTHON to the absolute path of the prepared interpreter. See docs/BLACKMAGIC.md." >&2
+        exit 1
+    fi
+    "$BLACKMAGIC_PYTHON" -I -B Helpers/Blackmagic/bridge.py --check
+fi
 # Some SwiftPM builds report the deployment target as the SDK. AppKit uses
 # the linked SDK to select system styling, independently of the minimum OS.
 sdk="$(xcrun --sdk macosx --show-sdk-version)"
@@ -61,5 +69,20 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
+# Start with a clean resource directory when switching variants or versions.
+phone="$APP/Contents/Resources/Blackmagic"
+rm -rf "$phone"
+if [[ -n "${BLACKMAGIC_PYTHON:-}" ]]; then
+    src="Helpers/Blackmagic"
+    mkdir -p "$phone/vendor/cineremote/proto"
+    cp "$src"/{bridge.py,requirements-mac.lock} "$phone/"
+    cp "$src/vendor/cineremote.json" "$phone/vendor/"
+    cp "$src/vendor/cineremote"/{LICENSE,__init__.py,proto_msgs.py,rtc_compat.py,session.py,signaling.py} "$phone/vendor/cineremote/"
+    cp "$src/vendor/cineremote/proto"/{camera_control.proto,common.proto,main_messages.proto,media_sync.proto,settings.proto,schema.pb} "$phone/vendor/cineremote/proto/"
+    plist="$APP/Contents/Info.plist"
+    plutil -insert StudioBlackmagicPython -string "$BLACKMAGIC_PYTHON" "$plist"
+    plutil -insert NSBonjourServices -json '["_bmd-cam-control._tcp"]' "$plist"
+    plutil -replace NSLocalNetworkUsageDescription -string "Find and connect to Blackmagic Camera phones and adjust WLED controllers on your local network." "$plist"
+fi
 codesign --force -s - "$APP"
 echo "Built $APP"

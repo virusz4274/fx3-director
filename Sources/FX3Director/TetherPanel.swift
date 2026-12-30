@@ -218,18 +218,21 @@ struct CameraConnection: View {
                 ProgressView()
                 Text("Connecting to \(camera.source.rawValue)…").font(.title2.bold())
             } else {
-                Image(systemName: "camera").font(.system(size: 36)).foregroundStyle(.secondary)
-                Text("Connect your \(camera.source.rawValue)").font(.title2.bold())
+                Image(systemName: camera.isPhone ? "iphone" : "camera").font(.system(size: 36)).foregroundStyle(.secondary)
+                Text(camera.isPhone ? "Connect Blackmagic Camera" : "Connect your \(camera.source.rawValue)").font(.title2.bold())
+                if let error = camera.phoneError { Text(error).foregroundStyle(.orange) }
                 if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
                 if let model = camera.source.model {
                     Text(model.setup)
-                    Text("Close other tethering apps. Allow removable volume access if macOS asks.").foregroundStyle(.secondary)
+                    if !camera.isPhone {
+                        Text("Close other tethering apps. Allow removable volume access if macOS asks.").foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Choose USB Remote Shooting (PC Remote) on the FX3 and connect a USB-C data cable. Close Imaging Edge and Photos.")
                 }
                 HStack {
                     if !camera.simulatedOnly {
-                        Button(camera.recordingUnknown ? "Reconnect to check status" : camera.usesTether ? "Connect in standby" : "Connect") {
+                        Button(camera.connectTitle) {
                             camera.reconnect()
                         }.buttonStyle(.borderedProminent)
                     }

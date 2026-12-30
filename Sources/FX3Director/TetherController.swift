@@ -293,6 +293,9 @@ import StudioCore
                 }
                 if let observer = camera.observation, ContinuousClock.now >= timer {
                     try await updateTimer(observer)
+                    if let permitted = camera.liveMoviePermission, canRecord != permitted {
+                        canRecord = permitted
+                    }
                     timer = .now + .milliseconds(350)
                     if phase == .closing || pending != nil { continue }
                 }
@@ -339,7 +342,7 @@ import StudioCore
             try await camera.close()
             lease?.release()
         } catch {
-            problem = error.localizedDescription + " USB ownership could not be verified. Check the camera before restarting."
+            problem = error.localizedDescription + (model.usesUSB ? " USB ownership could not be verified. Check the camera before restarting." : "")
         }
         recordingSince = nil
         localIdentity = nil

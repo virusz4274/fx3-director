@@ -349,7 +349,7 @@ struct CleanRow: View {
                     if p.runModal() == .OK { c.add(p.urls) }
                 }
             }
-            Text("Make a separate copy of a Mac video. Camera originals stay on the card.")
+            Text("Make a separate copy of a Mac video. Originals stay on the camera or phone.")
                 .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
             Toggle("Clean up skin in new OBS videos", isOn: $c.auto).help("Makes a cleaned copy after each video or reel. Calls and streams are cleaned only when you choose them.")
             if let n = c.current {

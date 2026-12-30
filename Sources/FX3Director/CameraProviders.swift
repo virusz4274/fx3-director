@@ -47,6 +47,7 @@ struct CameraSource: Identifiable, Hashable {
 
     static var allCases: [Self] {
         var entries = [sony, fuji]
+        if BlackmagicRuntime.locate() != nil { entries.append(.blackmagic) }
         if let provider = GPhotoCamera.configured { entries.append(provider) }
         return entries
     }

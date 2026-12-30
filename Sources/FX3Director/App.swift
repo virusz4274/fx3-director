@@ -208,7 +208,7 @@ struct RootView: View {
                 ExposureStrip(camera: camera, director: director, obs: obs, ui: ui)
                 Divider()
             }
-            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary) {
+            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary && !camera.showPhoneConnection) {
                 ui.show(.output)
             }
         }
@@ -259,6 +259,11 @@ struct RootView: View {
                 }.help("Show or hide the inspector (Option-Command-I)")
             }
         }
+        .sheet(isPresented: $camera.showPhoneConnection) {
+            BlackmagicConnectionView { host, password in
+                camera.connectPhone(host: host, password: password)
+            }
+        }
         .sheet(isPresented: $ui.showLibrary) {
             StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting, camera: camera, obs: obs)
         }
@@ -280,7 +285,7 @@ struct RootView: View {
                 if camera.isReady && !camera.recordingUnknown {
                     Button("Disconnect") { camera.disconnect() }
                 } else {
-                    Button(camera.recordingUnknown ? "Reconnect to check status" : "Connect in standby") {
+                    Button(camera.connectTitle) {
                         camera.reconnect()
                     }.disabled(camera.connecting)
                 }
@@ -301,7 +306,7 @@ struct RootView: View {
         let canSwitch = !camera.busy && !director.recorderBusy && !director.uncertain &&
             !obs.active && !obs.commandInFlight && (director.busy == nil || director.runningTake != nil)
         return Menu {
-            Button("USB from " + camera.source.rawValue) { hdmi.useUSB() }
+            Button(camera.previewTransport + " from " + camera.source.rawValue) { hdmi.useUSB() }
                 .disabled(!canSwitch || (hdmi.activeID == nil && !camera.supportsPreview))
             if !camera.simulatedOnly {
                 ForEach(hdmi.devices, id: \.uniqueID) { device in
@@ -316,7 +321,7 @@ struct RootView: View {
                 }
             }
         } label: {
-            Label(hdmi.activeID == nil ? "Monitor · USB" : "Monitor · HDMI", systemImage: "display")
+            Label(hdmi.activeID == nil ? "Monitor · " + camera.previewTransport : "Monitor · HDMI", systemImage: "display")
                 .labelStyle(.titleAndIcon)
         }
         .help("Choose a preview input independently of the recorder")

@@ -38,6 +38,8 @@ extension CameraMovieObserver {
     var localIdentity: String? { get }
     var observation: (any CameraMovieObserver)? { get }
     var movie: (any CameraMovie)? { get }
+    /// Live control permission when reported alongside the movie tally.
+    var liveMoviePermission: Bool? { get }
     var preview: (any CameraStream)? { get }
     func open() async throws
     func readings() async throws -> [CameraReadout]
@@ -49,6 +51,7 @@ extension TetherCamera {
     var localIdentity: String? { nil }
     var observation: (any CameraMovieObserver)? { movie }
     var movie: (any CameraMovie)? { nil }
+    var liveMoviePermission: Bool? { nil }
     var preview: (any CameraStream)? { nil }
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {

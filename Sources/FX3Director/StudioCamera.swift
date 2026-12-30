@@ -10,6 +10,8 @@ import StudioCore
     @Published private var writing = false
     private let sony: SonyCamera
     let tether = TetherController()
+    @Published var showPhoneConnection = false
+    @Published var phoneError: String?
     let frames: FrameStore
     private var observers = Set<AnyCancellable>()
     private var autoDetect = true
@@ -28,8 +30,10 @@ import StudioCore
         tether.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
         tether.frames.onChange = { [weak self] frame in
             guard let self, usesTether, wantsLiveView else { return }
-            if let frame { frames.push(frame, source: .usb(sessionID), captured: tether.frames.stamp) }
-            else { frames.clear() }
+            if let frame {
+                let source: FrameStore.Source = isPhone ? .phone(sessionID) : .usb(sessionID)
+                frames.push(frame, source: source, captured: tether.frames.stamp)
+            } else { frames.clear() }
         }
         sony.onFuji = { [weak self] in
             guard let self, autoDetect, !switching, !usesTether, !sony.demo, !sony.isReady, wantsLiveView else { return }
@@ -41,6 +45,13 @@ import StudioCore
     var onSonyOrEmptyScan: (() -> Void)? {
         get { sony.onFirstScan }
         set { sony.onFirstScan = newValue }
+    }
+    var isPhone: Bool { source == .blackmagic }
+    var previewTransport: String { isPhone ? "Wi-Fi" : "USB" }
+    var connectTitle: String {
+        if recordingUnknown { return "Reconnect to check status" }
+        if isPhone { return "Connect phone…" }
+        return usesTether ? "Connect in standby" : "Connect"
     }
     var isFuji: Bool { source == .fuji }
     var usesTether: Bool { source.model != nil }
@@ -197,6 +208,8 @@ import StudioCore
         await driver.drain()
         frames.clear()
         guard !recordingUnknown, !Task.isCancelled else { switching = false; return }
+        showPhoneConnection = false
+        phoneError = nil
         source = next
         frames.colour = next.colour
         wantsLiveView = true
@@ -214,8 +227,25 @@ import StudioCore
     func start() {
         guard !switching else { return }
         if simulatedOnly { startDemo(); return }
+        if isPhone {
+            guard tether.phase == .idle else { return }
+            phoneError = nil
+            showPhoneConnection = true
+            return
+        }
         if let model = source.model { tether.connect(model, demo: false, preview: wantsLiveView) }
         else { sony.start() }
+    }
+
+    func connectPhone(host: String, password: String) {
+        guard isPhone, !simulatedOnly, !busy, !recording, tether.phase == .idle else { return }
+        guard let runtime = BlackmagicRuntime.locate() else {
+            phoneError = "The Blackmagic Camera helper is unavailable. Check the local installation and rebuild the app."
+            return
+        }
+        let channel = BlackmagicPipe(python: runtime.python, script: runtime.script)
+        let phone = BlackmagicCamera(host: host, password: password, client: channel)
+        tether.connect(.phone(phone), demo: false, preview: wantsLiveView)
     }
 
     func startDemo() {

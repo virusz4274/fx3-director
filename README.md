@@ -17,6 +17,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **Directs you out loud** | Looks at the live picture, asks for one thing at a time, checks whether you did it, then moves on. |
 | **Listens to you** | Say "Director, make it warmer" or "I can't move the chair". It answers and works around it. |
 | **[Fujifilm X-S20](docs/USB-CAMERA.md)** | Preview the shot, change movie settings and start or stop recording to the camera card over USB. Requires firmware 3.30. USB preview pauses during camera recording. |
+| **[Blackmagic Camera on a phone](docs/BLACKMAGIC.md)** | Optional Wi-Fi preview, camera readings, ISO and recording on the phone. Experimental Mac build with a local Python environment. |
 | **[Experimental USB provider](docs/GPHOTO.md)** | An optional libgphoto2 helper reads recognised settings on additional cameras. No movie or write support. |
 | **Sets the FX3** | ISO, shutter, iris, white balance, picture profile and focus mode, over one USB cable. |
 | **[Lighting](docs/LIGHTS.md)** | Assign roles to amaran, LEDLYD and WLED lights. Recall mixed scenes and verify changes per light. |
@@ -89,7 +90,7 @@ With sharing enabled, a direction request sends the selected provider a still, l
 - **AI starts off.** The [provider menu](docs/AI.md) controls text, stills, script images and automatic lighting advice separately for each provider. Direction and review can include live, reference or sampled stills. Applying a saved set stays local.
 - **Automatic lighting advice is opt-in.** In **Director**, look for **Tell me when the light changes**. Earlier releases enabled it by default. The app preserves a saved preference, but sending a still also requires the selected provider’s background and sharing permissions. Sustained changes can trigger advice at most once every ten minutes, including while recording.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.
-- Camera recordings stay on the card. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.
+- Camera recordings stay on the card or phone. OBS recordings stay on the Mac. The app does not attach recorded movies or microphone audio to AI requests.
 - Recording a call? Tell the other person first. In many places that is the law.
 
 ## What has been tested

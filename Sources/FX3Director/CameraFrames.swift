@@ -6,7 +6,7 @@ import Foundation
 /// Grading never changes its capture time, identity or source.
 @MainActor final class FrameStore: ObservableObject {
     enum Source: Equatable {
-        case usb(UUID), hdmi(UUID), simulated
+        case usb(UUID), phone(UUID), hdmi(UUID), simulated
     }
 
     struct Stamp: Equatable {

@@ -420,7 +420,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             var log: [String] = [], last: CGImage?
             var n = 1, talks = 0
             while n <= 14, talks < 30 {
-                guard let img = frames.graded else { throw CameraError("I've lost the camera picture. Check the USB cable, then press Direct me again.") }
+                guard let img = frames.graded else { throw CameraError("I've lost the camera picture. Check the camera connection, then press Direct me again.") }
                 busy = "Looking"
                 // Said while the director was still talking or looking.
                 if let r = reply { reply = nil; if r != "Done" { log.append("They said: \(r)") } }

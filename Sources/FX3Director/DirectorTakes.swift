@@ -8,6 +8,7 @@ extension Director {
 
     private var cardStopMessage: String {
         camera.demo ? "Demo ended. No video was saved."
+            : camera.isPhone ? "Phone recording stopped. Check the clip and sound in Blackmagic Camera."
             : "Camera timer stopped. Check the clip and sound on the card."
     }
 
@@ -69,7 +70,7 @@ extension Director {
             if current.since != nil {
                 say(.problem, TakeCoordinator.Failure.interrupted.localizedDescription)
             } else if result.destination == .card {
-                showOutcome(camera.demo ? cardStopMessage : "Take ended on the camera. Check the clip and sound on the card.", on: current)
+                showOutcome(camera.demo || camera.isPhone ? cardStopMessage : "Take ended on the camera. Check the clip and sound on the card.", on: current)
             } else {
                 showOutcome("OBS recording ended. Check the file in OBS.", on: current)
             }
