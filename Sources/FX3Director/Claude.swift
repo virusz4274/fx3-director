@@ -1,27 +1,128 @@
 import AppKit
+import Foundation
+import StudioCore
 
-struct FrameStats: CustomStringConvertible {
-    var mean = 0.0, p5 = 0, p50 = 0, p95 = 0, clipped = 0.0, crushed = 0.0, r = 0.0, g = 0.0, b = 0.0
-    init?(_ img: CGImage) {
-        let w = 192, h = 108
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        guard let c = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        c.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let buf = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        var hist = [Int](repeating: 0, count: 256); let n = Double(w * h)
-        for i in 0..<(w * h) {
-            let R = Double(buf[i * 4]), G = Double(buf[i * 4 + 1]), B = Double(buf[i * 4 + 2])
-            r += R; g += G; b += B
-            hist[min(255, Int(0.2126 * R + 0.7152 * G + 0.0722 * B))] += 1
-        }
-        r /= n; g /= n; b /= n; mean = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        func pct(_ q: Double) -> Int { var a = 0; for i in 0..<256 { a += hist[i]; if Double(a) >= q * n { return i } }; return 255 }
-        p5 = pct(0.05); p50 = pct(0.5); p95 = pct(0.95)
-        clipped = Double(hist[250...].reduce(0, +)) / n * 100; crushed = Double(hist[...4].reduce(0, +)) / n * 100
+/// The CLI owns authentication and inference. Only model enumeration uses the optional SDK bridge.
+struct ClaudeProvider: AIProvider {
+    let id = "claude", label = "Claude Code"
+
+    private func scope(_ binary: URL) async throws -> String {
+        let version = try await AIRuntime.version(binary, marker: "Claude Code")
+        let data = try await AIRuntime.run(binary, ["auth", "status"], seconds: 10) { try $0.readAll() }
+        guard let account = try? JSONSerialization.jsonObject(with: data) as? AIJSON,
+              account["loggedIn"] as? Bool == true else { throw AIError.signedOut }
+        let identity = account.filter { ["email", "authMethod", "orgId", "apiProvider", "configDirectory"].contains($0.key) }
+        return try AIRuntime.scope(binary, version, identity)
     }
-    var description: String {
-        String(format: "luma 0-255: mean %.0f, 5th %d, median %d, 95th %d; clipped %.1f%%, crushed %.1f%%; average RGB %.0f/%.0f/%.0f", mean, p5, p50, p95, clipped, crushed, r, g, b)
+
+    func discover() async throws -> AIModelCatalog {
+        let binary = try AIRuntime.binary(id)
+        let scope = try await scope(binary)
+        let help = try await AIRuntime.run(binary, ["--help"], seconds: 10) { try $0.readAll() }
+        let options = String(decoding: help, as: UTF8.self)
+        guard ["--safe-mode", "--tools", "--no-session-persistence", "--json-schema", "--strict-mcp-config",
+               "--disable-slash-commands", "--input-format", "--output-format"].allSatisfy({ options.contains($0) })
+        else { throw AIError.unsafeRuntime }
+        let bridge = UserDefaults.standard.string(forKey: "advisor.claude.bridge") ??
+            NSHomeDirectory() + "/Library/Application Support/FX3 Director/AI/claude-catalog.mjs"
+        if bridge.hasPrefix("/"), FileManager.default.isReadableFile(atPath: bridge),
+           let node = try? AIRuntime.binary("node") {
+            do {
+                let data = try await AIRuntime.run(node, [bridge, binary.path], seconds: 20) { try $0.readAll() }
+                return try Self.catalog(data, scope: scope)
+            } catch is CancellationError { throw CancellationError() }
+            catch { /* A missing SDK or incompatible bridge leaves CLI default available. */ }
+        }
+        return try Self.catalog(nil, scope: scope)
+    }
+
+    static func catalog(_ data: Data?, scope: String) throws -> AIModelCatalog {
+        var models = [AIModel]()
+        if let data {
+            guard let response = try JSONSerialization.jsonObject(with: data) as? AIJSON,
+                  response["version"] as? Int == 1, let rows = response["models"] as? [AIJSON],
+                  !rows.isEmpty else { throw AIError.catalog }
+            for row in rows {
+                guard let value = row["value"] as? String, let name = row["displayName"] as? String else { throw AIError.catalog }
+                let efforts = row["supportsEffort"] as? Bool == true ? row["supportedEffortLevels"] as? [String] ?? [] : []
+                models.append(AIModel(id: value, invocation: value == "default" ? nil : value,
+                                      label: name, resolved: row["resolvedModel"] as? String,
+                                      isDefault: value == "default", efforts: efforts, imageLimit: 3))
+            }
+        }
+        if !models.contains(where: \.isDefault) {
+            // Omitting --model asks this installation for its configured default.
+            models.append(AIModel(id: "default", invocation: nil, label: "CLI default", isDefault: true, imageLimit: 3))
+        }
+        return try AIModelCatalog(provider: "claude", scope: scope, models: models, defaultOnly: data == nil)
+    }
+
+    func answer(_ query: AIQuery) async throws -> AIReply {
+        let binary = try AIRuntime.binary(id)
+        guard try await scope(binary) == query.job.scope else { throw AIError.accountChanged }
+        return try await AIRuntime.run(binary, Self.arguments(query), seconds: 150) { pipe in
+            try Self.exchange(query, stream: pipe)
+        }
+    }
+
+    static func arguments(_ query: AIQuery) -> [String] {
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--json-schema", query.schema, "--tools", "", "--safe-mode", "--strict-mcp-config",
+                    "--no-session-persistence", "--permission-mode", "dontAsk", "--disable-slash-commands",
+                    "--system-prompt", "Follow the supplied studio instructions. Return only the requested JSON."]
+        if let model = query.job.reportedModel ?? query.job.model.invocation { args += ["--model", model] }
+        if let effort = query.job.selection.effort { args += ["--effort", effort] }
+        return args
+    }
+
+    static func exchange(_ query: AIQuery, stream: AIStream) throws -> AIReply {
+        // Send user context through stdin. Keep brief, notes and images out of process listings.
+        var content = query.images.map { bytes -> AIJSON in
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": bytes.base64EncodedString()]]
+        }
+        content.append(["type": "text", "text": query.system + "\n\n" + query.text])
+        try stream.send(["type": "user", "message": ["role": "user", "content": content]])
+        stream.endInput()
+        var reported: String?
+        func observe(_ name: String?) throws {
+            guard let name, !name.isEmpty else { return }
+            if let expected = reported ?? query.job.reportedModel ?? query.job.model.resolved,
+               name != expected { throw AIError.rerouted }
+            reported = name
+        }
+        while true {
+            let row = try stream.next()
+            switch row["type"] as? String {
+            case "system":
+                if row["subtype"] as? String == "init" {
+                    let tools = row["tools"] as? [String] ?? []
+                    guard tools.allSatisfy({ $0 == "StructuredOutput" }),
+                          (row["mcp_servers"] as? [AIJSON] ?? []).isEmpty else { throw AIError.unsafeRuntime }
+                    try observe(row["model"] as? String)
+                }
+            case "assistant":
+                guard let message = row["message"] as? AIJSON else { throw AIError.protocolFailure }
+                try observe(message["model"] as? String)
+                for block in message["content"] as? [AIJSON] ?? [] {
+                    if block["type"] as? String == "tool_use", block["name"] as? String != "StructuredOutput" {
+                        throw AIError.unsafeRuntime
+                    }
+                }
+            case "control_request", "tool_progress": throw AIError.unsafeRuntime
+            case "rate_limit_event":
+                if (row["rate_limit_info"] as? AIJSON)?["status"] as? String == "rejected" { throw AIError.quota }
+            case "result":
+                guard row["is_error"] as? Bool != true, row["subtype"] as? String == "success",
+                      let object = row["structured_output"] as? AIJSON else { throw AIError.request }
+                if let names = (row["modelUsage"] as? AIJSON)?.keys {
+                    for name in names { try observe(name) }
+                }
+                let usage = row["usage"] as? AIJSON
+                let tokens = (usage?["input_tokens"] as? Int).map { $0 + (usage?["output_tokens"] as? Int ?? 0) }
+                return AIReply(answer: try JSONSerialization.data(withJSONObject: object), model: reported, tokens: tokens)
+            default: continue
+            }
+        }
     }
 }
 

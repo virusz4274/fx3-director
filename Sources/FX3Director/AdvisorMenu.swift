@@ -1,0 +1,65 @@
+import SwiftUI
+import StudioCore
+
+/// Keeps model choices and sharing controls in the existing Director menu.
+struct AdvisorMenu: View {
+    @ObservedObject var advisor: StudioAdvisor
+
+    private func permission(_ path: WritableKeyPath<AIPermissions, Bool>) -> Binding<Bool> {
+        Binding(get: { advisor.permissions[keyPath: path] }, set: { advisor.permit(path, $0) })
+    }
+
+    private var title: String {
+        if advisor.offline { return "Offline demo" }
+        if advisor.loading { return "Checking models…" }
+        if let model = advisor.model { return advisor.providerName + " · " + model.label }
+        return advisor.providerName
+    }
+
+    var body: some View {
+        Menu {
+            Button("AI off") { advisor.select(provider: "") }
+            ForEach(advisor.registry.providers, id: \.id) { provider in
+                Button(provider.label) {
+                    advisor.select(provider: provider.id)
+                    Task { await advisor.refresh() }
+                }
+            }
+            if !advisor.providerID.isEmpty {
+                Divider()
+                Button("Refresh models") { Task { await advisor.refresh() } }.disabled(advisor.loading)
+                if let catalog = advisor.catalog {
+                    if catalog.defaultOnly { Text("Catalogue unavailable · CLI default only") }
+                    if advisor.selection.modelID != nil && advisor.model == nil { Text("Saved model unavailable") }
+                    Button(advisor.selection.modelID == nil ? "✓ Follow provider default" : "Follow provider default") {
+                        advisor.select(model: nil)
+                    }
+                    ForEach(catalog.models.filter { $0.invocation != nil }, id: \.id) { model in
+                        Button((advisor.selection.modelID == model.id ? "✓ " : "") + model.label + " · " + model.id) {
+                            advisor.select(model: model.id)
+                        }
+                    }
+                    if let model = advisor.model, !model.efforts.isEmpty || advisor.selection.effort != nil {
+                        Menu("Effort · " + (advisor.selection.effort ?? "Default")) {
+                            Button("Provider default") { advisor.select(effort: nil) }
+                            ForEach(model.efforts, id: \.self) { level in
+                                Button(level) { advisor.select(effort: level) }
+                            }
+                        }
+                    }
+                    Divider()
+                    Toggle("Share text with " + advisor.providerName, isOn: permission(\.text))
+                    Toggle("Share stills", isOn: permission(\.stills)).disabled(!advisor.permissions.text)
+                    Toggle("Include a still when writing scripts", isOn: permission(\.scriptImage)).disabled(!advisor.permissions.stills)
+                    Toggle("Allow automatic lighting advice", isOn: permission(\.background)).disabled(!advisor.permissions.stills)
+                }
+                if let status = advisor.status { Text(status) }
+                if let answer = advisor.lastAnswer { Text(answer) }
+            }
+        } label: {
+            Text(title).lineLimit(1).truncationMode(.tail)
+        }
+        .frame(maxWidth: 165)
+        .disabled(advisor.offline || advisor.active)
+    }
+}

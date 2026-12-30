@@ -1,0 +1,49 @@
+# AI providers
+
+AI starts **off**. Preview, manual camera and light controls, saved looks and timed takes work locally. Choose a provider only when you want help with a script, a look, live direction, take review or lighting advice.
+
+## Choose a model
+
+1. Sign in using your own [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference). The app starts the selected executable directly. It does not install a runtime, prompt for secrets or copy login tokens.
+2. Open the **AI off** menu in the Director pane and select the provider. This requests account and model metadata only. Select **Refresh models** after an account or configuration change. The provider can use the network for these checks.
+3. Follow the provider default or choose a specific catalogue entry. The menu shows the model ID beside its label. The **Effort** menu appears when the provider offers effort levels. Leave it at **Provider default** to omit the override.
+4. Enable **Share text** for that provider. Enable **Share stills** only for material you can send. **Include a still when writing scripts** and **Allow automatic lighting advice** are separate opt-ins. Automatic advice also needs **View → Tell me when the light changes**.
+
+The app stores provider preferences and an opaque fingerprint of the reported account and runtime in local defaults. A detected change clears that provider's sharing permissions. Some authentication methods expose only the kind of login, so a switch between two keys may be indistinguishable. Turn off sharing before changing accounts. **AI off** disables requests while retaining saved settings for later use.
+
+A job keeps its model and effort through follow-ups and review. A removed model or unsupported effort blocks the request until you change the selection. The last response shows the requested and reported model, or **unknown** when the runtime supplies no evidence. A detected reroute discards the answer. Model lists expire after five minutes. Availability, cost and access limits depend on your provider.
+
+## What leaves the Mac
+
+| Task | Shared material |
+| --- | --- |
+| Script | Your brief and production context. A live image is optional. |
+| Look | A fresh graded frame, local measurements, the request and available controls. |
+| Live direction | Up to three ordered stills, including any reference and previous frame, plus dialogue and permitted controls. |
+| Take review | One to three fresh samples from the take. A missing preview skips review. |
+| Lighting advice | When enabled, a sustained local change can send a still and measurements, including during recording. The answer can contain advice only. |
+
+Context can include the rig description, format, current script line, shot details, light roles and speech transcribed on the Mac. Keep sensitive information out of those fields. Requests send JPEG stills. No recorded movie or microphone audio is attached. A cancelled request may have already reached the provider. Check the selected provider's data policies before using client material.
+
+## Runtime details
+
+- The app checks common installation directories and its own PATH. The optional user-default keys `advisor.codex.executable`, `advisor.claude.executable` and `advisor.node.executable` take absolute paths to trusted executables. An invalid override blocks that executable.
+- **Codex** uses the [App Server stdio protocol](https://developers.openai.com/codex/app-server/), the OpenAI backend and visible pages of `model/list`. It requests an ephemeral thread only for an authorised query. The adapter checks effective tool settings, disables configured MCP servers for its own process, and requires a read-only sandbox with network access off for commands. Incompatible configurations stop the request. It accepts a final answer only after the matching turn completes. See the [configuration reference](https://developers.openai.com/codex/config-reference/).
+- **Claude Code** checks login status and required CLI flags. It uses structured stream JSON with safe mode, empty tools, strict MCP configuration and session persistence disabled. The CLI default remains available if the optional catalogue bridge cannot load. In this mode no effort overrides are offered. A pinned model cannot silently fall back to the default. The [SDK catalogue](https://code.claude.com/docs/en/agent-sdk/typescript#modelinfo) does not establish image support for every alias. The adapter uses Claude Code's image-message format and an application limit of three stills. Verify compatibility on synthetic material first.
+- The adapters use a temporary working directory and bounded process I/O. They request tool restrictions and reject unexpected operations. These measures depend on trusted CLI installations and managed settings. They do not constitute a separate OS security boundary. The app validates structured responses locally before applying a proposal.
+
+### Optional Claude catalogue bridge
+
+The base app works without Node or the Claude Agent SDK. For live Claude model and effort discovery, use a Node installation with a compatible `@anthropic-ai/claude-agent-sdk`. Copy [claude-catalog.mjs](../tools/claude-catalog.mjs) beside that project's `node_modules` and set `advisor.claude.bridge` to the absolute script path. The default location is `~/Library/Application Support/FX3 Director/AI/claude-catalog.mjs`. With the standard app bundle identifier, an example override is
+
+```zsh
+defaults write com.saadsells.fx3director advisor.claude.bridge -string "/absolute/path/to/claude-catalog.mjs"
+```
+
+Restart the app, select Claude Code and refresh. The bridge calls [supportedModels()](https://code.claude.com/docs/en/agent-sdk/typescript#query) with the selected Claude executable, then closes the stream without sending a user message. Use provider-supported authentication. Review [Anthropic's authentication guidance](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) before distributing an SDK integration.
+
+## Verification status
+
+The Codex CLI 0.167.0 metadata check on macOS verified catalogue discovery and effective tool configuration. The Swift tests use synthetic streams for both providers, including ordered images, model changes, cancellation, quota-independent errors and permission checks. Run `node --test tools/claude-catalog.test.mjs` for the optional bridge test without a real SDK or account. Demo mode uses local fixtures.
+
+Live inference and Claude Code discovery still require qualification with compatible installations and non-sensitive test material. CLI options and response formats can change. Use **AI off** to keep working locally when a provider fails.
