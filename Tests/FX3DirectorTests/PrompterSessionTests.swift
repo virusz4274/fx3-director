@@ -187,10 +187,13 @@ import Testing
         s.play()
         mic.onTranscript?("Open the window")
         #expect(s.frame?.kind == "cue")
+        #expect(s.frame?.guideIndex == nil && s.frame?.scrollDuration == nil)
         mic.onTranscript?("Open the window close the window")
         #expect(s.frame?.kind == "script" && s.frame?.index == 2)
+        #expect(s.frame?.guideIndex == 3 && s.frame?.scrollDuration != nil)
         for _ in 0..<100 where mic.active { try await Task.sleep(for: .milliseconds(10)) }
         #expect(s.frame?.paused == true && !s.followsVoice && director.prompting)
+        #expect(s.frame?.guideIndex == nil && s.frame?.scrollDuration == nil)
         #expect(s.problem == "Input disconnected")
         mic.onTranscript?("and wait")
         #expect(s.frame?.index == 2)

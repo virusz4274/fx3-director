@@ -33,7 +33,8 @@ import SwiftUI
             }
             if !line.isEmpty { lines.append(line) }
         }
-        return positions.indices.contains(frame.index) ? positions[frame.index] : 0
+        let index = frame.guideIndex ?? frame.index
+        return positions.indices.contains(index) ? positions[index] : 0
     }
 }
 
@@ -93,7 +94,7 @@ struct PrompterReader: View {
                             .foregroundStyle(.white.opacity(i == line || contrast == .increased ? 1 : i < line ? 0.52 : 0.78))
                             .frame(width: width, height: row)
                             .position(x: area.width / 2, y: y + CGFloat(i - line) * row)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: line)
+                            .animation(reduceMotion ? nil : .easeOut(duration: frame.scrollDuration ?? 0.16), value: line)
                     }
                     Image(systemName: "arrowtriangle.right.fill")
                         .foregroundStyle(accent)

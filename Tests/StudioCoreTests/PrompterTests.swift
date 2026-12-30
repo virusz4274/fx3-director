@@ -3,6 +3,81 @@ import Testing
 @testable import StudioCore
 
 struct PrompterTests {
+    @Test func voiceGuideLeadsOnlyWithinTheCurrentScript() throws {
+        var r = try PrompterPlayback(text: "First second third\n[CUE]\nNotes\n[SCRIPT]\nRead these words now\n[PAUSE]\nEnd here")
+        r.play()
+        r.hear("unrelated")
+        #expect(r.index == 0 && r.guideIndex == 0 && r.scrollDuration == nil)
+        r.hear("first")
+        #expect(r.index == 0 && r.guideIndex == 1)
+        r.hear("first second")
+        #expect(r.index == 1 && r.guideIndex == 2 && r.kind == "script")
+        r.hear("first second third")
+        #expect(r.kind == "cue" && r.guideIndex == 0 && r.scrollDuration == nil)
+        r.hear("")
+        r.hear("read these")
+        #expect(r.kind == "cue" && r.guideIndex == 0)
+        r.hear("read these words")
+        #expect(r.kind == "script" && r.index == 2 && r.guideIndex == 3 && !r.paused)
+        r.hear("read these words now")
+        #expect(r.kind == "pause" && r.paused && r.guideIndex == 0 && r.scrollDuration == nil)
+        r.play()
+        #expect(r.guideIndex == 0 && r.scrollDuration == nil)
+        r.hear("end here")
+        #expect(r.kind == "end" && r.guideIndex == 0 && r.scrollDuration == nil)
+    }
+
+    @Test func guideRespectsCompoundWordsSeeksAndRetakes() throws {
+        var r = try PrompterPlayback(text: "Open-air tables outside. Start another line and repeat.")
+        r.play()
+        r.hear("open")
+        #expect(r.index == 0 && r.guideIndex == 0)
+        r.hear("open air")
+        #expect(r.index == 0 && r.guideIndex == 1)
+        r.hear("open air tables outside start another line")
+        #expect(r.index == 5 && r.guideIndex == 6)
+        r.hear("")
+        r.hear("open air tables")
+        #expect(r.index == 1 && r.guideIndex == 2)
+        r.step(1)
+        #expect(r.index == 2 && r.guideIndex == 2 && r.scrollDuration == nil)
+        r.hear("outside")
+        #expect(r.guideIndex == 3)
+        r.pause()
+        #expect(r.index == 2 && r.guideIndex == 2 && r.scrollDuration == nil)
+        r.restart()
+        #expect(r.guideIndex == 0 && r.scrollDuration == nil)
+    }
+
+    @Test func paceFollowsMatchedSpeechAndSilenceHoldsTheGuide() throws {
+        let now = ContinuousClock.now
+        var r = try PrompterPlayback(text: "one two three four five six seven eight nine ten")
+        r.play()
+        r.hear("one", at: now)
+        let initial = try #require(r.scrollDuration)
+        r.hear("one two three", at: now + .milliseconds(400))
+        let fast = try #require(r.scrollDuration)
+        #expect(fast < initial && fast >= 0.075)
+        r.hear("one two three four", at: now + .milliseconds(1100))
+        let slow = try #require(r.scrollDuration)
+        #expect(slow > fast && slow <= 0.18)
+        r.hear("", at: now + .seconds(2))
+        r.hear("unrelated", at: now + .seconds(3))
+        #expect(r.index == 3 && r.guideIndex == 4 && r.scrollDuration == slow)
+        r.hear("five", at: now + .seconds(4))
+        #expect(r.guideIndex == 5 && r.scrollDuration == initial)
+    }
+
+    @Test func vocabularyPrioritizesNamesAndOmitsCueNotesAndMarkers() throws {
+        let terms = (0..<120).map { "terminology" + String(repeating: "a", count: $0 / 10) + String(repeating: "b", count: $0 % 10) }
+        let text = terms.joined(separator: " ") + "\n[CUE]\nPrivateNote\n[SCRIPT]\nTry Fujifilm, FUJIFILM and X-S20.\n[PAUSE]\nUse Blackmagic."
+        let hints = try PrompterPlayback(text: text).speechHints
+        #expect(hints.count == 100 && Set(hints.map { $0.lowercased() }).count == 100)
+        #expect(hints.contains("Fujifilm") && hints.contains("X-S20") && hints.contains("Blackmagic"))
+        #expect(!hints.contains("PrivateNote") && !hints.contains("CUE") && !hints.contains("PAUSE"))
+        #expect(try PrompterPlayback(text: "[CUE]\nPrivateNote").speechHints.isEmpty)
+    }
+
     @Test func plainTextAndMarkers() throws {
         let text = "\u{FEFF} One [CUE] word.\r\n  [CUE]\r\nCheck framing\n [SCRIPT] \nRead the next line.\nMore words."
         var reader = try PrompterPlayback(text: text)
@@ -271,6 +346,17 @@ struct PrompterTests {
         #expect(r.index == 4)
         r.hear("blue birds flew")
         #expect(r.index == 2)
+    }
+
+    @Test func rollingCorrectionDoesNotReplayARepeatedPassage() throws {
+        let first = (0..<63).map { "word\($0)" }
+        let repeatLine = Array(first.dropFirst())
+        var r = try PrompterPlayback(text: (first + repeatLine).joined(separator: " ") + "\n[PAUSE]")
+        r.play()
+        r.hear((first + ["mistake"]).joined(separator: " "))
+        #expect(r.index == 62)
+        r.hear((repeatLine + ["word1", "word2"]).joined(separator: " "))
+        #expect(r.index == 64 && r.guideIndex == 65 && !r.paused)
     }
 
     @Test func longRollingHypothesesAndBoundedSearch() throws {

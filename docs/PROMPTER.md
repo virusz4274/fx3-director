@@ -29,7 +29,9 @@ Keep the reader tab visible. Hiding the tab clears its text and disconnects it. 
 
 While paused, enable **Follow my voice**, choose a microphone and use **Test Microphone** to check the level. The Mac remembers this input separately from OBS. Director voice commands pause during testing and prompting.
 
-English recognition runs on the Mac. First use may require a language download. Silence holds your place. Clearly restarting a nearby sentence can rewind the text. With voice following off, **Play** scrolls at a steady pace.
+With **Follow my voice** on, press **Play** and wait for **Listening**. The Mac and browser readers guide you one word ahead of the last match and adjust the speed of line changes to your pace. The slider stays on the matched word. Silence holds your place. Clearly restarting a nearby sentence can rewind the text. Pausing or moving by hand returns the guide to the actual position. With voice following off, **Play** scrolls at a steady pace.
+
+English recognition runs on the Mac. On macOS 26 or later, **Listening with Dictation** means the reader is using Apple’s live dictation model. Names, model numbers and longer terms from scripted passages help it recognise your vocabulary. Cue notes are excluded. The reader can use Apple’s Speech Transcriber if Dictation is unavailable. Older systems use local speech recognition. First use may require a language download. The prompter does not save microphone audio or send it to the phone.
 
 ## Markers and manual controls
 

@@ -12,6 +12,8 @@ struct PrompterFrame: Codable, Equatable, Sendable {
     let size: Double
     let mirrored: Bool
     let paused: Bool
+    var guideIndex: Int? = nil
+    var scrollDuration: Double? = nil
 }
 
 enum PrompterDestination: String {
@@ -225,7 +227,9 @@ private struct PrompterSettings: Codable, Equatable {
         guard let p = playback else { return }
         let value = PrompterFrame(id: instance.uuidString + "-\(p.section)-\(p.kind)", words: p.words,
                                   index: p.index, kind: p.kind, next: p.nextText,
-                                  size: layout.size, mirrored: layout.mirrored, paused: p.paused)
+                                  size: layout.size, mirrored: layout.mirrored, paused: p.paused,
+                                  guideIndex: p.guideIndex == p.index ? nil : p.guideIndex,
+                                  scrollDuration: p.scrollDuration)
         if frame == value { return }
         frame = value
         if destination == .browser { web.publish(value) }
@@ -269,7 +273,7 @@ private struct PrompterSettings: Codable, Equatable {
         publish()
         guard playback?.paused == false else { return }
         if followsVoice && !localOnly {
-            speech.start(deviceID: microphoneID, testing: false)
+            speech.start(deviceID: microphoneID, testing: false, hints: playback?.speechHints ?? [])
         } else {
             startPacing()
         }

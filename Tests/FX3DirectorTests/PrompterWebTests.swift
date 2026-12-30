@@ -4,7 +4,7 @@ import Network
 import Testing
 @testable import FX3Director
 
-/// Run the actual page with a synthetic cue card, event streams and clock.
+/// Run the actual page with synthetic elements, event streams and clock.
 /// Closed streams retain their handlers so we can deliver stale callbacks.
 private func exerciseReader(_ scenario: String) throws {
     let page = PrompterWebPage.html(session: UUID())
@@ -15,7 +15,10 @@ private func exerciseReader(_ scenario: String) throws {
     'use strict';
     const events = {}, nodes = {}, sources = [];
     const element = id => nodes[id] ??= {
-      style: {setProperty() {}}, classList: {toggle() {}}, replaceChildren() {}
+      style: {setProperty(name, value) { this[name] = value; }},
+      classList: {toggle(name, enabled) { this[name] = enabled; }},
+      replaceChildren() { this.children = []; },
+      append(fragment) { this.children = fragment.children; }
     };
     const window = {addEventListener(type, fn) { events[type] = fn; }};
     const document = {hidden: false, addEventListener: window.addEventListener,
@@ -50,6 +53,53 @@ private func exerciseReader(_ scenario: String) throws {
     """)
     let failure = context.exception?.toString() ?? "Browser scenario did not finish."
     #expect(result?.toBool() == true, "\(failure)")
+}
+
+@MainActor @Test func prompterMacWrapsTheGuideWithoutChangingScriptProgress() {
+    let layout = PrompterLines()
+    let speech = PrompterFrame(id: "1", words: ["First", "Second"], index: 0, kind: "script", next: "",
+                               size: 32, mirrored: false, paused: false, guideIndex: 1, scrollDuration: 0.08)
+    let manual = PrompterFrame(id: speech.id, words: speech.words, index: 0, kind: "script", next: "",
+                               size: 32, mirrored: false, paused: false)
+    #expect(layout.arrange(speech, width: 1000, size: 32) == 0)
+    #expect(layout.arrange(speech, width: 80, size: 32) == 1)
+    #expect(layout.arrange(manual, width: 80, size: 32) == 0)
+}
+
+@Test func prompterBrowserFollowsGuideAndRestoresManualLineAndTiming() throws {
+    try exerciseReader("""
+    let perLine = 2, measurements = 0;
+    main.clientHeight = 200;
+    function getComputedStyle() { return {lineHeight: '40px'}; }
+    document.createElement = () => ({});
+    document.createDocumentFragment = () => ({
+      children: [],
+      append(span) {
+        const index = this.children.length;
+        Object.defineProperty(span, 'offsetTop', {get() { measurements++; return 40 * Math.floor(index / perLine); }});
+        this.children.push(span);
+      }
+    });
+    function show(index, fields = {}) {
+      const data = JSON.stringify({id: 'one', kind: 'script', size: 32, words: ['A','B','C','D'], index, ...fields});
+      sources[0].onmessage({data});
+    }
+    show(1);
+    expect(text.style.transform === 'translateY(60px)' && !text.classList.moving, 'incorrect initial line');
+    show(1, {guideIndex: 2, scrollDuration: 0.08});
+    expect(frame.index === 1 && text.children[2].className === 'current', 'guide replaced speech position');
+    expect(text.style.transform === 'translateY(20px)' && text.classList.moving, 'guide did not move to second line');
+    expect(text.style['--scroll-duration'] === '0.08s', 'voice timing ignored');
+    measurements = 0;
+    show(2, {guideIndex: 3, scrollDuration: 0.06});
+    expect(!measurements && text.style['--scroll-duration'] === '0.06s', 'same line measured again or timing stale');
+    perLine = 1;
+    events.resize();
+    expect(text.style.transform === 'translateY(-60px)' && !text.classList.moving, 'resize missed the guide');
+    show(2);
+    expect(text.style.transform === 'translateY(-20px)' && text.style['--scroll-duration'] === '0.15s',
+           'manual frame kept voice lead or timing');
+    """)
 }
 
 @Test func prompterBrowserSuspendsUntilVisibleAndIgnoresOldCallbacks() throws {
@@ -164,8 +214,8 @@ private func exerciseReader(_ scenario: String) throws {
     let (second, _) = try await client.data(for: request)
     let busy = String(decoding: second, as: UTF8.self)
     #expect(busy.contains("event: busy") && !busy.contains("PrivateScript"))
-    let moved = PrompterFrame(id: opening.id, words: opening.words, index: 2, kind: "script", next: "",
-                              size: 48, mirrored: true, paused: false)
+    let moved = PrompterFrame(id: opening.id, words: opening.words, index: 1, kind: "script", next: "",
+                              size: 48, mirrored: true, paused: false, guideIndex: 2, scrollDuration: 0.12)
     web.publish(moved)
     let next = try await readFrame()
     #expect(next == moved)

@@ -2,12 +2,14 @@ import AVFoundation
 import Speech
 
 /// The selected input converts audio to the recognizer's PCM format before delivery.
-/// Both paths require on-device recognition. Neither writes audio to disk.
+/// All paths require on-device recognition. None writes audio to disk.
 struct PrompterRecognition {
     typealias Attach = ((@Sendable (CMSampleBuffer) -> Void)?) -> Void
     typealias Report = @MainActor (String) -> Void
+    enum Engine { case dictation, transcription, legacy }
+    let engine: Engine   // First choice. A compatible backup can take over during startup.
     let format: AVAudioFormat
-    let listen: @MainActor (@escaping Attach, @escaping Report) async throws -> Void
+    let listen: @MainActor (@escaping Attach, [String], @escaping Report) async throws -> Void
 
     static func english(in locales: [Locale], preferred: [String] = Locale.preferredLanguages) -> Locale? {
         let english = locales.filter { $0.language.languageCode?.identifier == "en" }
@@ -22,28 +24,39 @@ struct PrompterRecognition {
     @MainActor static func prepare(status: @escaping Report) async throws -> PrompterRecognition {
         status("Preparing English voice tracking…")
         #if compiler(>=6.2)
-        if #available(macOS 26, *), SpeechTranscriber.isAvailable {
-            let installed = english(in: await SpeechTranscriber.installedLocales)
-            let supported = await SpeechTranscriber.supportedLocales
-            if let locale = installed ?? english(in: supported) {
-                try Task.checkCancellation()
-                let model = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [model]) {
+        if #available(macOS 26, *) {
+            var dictation = english(in: await DictationTranscriber.installedLocales)
+            var speech = SpeechTranscriber.isAvailable ? english(in: await SpeechTranscriber.installedLocales) : nil
+            // Use installed assets offline. Only request a download if neither model is ready.
+            if dictation == nil && speech == nil {
+                dictation = english(in: await DictationTranscriber.supportedLocales)
+            }
+            var primary: PrompterRecognition?
+            var setupFailed = false
+            if let dictation {
+                do {
+                    primary = try await prepareModel(.dictation, status: status, make: {
+                        DictationTranscriber(locale: dictation, preset: .progressiveLongDictation)
+                    }, text: { $0.text })
+                } catch { setupFailed = true }
+            }
+            try Task.checkCancellation()
+            if primary == nil, speech == nil, SpeechTranscriber.isAvailable {
+                speech = english(in: await SpeechTranscriber.supportedLocales)
+            }
+            if let speech {
+                do {
+                    let backup = try await prepareModel(.transcription, status: status, allowDownload: primary == nil, make: {
+                        SpeechTranscriber(locale: speech, preset: .progressiveTranscription)
+                    }, text: { $0.text })
                     try Task.checkCancellation()
-                    status("Downloading the English speech model…")
-                    do {
-                        try await request.downloadAndInstall()
-                    } catch {
-                        throw PrompterSpeechError("Can’t download the English speech model. Check your connection and try again.")
-                    }
-                }
-                try Task.checkCancellation()
-                guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [model]) else {
-                    throw PrompterSpeechError("English voice tracking is unavailable on this Mac.")
-                }
-                return PrompterRecognition(format: format) { attach, send in
-                    try await analyze(locale: locale, format: format, attach: attach, send: send)
-                }
+                    if let backup { return primary?.fallingBack(to: backup) ?? backup }
+                } catch { setupFailed = true }
+            }
+            try Task.checkCancellation()
+            if let primary { return primary }
+            if setupFailed {
+                throw PrompterSpeechError("Can’t prepare the English speech model. Check your connection and try again.")
             }
         }
         #endif
@@ -63,15 +76,60 @@ struct PrompterRecognition {
               let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true) else {
             throw PrompterSpeechError("Local English speech is unavailable. Check Dictation in System Settings → Keyboard.")
         }
-        return PrompterRecognition(format: format) { attach, send in
-            try await dictate(local, attach: attach, send: send)
+        return PrompterRecognition(engine: .legacy, format: format) { attach, hints, send in
+            try await dictate(local, attach: attach, hints: hints, send: send)
+        }
+    }
+
+    /// An installed dictation model can still fail to start. Reuse the input
+    /// only for a compatible format and never switch under a running transcript.
+    func fallingBack(to backup: Self) -> Self {
+        guard format == backup.format else { return self }
+        return Self(engine: engine, format: format) { attach, hints, send in
+            var started = false
+            do {
+                try await listen(attach, hints) { words in
+                    if !words.isEmpty { started = true }
+                    send(words)
+                }
+            } catch {
+                guard !started, !(error is CancellationError), !(error is PrompterSpeechError) else { throw error }
+            }
+            try Task.checkCancellation()
+            guard !started else { return }
+            attach(nil)
+            try await backup.listen(attach, hints, send)
         }
     }
 
     #if compiler(>=6.2)
     @available(macOS 26, *)
-    @MainActor private static func analyze(locale: Locale, format: AVAudioFormat, attach: Attach, send: Report) async throws {
-        let model = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+    @MainActor private static func prepareModel<M: SpeechModule>(
+        _ engine: Engine, status: @escaping Report, allowDownload: Bool = true,
+        make: @escaping () -> M, text: @escaping (M.Result) -> AttributedString
+    ) async throws -> Self? {
+        try Task.checkCancellation()
+        let model = make()
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [model]) {
+            guard allowDownload else { return nil }
+            try Task.checkCancellation()
+            status("Downloading the English speech model…")
+            try await request.downloadAndInstall()
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [model]) else { return nil }
+        return Self(engine: engine, format: format) { attach, hints, send in
+            // Each manual seek starts a new analyzer with a fresh results stream.
+            status(engine == .dictation ? "Listening with Dictation" : "Listening with Speech Transcriber")
+            try await analyze(make(), text: text, format: format, attach: attach,
+                              hints: engine == .dictation ? hints : [], send: send)
+        }
+    }
+
+    @available(macOS 26, *)
+    @MainActor private static func analyze<M: SpeechModule>(
+        _ model: M, text: (M.Result) -> AttributedString, format: AVAudioFormat,
+        attach: Attach, hints: [String], send: Report
+    ) async throws {
         let analyzer = SpeechAnalyzer(modules: [model])
         let (audio, writer) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingNewest(64))
         attach { sample in
@@ -82,14 +140,21 @@ struct PrompterRecognition {
             }
             writer.yield(AnalyzerInput(buffer: pcm))
         }
-        defer { writer.finish() }
+        defer { writer.finish(); attach(nil) }
         try await withTaskCancellationHandler {
+            if !hints.isEmpty {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = hints
+                // A rejected hint should not disable voice tracking.
+                try? await analyzer.setContext(context)
+                try Task.checkCancellation()
+            }
             try await analyzer.prepareToAnalyze(in: format)
             try Task.checkCancellation()
             try await analyzer.start(inputSequence: audio)
             for try await result in model.results {
                 try Task.checkCancellation()
-                let words = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                let words = String(text(result).characters).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !words.isEmpty { send(words) }
                 if result.isFinal { send("") }
             }
@@ -116,7 +181,7 @@ struct PrompterRecognition {
 
     /// Older macOS versions can end a recognition task after a pause or a long utterance.
     /// Continue with a new local request, but stop if the service repeatedly fails on startup.
-    @MainActor private static func dictate(_ local: SFSpeechRecognizer, attach: Attach, send: Report) async throws {
+    @MainActor private static func dictate(_ local: SFSpeechRecognizer, attach: Attach, hints: [String], send: Report) async throws {
         var failures = 0
         while !Task.isCancelled {
             guard local.supportsOnDeviceRecognition, local.isAvailable else {
@@ -126,6 +191,7 @@ struct PrompterRecognition {
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
             request.taskHint = .dictation
+            request.contextualStrings = hints
             let (results, writer) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(8))
             let started = ContinuousClock.now
             let task = local.recognitionTask(with: request) { @Sendable result, error in

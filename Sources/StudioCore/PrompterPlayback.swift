@@ -10,9 +10,17 @@ public struct PrompterPlayback: Sendable {
     public private(set) var paused = true
     public private(set) var section = 0
     public private(set) var index = 0
+    public let speechHints: [String]
     public var sectionCount: Int { passages.count }
     public var kind: String { finished ? "end" : current.kind.rawValue }
     public var words: [String] { finished ? [] : current.words }
+    /// Only the display looks ahead. Navigation and markers use the confirmed position.
+    public var guideIndex: Int {
+        guard voice.pace.duration != nil, current.offsets.indices.contains(voice.expected),
+              current.offsets[voice.expected] == index + 1 else { return index }
+        return index + 1
+    }
+    public var scrollDuration: Double? { voice.pace.duration }
     public var nextText: String {
         guard !finished, current.kind != .script, let following else { return "" }
         return following.preview
@@ -23,6 +31,7 @@ public struct PrompterPlayback: Sendable {
 
     public init(text: String) throws {
         passages = try Passage.parse(text)
+        speechHints = Passage.hints(in: passages)
     }
 
     public mutating func play() {
@@ -81,6 +90,7 @@ public struct PrompterPlayback: Sendable {
     mutating func hear(_ transcript: String, at time: ContinuousClock.Instant) {
         guard !paused, !finished else { return }
         let updates = voice.update(transcript)
+        var matched = false
         for word in updates {
             voice.append(word)
             if current.kind == .cue {
@@ -96,10 +106,12 @@ public struct PrompterPlayback: Sendable {
                 index = current.offsets[voice.expected - 1]
             }
 
+            matched = true
             if voice.expected == current.keys.count {
                 let utterance = voice.utterance
                 let resume = resumedAt
                 move(to: section + 1)
+                matched = false
                 if paused { return }
                 // Keep the recognition boundary, but no words from before this section.
                 voice.utterance = utterance
@@ -107,6 +119,35 @@ public struct PrompterPlayback: Sendable {
                 if current.kind == .cue { return }
             }
         }
+        if matched { voice.pace.record(index, at: time) }
+    }
+}
+
+/// Measure the pace of matched words, including recognizers that deliver bursts.
+/// No timer moves the guide during silence.
+private struct VoicePace: Sendable {
+    private var sample: (index: Int, time: ContinuousClock.Instant)?
+    private var secondsPerWord = 0.4
+    var duration: Double? {
+        sample == nil ? nil : min(0.18, max(0.075, secondsPerWord * 0.35))
+    }
+
+    mutating func record(_ index: Int, at time: ContinuousClock.Instant) {
+        if let sample {
+            let elapsed = time - sample.time
+            let distance = index - sample.index
+            if elapsed > .milliseconds(1500) || distance < 0 || distance > 6 {
+                secondsPerWord = 0.4
+            } else {
+                // Count closely spaced updates together at the next sample.
+                guard distance > 0, elapsed >= .milliseconds(100) else { return }
+                let parts = elapsed.components
+                let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                let interval = min(0.8, max(0.15, seconds / Double(distance)))
+                secondsPerWord += 0.4 * (interval - secondsPerWord)
+            }
+        }
+        sample = (index, time)
     }
 }
 
@@ -122,6 +163,31 @@ private struct Passage: Sendable {
     struct InvalidScript: LocalizedError {
         let errorDescription: String?
         init(_ description: String) { errorDescription = description }
+    }
+
+    /// Apple's contextual vocabulary accepts up to 100 short phrases. Prefer
+    /// names and model numbers over long words. Never include cue notes.
+    static func hints(in passages: [Self]) -> [String] {
+        var names: [String] = []
+        var terms: [String] = []
+        var seen = Set<String>()
+        for passage in passages where passage.kind == .script {
+            for raw in passage.words {
+                let word = raw.trimmingCharacters(in: .punctuationCharacters)
+                guard (2...40).contains(word.count), word.contains(where: \.isLetter),
+                      word.allSatisfy({ $0.isLetter || $0.isNumber || "-'’".contains($0) }) else { continue }
+                let name = word.contains { $0.isUppercase || $0.isNumber }
+                guard name || (word.count >= 9 && terms.count < 100),
+                      seen.insert(word.lowercased()).inserted else { continue }
+                if name {
+                    names.append(word)
+                    if names.count == 100 { return names }
+                } else {
+                    terms.append(word)
+                }
+            }
+        }
+        return names + terms.prefix(100 - names.count)
     }
 
     static func parse(_ text: String) throws -> [Self] {
@@ -188,6 +254,7 @@ private struct Passage: Sendable {
 }
 
 private struct SpeechCursor: Sendable {
+    var pace = VoicePace()
     var expected = 0
     var recent: [String] = []
     var utterance: [String] = []
@@ -218,18 +285,23 @@ private struct SpeechCursor: Sendable {
             fresh = max(0, fresh)
             return []
         }
-        let shared = zip(utterance, incoming).prefix(while: ==).count
-        // The recognizer bounds long hypotheses to their last 64 words.
+        var shared = zip(utterance, incoming).prefix(while: ==).count
+        var revised = utterance.count - shared
+        // Dictation may both slide the 64-word window and revise its last
+        // few words. Don't replay the stable part as a new spoken passage.
         if utterance.count >= 64, incoming.count >= 64, shared < 32 {
             let maxLength = min(utterance.count, incoming.count)
             for count in stride(from: maxLength, through: max(2, shared + 1), by: -1) {
-                if utterance.suffix(count).elementsEqual(incoming.prefix(count)) {
-                    return incoming.dropFirst(count)
+                if count <= shared { break }
+                let overlap = zip(utterance.suffix(count), incoming).prefix(while: ==).count
+                if overlap == count { return incoming.dropFirst(count) }
+                if overlap >= 8 && overlap > shared {
+                    shared = overlap
+                    revised = count - overlap
                 }
             }
         }
-        if shared < utterance.count {
-            let revised = utterance.count - shared
+        if revised > 0 {
             recent.removeLast(min(recent.count, revised))
             // The replacement words first fill the retracted part of the hypothesis.
             fresh = min(0, fresh) - revised

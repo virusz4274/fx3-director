@@ -30,7 +30,7 @@ enum PrompterWebPage {
                   padding:28px 2% 8px; font-size:var(--size); line-height:1.28; font-weight:600 }
           #next { color:var(--accent); display:block; font-size:.67em; margin-top:.8em }
           #next:empty { display:none }
-          @media (prefers-reduced-motion:no-preference) { #text.moving { transition:transform .15s ease-out } }
+          @media (prefers-reduced-motion:no-preference) { #text.moving { transition:transform var(--scroll-duration) ease-out } }
         </style>
         <div id="notice">Connecting…</div>
         <main hidden>
@@ -54,6 +54,7 @@ enum PrompterWebPage {
           notice.textContent = message;
           notice.hidden = false;
         }
+        const guideIndex = value => value.guideIndex ?? value.index;
         function align(animate = false) {
           if (!frame) return;
           main.style.setProperty('--size', frame.size + 'px');
@@ -68,9 +69,12 @@ enum PrompterWebPage {
             return;
           }
           const words = text.children;
-          const i = Math.min(words.length - 1, Math.max(0, frame.index));
+          const i = Math.min(words.length - 1, Math.max(0, guideIndex(frame)));
           if (!words[i]) return;
+          text.style.setProperty('--scroll-duration', (frame.scrollDuration ?? .15) + 's');
           text.classList.toggle('moving', animate && !document.hidden);
+          // Within a line, avoid measuring every word again. Resizes and new layouts always reflow.
+          if (animate && words[i].className === 'current') return;
           const y = words[i].offsetTop;
           const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
           text.style.transform = 'translateY(' + (main.clientHeight * .4 - y - lineHeight / 2) + 'px)';
@@ -82,7 +86,7 @@ enum PrompterWebPage {
         }
         function render(value) {
           const changed = !frame || frame.id !== value.id || frame.kind !== value.kind;
-          const animate = !changed && value.size === frame.size && Math.abs(value.index - frame.index) < 12;
+          const animate = !changed && value.size === frame.size && Math.abs(guideIndex(value) - guideIndex(frame)) < 12;
           frame = value;
           main.hidden = false;
           notice.hidden = true;

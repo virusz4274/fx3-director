@@ -6,6 +6,7 @@ import Testing
 private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendable {
     let name = "Simulated input"
     @MainActor var reports: [@MainActor (String) -> Void] = []
+    @MainActor var vocabulary: [[String]] = []
     private let lock = NSLock()
     private var stopped = false
     private var missing = false
@@ -13,7 +14,8 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
     var closed: Bool { lock.withLock { stopped } }
     func disconnect() { lock.withLock { missing = true } }
     func close() { lock.withLock { stopped = true } }
-    @MainActor func recognize(_ send: @escaping @MainActor (String) -> Void) async throws {
+    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws {
+        vocabulary.append(hints)
         reports.append(send)
         try await Task.sleep(for: .seconds(10))
     }
@@ -55,7 +57,7 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
         let speech = PrompterSpeech { _, _, _ in input }
         var text: [String] = []
         speech.onTranscript = { text.append($0) }
-        speech.start(deviceID: "", testing: false)
+        speech.start(deviceID: "", testing: false, hints: ["Fujifilm"])
         try await waitFor { input.reports.count == 1 }
         input.reports[0]("First")
         input.reports[0]("First  line")
@@ -63,6 +65,7 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
         speech.resetTranscript()
         input.reports[0]("stale")
         try await waitFor { input.reports.count == 2 }
+        #expect(input.vocabulary == [["Fujifilm"], ["Fujifilm"]])
         #expect(!input.closed)
         input.reports[1]("Next")
         speech.stop()
@@ -70,6 +73,40 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
         #expect(text == ["First", "First line", "", "Next"])
         #expect(input.closed)
         #expect(!speech.active)
+    }
+
+    @Test func fallbackOnlyBeforeFirstResultWithCompatibleInput() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let other = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        enum Failure: Error { case unavailable }
+        var attempts = 0
+        var delivered: [String] = []
+        let backup = PrompterRecognition(engine: .transcription, format: format) { _, _, send in
+            attempts += 1
+            send("Fallback")
+        }
+        let unavailable = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in throw Failure.unavailable }
+        try await unavailable.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0) }
+        let empty = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in }
+        try await empty.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0) }
+        #expect(attempts == 2 && delivered == ["Fallback", "Fallback"])
+
+        let running = PrompterRecognition(engine: .dictation, format: format) { _, hints, send in
+            send(hints[0])
+            throw Failure.unavailable
+        }
+        let cancelled = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in throw CancellationError() }
+        let micError = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in
+            throw PrompterSpeechError("Input format changed")
+        }
+        let incompatible = PrompterRecognition(engine: .dictation, format: other, listen: unavailable.listen)
+        for primary in [running, cancelled, micError, incompatible] {
+            do {
+                try await primary.fallingBack(to: backup).listen({ _ in }, ["Fujifilm"]) { delivered.append($0) }
+                Issue.record("Unexpected restart")
+            } catch { /* Pass the failure to the session. */ }
+        }
+        #expect(attempts == 2 && delivered == ["Fallback", "Fallback", "Fujifilm"])
     }
 
     @Test func latePermissionCannotStartOrChangeANewSession() async throws {

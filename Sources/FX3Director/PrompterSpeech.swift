@@ -20,6 +20,7 @@ import Foundation
     private var generation = 0
     private var turn = 0
     private var testing = false
+    private var hints: [String] = []
 
     init(open: @escaping Open = PrompterSpeechInput.open) { self.open = open }
 
@@ -28,9 +29,10 @@ import Foundation
                                          position: .unspecified).devices.filter(\.isConnected)
     }
 
-    func start(deviceID: String, testing: Bool) {
+    func start(deviceID: String, testing: Bool, hints: [String] = []) {
         stop()
         self.testing = testing
+        self.hints = testing ? [] : hints
         active = true
         status = "Checking microphone…"
         let run = generation
@@ -66,12 +68,12 @@ import Foundation
         let current = turn
         let previous = listener
         previous?.cancel()
-        listener = Task { [weak self] in
+        listener = Task { [weak self, hints] in
             // The previous consumer must release the audio feed before the new one attaches.
             await previous?.value
             guard !Task.isCancelled else { return }
             do {
-                try await input.recognize { [weak self] text in
+                try await input.recognize(hints: hints) { [weak self] text in
                     guard self?.turn == current else { return }
                     let words = text.split(whereSeparator: \.isWhitespace)
                     self?.onTranscript?(words.suffix(64).joined(separator: " "))
@@ -93,6 +95,7 @@ import Foundation
         listener = nil
         input?.close()
         input = nil
+        hints = []
         level = 0
         active = false
         status = "Microphone off"
@@ -119,7 +122,7 @@ struct PrompterSpeechError: Error {
 protocol PrompterSpeechSession: AnyObject, Sendable {
     var name: String { get }
     var level: Double? { get }
-    @MainActor func recognize(_ send: @escaping @MainActor (String) -> Void) async throws
+    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws
     func close()
 }
 
@@ -195,13 +198,13 @@ private final class PrompterSpeechInput: NSObject, PrompterSpeechSession, AVCapt
         }
     }
 
-    @MainActor func recognize(_ send: @escaping @MainActor (String) -> Void) async throws {
+    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws {
         guard let recognizer else { return }
         defer { lock.withLock { receive = nil } }
         try await recognizer.listen({ [weak self] consumer in
             guard let self else { return }
             self.lock.withLock { if !self.closed { self.receive = consumer } }
-        }, send)
+        }, hints, send)
     }
 
     func close() {
