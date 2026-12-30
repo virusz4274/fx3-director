@@ -9,6 +9,7 @@ import Testing
     var clampAt: UInt8?
     var onDisconnect: ((String) -> Void)?
     var onLinkLoss: ((String) -> Void)?
+    var onRead: (() -> Void)?
     var scans = 0, reads = 0, writes = 0
     var connections: [UUID] = [], reconnections: [UUID] = []
     var closed = false
@@ -21,7 +22,7 @@ import Testing
     func scan() async throws -> [LEDLYDDevice] { scans += 1; return devices }
     func connect(_ device: LEDLYDDevice) async throws { connections.append(device.id) }
     func reconnect(_ device: LEDLYDDevice) async throws { reconnections.append(device.id) }
-    func read() async throws -> [UInt8] { reads += 1; return report }
+    func read() async throws -> [UInt8] { reads += 1; onRead?(); return report }
     func write(_ bytes: [UInt8]) async throws {
         writes += 1
         report = bytes
@@ -35,16 +36,125 @@ import Testing
     let fill = LEDLYDDevice(id: UUID(), name: "LTF_MWRGB")
     var report: [UInt8] = [1, 1, 60, 55, 0, 0, 100, 1, 0, 0]
     var links: [RememberedLampLink] = []
+    var onRead: (() -> Void)?
 
     func rig(_ prefs: UserDefaults) -> LEDLYDRig {
         LEDLYDRig(defaults: prefs) {
             LEDLYDController(makeTransport: {
                 let link = RememberedLampLink(devices: [self.key, self.fill, self.key], report: self.report)
+                link.onRead = self.onRead
                 self.links.append(link)
                 return link
             }, settleDelay: 0, retryDelays: [0], reconnectDelays: [0], defaults: prefs)
         }
     }
+}
+
+@MainActor @Test func lightingLEDLYDStaleReconnectAndAutomaticRecoveryDoNotOpenBluetooth() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), live = fixture.rig(prefs)
+    await live.scan()
+    await live.add(fixture.key)
+    let active = try #require(live.selected)
+    let other = fixture.rig(prefs), stale = fixture.rig(prefs)
+    let row = try #require(stale.selected)
+    other.remove(try #require(other.selected))
+    stale.reconnect(row)
+    #expect(row.phase == .idle && stale.storageProblem != nil)
+    fixture.links.first?.onLinkLoss?("Interrupted")
+    let deadline = ContinuousClock.now + .seconds(1)
+    while active.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+    #expect(live.storageProblem != nil && live.endpoints.isEmpty && active.phase == .idle)
+    #expect(fixture.links.count == 1 && fixture.links.first?.closed == true)
+    #expect(fixture.rig(prefs).lamps.isEmpty)
+}
+
+@MainActor @Test func lightingLEDLYDRemovalDuringReconnectOrRediscoveryRejectsLateReading() async throws {
+    for rediscover in [false, true] {
+        let suite = "LEDLYDTests.\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let fixture = LampFixture(), first = fixture.rig(prefs)
+        await first.scan()
+        await first.add(fixture.key)
+        first.disconnectAll()
+        let other = fixture.rig(prefs), saved = try #require(other.selected)
+        let stale = fixture.rig(prefs), row = try #require(stale.selected)
+        if rediscover {
+            fixture.report = []
+            stale.reconnect(row)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while row.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+            try #require(row.error != nil)
+            fixture.report = [1, 1, 37, 55, 0, 0, 100, 1, 0, 0]
+        }
+        fixture.onRead = { [weak other] in other?.remove(saved) }
+        if rediscover {
+            await stale.scan()
+            await stale.add(fixture.key)
+        } else {
+            stale.reconnect(row)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while row.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+        }
+        #expect(other.lamps.isEmpty && stale.storageProblem != nil && stale.endpoints.isEmpty)
+        #expect(stale.selected?.phase == .idle && stale.selected?.reading == nil)
+        #expect(fixture.links.last?.reads == 1 && fixture.links.allSatisfy { $0.closed && $0.writes == 0 })
+        #expect(fixture.rig(prefs).lamps.isEmpty)
+    }
+}
+
+@MainActor @Test func lightingLEDLYDUnreadableListRemainsUntouchedDuringNewConnection() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture()
+    let invalid = try JSONEncoder().encode([fixture.key, fixture.key])
+    prefs.set(invalid, forKey: "LEDLYD.devices.v1")
+    let rig = fixture.rig(prefs)
+    #expect(rig.storageProblem != nil && rig.lamps.isEmpty && fixture.links.isEmpty)
+    await rig.scan()
+    await rig.add(fixture.fill)
+    #expect(rig.endpoints.count == 1 && fixture.links.first?.writes == 0)
+    rig.disconnectAll()
+    #expect(rig.lamps.isEmpty && prefs.data(forKey: "LEDLYD.devices.v1") == invalid)
+}
+
+@MainActor @Test func lightingLEDLYDStaleRangeChangesPreserveNewerMinimum() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), rig = fixture.rig(prefs)
+    let key = "LEDLYD.minimumKelvin.\(fixture.key.id.uuidString)"
+    fixture.report[3] = 27
+    await rig.scan()
+    await rig.add(fixture.key)
+    let lamp = try #require(rig.selected)
+    // Another copy saved 2600 K after this connection opened.
+    prefs.set(2600, forKey: key)
+    lamp.useReportedMinimum()
+    #expect(lamp.minimumProblem != nil && !lamp.minimumIsSaved && prefs.integer(forKey: key) == 2600)
+    for refresh in [false, true] {
+        rig.disconnectAll()
+        prefs.set(2700, forKey: key)
+        rig.reconnect(lamp)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while lamp.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+        try #require(lamp.phase == .ready && lamp.minimumIsSaved && lamp.minimumProblem == nil)
+        prefs.set(2600, forKey: key)
+        if refresh {
+            fixture.links.last?.report[3] = 25
+            await lamp.refresh()
+        } else {
+            lamp.resetTemperatureRange()
+        }
+        #expect(lamp.minimumProblem != nil && lamp.kelvinRange.lowerBound == 2500 && !lamp.minimumIsSaved)
+        #expect(prefs.integer(forKey: key) == 2600)
+    }
+    #expect(fixture.links.allSatisfy { $0.writes == 0 })
+    rig.disconnectAll()
 }
 
 @MainActor @Test func lightingLEDLYDTemporaryMinimumNeedsExplicitSaveAndPreservesEarlierChoice() async throws {

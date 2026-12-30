@@ -49,6 +49,10 @@ extension StudioLighting {
             if !lighting.status.isEmpty {
                 Text(lighting.status).font(.callout).textSelection(.enabled)
             }
+            if let problem = lighting.ledlyd.storageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             if endpoints.isEmpty && lighting.ledlyd.lamps.isEmpty && lighting.savedWLED.isEmpty {
                 Divider()
                 Text(lighting.demo ? "Open Demo lights to try a white key light and a colour backlight." :
@@ -84,7 +88,7 @@ extension StudioLighting {
                             Text("Disconnected").foregroundStyle(.secondary)
                             Spacer()
                             Button("Reconnect") { lighting.ledlyd.reconnect(lamp) }
-                                .disabled(locked || lighting.isLocked())
+                                .disabled(locked || lighting.isLocked() || lighting.ledlyd.storageProblem != nil)
                         }
                     } else if lamp.error == nil {
                         Text(lamp.phase == .reconnecting ? "Reconnecting…" : "Waiting for a reading…")

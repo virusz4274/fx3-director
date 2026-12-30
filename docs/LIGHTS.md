@@ -24,6 +24,8 @@ A compatible lamp must report HSI in this connection before colour controls beco
 
 **Temporary minimum** applies to the current connection. When the lamp reports a supported lower stop, choose **Use … K as minimum for this light** to remember it. **Saved minimum** identifies that choice after reconnecting. **Reset range** clears the limit without changing the lamp. A fresh reading below a stored minimum clears a limit the lamp has disproved.
 
+If the saved light list changed in another copy of FX3 Director, reopen the app to load the latest list. Reconnect and automatic recovery pause for outdated entries. If only a saved minimum changed, disconnect and reconnect that light to load its latest limit.
+
 ## amaran Desktop
 
 Keep Desktop open with the desired lights paired. The studio communicates with Desktop on this Mac. Intensity is read in tenths of a percent. The studio checks available power, intensity and white-temperature readings. Desktop can acknowledge an HSI request but cannot confirm its hue and saturation. A subsequent save omits unverified colour. A required change acknowledged without readback still needs a physical check.

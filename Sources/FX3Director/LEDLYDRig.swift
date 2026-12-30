@@ -34,6 +34,7 @@ import Combine
         lamps = devices.map { device in
             let lamp = makeController()
             lamp.restoreDevice(device)
+            checkSavedEntry(on: lamp)
             return lamp
         }
         selectedID = lamps.first?.id
@@ -45,19 +46,37 @@ import Combine
         saved.contains { $0.id == lamp.device?.id }
     }
 
+    private func currentList() -> Bool {
+        guard let defaults, storageProblem == nil else { return false }
+        guard defaults.lightingMatches(Self.devicesKey, expected: saved, missing: []) else {
+            storageProblem = "Saved lights changed elsewhere. Reopen the app to load the latest list. New connections are temporary."
+            return false
+        }
+        return true
+    }
+
+    // Verify the list again across asynchronous Bluetooth work, including
+    // automatic recovery. New, explicitly selected lamps can still be tried.
+    private func checkSavedEntry(on lamp: LEDLYDController) {
+        lamp.connectionAllowed = { [weak self, weak lamp] in
+            guard let self, let lamp else { return false }
+            return !self.isSaved(lamp) || self.currentList()
+        }
+    }
+
     /// Only the local identifier and discovery label persist. Presets and role
     /// assignments have their own lifetimes, independent of this list.
     private func store(_ devices: [LEDLYDDevice]) {
-        guard let defaults, storageProblem == nil, devices != saved else { return }
+        guard let defaults, currentList(), devices != saved else { return }
         guard let data = try? JSONEncoder().encode(devices) else {
             storageProblem = "Couldn’t save the light list. The previous list is unchanged."
             return
         }
-        guard defaults.lightingMatches(Self.devicesKey, expected: saved, missing: []) else {
-            storageProblem = "Saved lights changed elsewhere. Reopen the app to load the latest list. New connections are temporary."
+        defaults.set(data, forKey: Self.devicesKey)
+        guard defaults.data(forKey: Self.devicesKey) == data else {
+            storageProblem = "Couldn’t verify the saved lights. Reopen the app to check the list."
             return
         }
-        defaults.set(data, forKey: Self.devicesKey)
         saved = devices
     }
 
@@ -65,7 +84,7 @@ import Combine
         guard scanner.phase == .choosing else { return [] }
         // If reconnect failed, an explicit search can refresh the Bluetooth cache.
         var seen = Set(lamps.compactMap { lamp -> UUID? in
-            if lamp.phase == .idle, lamp.error != nil, isSaved(lamp) { return nil }
+            if storageProblem == nil, lamp.phase == .idle, lamp.error != nil, isSaved(lamp) { return nil }
             return lamp.device?.id
         })
         return scanner.devices.filter { seen.insert($0.id).inserted }
@@ -86,6 +105,7 @@ import Combine
             lamps.append(lamp)
         }
         selectedID = lamp.id
+        checkSavedEntry(on: lamp)
         // Include a first read that succeeds during recovery after a dropped link.
         lamp.onFirstReading = { [weak self, weak lamp] device in
             guard let self, let lamp, self.lamps.contains(where: { $0 === lamp }) else { return }
@@ -102,7 +122,7 @@ import Combine
     }
 
     func reconnect(_ lamp: LEDLYDController) {
-        guard lamps.contains(where: { $0 === lamp }), isSaved(lamp) else { return }
+        guard lamps.contains(where: { $0 === lamp }), isSaved(lamp), currentList() else { return }
         lamp.reconnectSaved()
     }
 

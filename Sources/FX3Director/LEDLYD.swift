@@ -109,6 +109,7 @@ struct LEDLYDReport: Equatable {
     private(set) var generation = UInt64.random(in: 1...UInt64.max)
     /// Supplied by integrated studio sessions. Standalone lamps stay independent.
     var isLocked: @MainActor () -> Bool = { false }
+    var connectionAllowed: @MainActor () -> Bool = { true }
     var sceneAllowed: (@MainActor () -> Bool)?
     var onFirstReading: ((LEDLYDDevice) -> Void)?
     enum Phase { case idle, scanning, choosing, connecting, ready, refreshing, updating, reconnecting }
@@ -123,7 +124,8 @@ struct LEDLYDReport: Equatable {
     @Published private(set) var kelvinRange = LEDLYDSetting.whiteTemperatures
     /// An automatic clamp may temporarily be higher than the user's saved limit.
     private var chosenMinimum: Int?
-    var minimumIsSaved: Bool { defaults != nil && chosenMinimum == kelvinRange.lowerBound }
+    @Published private(set) var minimumProblem: String?
+    var minimumIsSaved: Bool { defaults != nil && minimumProblem == nil && chosenMinimum == kelvinRange.lowerBound }
     private var lowestReading: Int?
     private var lastColour: LEDLYDSetting?
     private var lastKelvin: Int?
@@ -171,10 +173,25 @@ struct LEDLYDReport: Equatable {
     private var minimumKey: String? { device.map { "LEDLYD.minimumKelvin.\($0.id.uuidString)" } }
     private static let lowStops = [2600, 2700]
 
+    private func storeMinimum(_ next: Int?) -> Bool {
+        guard let defaults, let minimumKey else { return true }
+        guard minimumProblem == nil else { return false }
+        let stored = defaults.integer(forKey: minimumKey)
+        guard (Self.lowStops.contains(stored) ? stored : nil) == chosenMinimum else {
+            minimumProblem = "The saved minimum changed elsewhere. Reconnect this light to load it."
+            return false
+        }
+        if let next { defaults.set(next, forKey: minimumKey) }
+        else if chosenMinimum != nil { defaults.removeObject(forKey: minimumKey) }
+        return true
+    }
+
     func resetTemperatureRange() {
+        // A lower reading always reopens the slider, even if another copy
+        // has since saved a different limit that we must leave untouched.
+        _ = storeMinimum(nil)
         chosenMinimum = nil
         kelvinRange = LEDLYDSetting.whiteTemperatures
-        if let minimumKey { defaults?.removeObject(forKey: minimumKey) }
     }
 
     var suggestedMinimum: Int? {
@@ -184,10 +201,9 @@ struct LEDLYDReport: Equatable {
     }
 
     func useReportedMinimum() {
-        guard phase == .ready, let minimum = suggestedMinimum, let minimumKey else { return }
+        guard phase == .ready, let minimum = suggestedMinimum, storeMinimum(minimum) else { return }
         chosenMinimum = minimum
         kelvinRange = minimum...LEDLYDSetting.whiteTemperatures.upperBound
-        defaults?.set(minimum, forKey: minimumKey)
     }
 
     private func closeLink() {
@@ -212,6 +228,7 @@ struct LEDLYDReport: Equatable {
         lastKelvin = nil
         lowestReading = nil
         chosenMinimum = nil
+        minimumProblem = nil
         kelvinRange = LEDLYDSetting.whiteTemperatures
         reading = nil
         canReconnect = false
@@ -273,7 +290,9 @@ struct LEDLYDReport: Equatable {
         defer { if !Task.isCancelled { recovery = nil } }
         for delay in delays {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            guard !Task.isCancelled, let link = makeTransport() as? LEDLYDReconnectable else { break }
+            guard !Task.isCancelled else { return }
+            guard connectionAllowed() else { disconnect(); return }
+            guard let link = makeTransport() as? LEDLYDReconnectable else { break }
             transport = link
             // A drop between connection and the first read belongs to this
             // attempt. It must not start another retry loop.
@@ -287,6 +306,7 @@ struct LEDLYDReport: Equatable {
                 let report = try LEDLYDReport(await link.read())
                 guard link === transport, !Task.isCancelled else { return }
                 if let interruption { throw interruption }
+                guard connectionAllowed() else { disconnect(); return }
                 restoreMinimum()
                 watch(link)
                 show(report, fromLamp: true)
@@ -336,6 +356,7 @@ struct LEDLYDReport: Equatable {
     func connect(_ device: LEDLYDDevice) async {
         guard phase == .choosing, devices.contains(device), let link = transport else { return }
         self.device = device
+        guard connectionAllowed() else { disconnect(); return }
         restoreMinimum()
         phase = .connecting
         do {
@@ -355,6 +376,7 @@ struct LEDLYDReport: Equatable {
     private func readCurrent(_ link: LEDLYDTransport) async throws {
         let report = try LEDLYDReport(await link.read())
         guard link === transport else { return }
+        if reading == nil && !connectionAllowed() { disconnect(); return }
         show(report)
     }
 

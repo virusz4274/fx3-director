@@ -311,6 +311,7 @@ extension LEDLYDSetting {
                         Button("Remove") {
                             if saved { removal.confirming = true } else { rig.remove(lamp) }
                         }
+                        .disabled(saved && rig.storageProblem != nil)
                         .confirmationDialog("Remove this light from the saved list?", isPresented: $removal.confirming) {
                             Button("Remove light", role: .destructive) { rig.remove(lamp) }
                             Button("Cancel", role: .cancel) {}
@@ -326,7 +327,7 @@ extension LEDLYDSetting {
                         Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
                               systemImage: "pencil")
                         Spacer()
-                        if saved && lamp.reading != nil {
+                        if saved && rig.storageProblem == nil && lamp.reading != nil {
                             Label("Saved on this Mac", systemImage: "checkmark.circle")
                         }
                     }.font(.caption).foregroundStyle(.secondary)
@@ -343,7 +344,7 @@ extension LEDLYDSetting {
             }
             if let reading = lamp.reading {
                 controls(reading)
-            } else if saved && lamp.phase == .idle {
+            } else if saved && rig.storageProblem == nil && lamp.phase == .idle {
                 Label("Saved on this Mac · Disconnected", systemImage: "lightbulb")
                     .font(.headline)
                 Text("Turn on the light and disconnect any other controller. Reconnect to read its current settings.")
@@ -358,9 +359,9 @@ extension LEDLYDSetting {
             if let error = lamp.error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                if saved && lamp.phase == .idle {
+                if saved && rig.storageProblem == nil && lamp.phase == .idle {
                     Text("If the light is still unavailable, use Add light to search again.").font(.callout)
-                } else if lamp.canReconnect {
+                } else if !saved && lamp.canReconnect {
                     Button("Reconnect", action: lamp.retryConnection).buttonStyle(.borderedProminent)
                 }
             }
@@ -376,7 +377,9 @@ extension LEDLYDSetting {
                             .help("Restore the full temperature slider without changing the light")
                     }.font(.callout)
                 }
-                if lamp.phase == .ready, let minimum = lamp.suggestedMinimum {
+                if let problem = lamp.minimumProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else if lamp.phase == .ready, let minimum = lamp.suggestedMinimum {
                     Button("Use \(String(minimum)) K as minimum for this light", action: lamp.useReportedMinimum)
                         .buttonStyle(.link).font(.callout)
                         .help("Remember the current reading as this light’s slider minimum without changing the light")
