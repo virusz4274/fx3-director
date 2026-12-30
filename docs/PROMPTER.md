@@ -15,7 +15,7 @@ Open **Prompter** in the toolbar to rehearse or read during a take. Playback nev
 
 Join the same trusted Wi-Fi and scan the QR code or enter the address shown on the Mac. Check the phone’s screen timeout before mounting it. Control playback from the Mac once you see **Display connected**. A second browser sees **Display in use**.
 
-If the Mac detects a disconnect during playback, it pauses. Reconnect and press **Resume**. If the Mac’s address changes, scan the new QR code. **End Prompter** stops sharing.
+Keep the reader tab visible. Hiding the tab clears its text and disconnects it. A brief Wi-Fi interruption holds the last phrase for up to six seconds. When the Mac detects a disconnect, it pauses playback. Return to the tab, wait for **Display connected** and press **Resume**. If the Mac’s address changes, scan the new QR code. **End Prompter** stops sharing.
 
 ## Follow your voice
 

@@ -44,7 +44,8 @@ enum PrompterWebPage {
         const byID = id => document.getElementById(id);
         const main = document.querySelector('main'), text = byID('text'), card = byID('card');
         const guide = byID('guide'), state = byID('state'), notice = byID('notice');
-        let frame, stream, retry, lastSeen = Date.now(), ended = false, hadDisplay = false;
+        let frame, stream, retry, lastSeen, busyRetries = 0;
+        let ended = false, suspended = true, away = false;
         function clear(message) {
           frame = null;
           text.replaceChildren();
@@ -112,48 +113,69 @@ enum PrompterWebPage {
           }
           align(animate);
         }
+        function disconnect() {
+          clearTimeout(retry);
+          const previous = stream;
+          stream = null;
+          if (previous) previous.close();
+        }
         function finish(message) {
           ended = true;
-          clearTimeout(retry);
-          stream.close();
+          disconnect();
           clear(message);
         }
         function reconnect() {
-          // A refused connection can leave EventSource permanently closed.
-          stream.close();
-          clearTimeout(retry);
+          // Hold the last phrase during brief Wi-Fi loss. The watchdog clears it.
+          disconnect();
           retry = setTimeout(connect, 900);
         }
         function connect() {
-          if (ended) return;
-          clearTimeout(retry);
-          if (stream) stream.close();
-          stream = new EventSource('/events/\#(session.uuidString)');
-          stream.onerror = reconnect;
-          stream.onmessage = event => {
+          if (ended || suspended || stream) return;
+          const source = stream = new EventSource('/events/\#(session.uuidString)');
+          // Ignore queued messages, errors and heartbeats from a retired stream.
+          const current = action => event => { if (source === stream) action(event); };
+          source.onerror = current(reconnect);
+          source.onmessage = current(event => {
             lastSeen = Date.now();
-            hadDisplay = true;
+            busyRetries = 5;
             render(JSON.parse(event.data));
-          };
-          stream.addEventListener('ping', () => { lastSeen = Date.now(); });
-          stream.addEventListener('ended', () => finish('Prompter ended'));
-          stream.addEventListener('busy', () => {
-            if (!hadDisplay) finish('Display in use');
-            else reconnect();
           });
+          source.addEventListener('ping', current(() => { lastSeen = Date.now(); }));
+          source.addEventListener('ended', current(() => finish('Prompter ended')));
+          source.addEventListener('busy', current(() => {
+            // A previous connection can take a few seconds to close on the Mac.
+            if (!busyRetries) return finish('Display in use');
+            busyRetries--;
+            clear('Display in use');
+            reconnect();
+          }));
+        }
+        function visibility() {
+          const hidden = away || document.hidden;
+          if (ended || suspended === hidden) return;
+          suspended = hidden;
+          if (hidden) {
+            disconnect();
+            clear('Disconnected');
+          } else {
+            lastSeen = Date.now();
+            clear('Connecting…');
+            connect();
+          }
         }
         window.addEventListener('resize', () => align());
-        window.addEventListener('pagehide', () => { clearTimeout(retry); stream.close(); clear('Disconnected'); });
-        window.addEventListener('pageshow', event => { if (event.persisted) connect(); });
+        window.addEventListener('pagehide', () => { away = true; visibility(); });
+        window.addEventListener('pageshow', () => { away = false; visibility(); });
+        document.addEventListener('visibilitychange', visibility);
         function check() {
-          if (ended || Date.now() - lastSeen < 6000) return;
+          if (ended || suspended || Date.now() - lastSeen < 6000) return;
           clear('Disconnected. Reconnecting…');
           lastSeen = Date.now();
+          disconnect();
           connect();
         }
-        document.addEventListener('visibilitychange', check);
         setInterval(check, 500);
-        connect();
+        visibility();
         </script>
         </html>
         """#
