@@ -2,7 +2,7 @@ import Foundation
 import Combine
 import StudioCore
 
-struct LEDLYDDevice: Identifiable, Equatable {
+struct LEDLYDDevice: Identifiable, Equatable, Codable {
     let id: UUID
     let name: String
 }
@@ -110,6 +110,7 @@ struct LEDLYDReport: Equatable {
     /// Supplied by integrated studio sessions. Standalone lamps stay independent.
     var isLocked: @MainActor () -> Bool = { false }
     var sceneAllowed: (@MainActor () -> Bool)?
+    var onFirstReading: ((LEDLYDDevice) -> Void)?
     enum Phase { case idle, scanning, choosing, connecting, ready, refreshing, updating, reconnecting }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var devices: [LEDLYDDevice] = []
@@ -243,17 +244,28 @@ struct LEDLYDReport: Equatable {
         startRecovery(device)
     }
 
-    /// Never repeat a write after losing its acknowledgement. A replacement
-    /// connection must supply a fresh report before accepting a new edit.
-    private func startRecovery(_ device: LEDLYDDevice) {
-        disconnect()
-        phase = .reconnecting
-        recovery = Task { await self.reconnect(device) }
+    /// Restoring a row must not open Bluetooth or provide a stale reading to scenes.
+    func restoreDevice(_ saved: LEDLYDDevice) {
+        guard phase == .idle, device == nil else { return }
+        device = saved
     }
 
-    private func reconnect(_ device: LEDLYDDevice) async {
+    func reconnectSaved() {
+        guard phase == .idle, let device, !isLocked() else { return }
+        startRecovery(device, manual: true)
+    }
+
+    /// Never repeat a write after losing its acknowledgement. A replacement
+    /// connection must supply a fresh report before accepting a new edit.
+    private func startRecovery(_ device: LEDLYDDevice, manual: Bool = false) {
+        disconnect()
+        phase = .reconnecting
+        recovery = Task { await self.reconnect(device, delays: manual ? [0] : reconnectDelays) }
+    }
+
+    private func reconnect(_ device: LEDLYDDevice, delays: [TimeInterval]) async {
         defer { if !Task.isCancelled { recovery = nil } }
-        for delay in reconnectDelays {
+        for delay in delays {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, let link = makeTransport() as? LEDLYDReconnectable else { break }
             transport = link
@@ -345,6 +357,10 @@ struct LEDLYDReport: Equatable {
         usingLampReading = fromLamp
         error = nil
         phase = .ready
+        if let device, let onFirstReading {
+            self.onFirstReading = nil
+            onFirstReading(device)
+        }
     }
 
     private func remember(_ report: LEDLYDReport) {

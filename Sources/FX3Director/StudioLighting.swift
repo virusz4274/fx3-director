@@ -21,7 +21,6 @@ import StudioCore
     @Published private var previousScene: LightReport?
     private var sessions: [any LightSession] = []
     private var observations = Set<AnyCancellable>()
-    private var lampObservations = Set<AnyCancellable>()
     private let defaults: UserDefaults?
     private var closed = false
     @Published private var active = Set<DeviceID>()
@@ -32,7 +31,7 @@ import StudioCore
         self.amaran = amaran
         self.demo = demo
         self.defaults = demo ? nil : defaults
-        ledlyd = LEDLYDRig {
+        ledlyd = LEDLYDRig(defaults: self.defaults) {
             LEDLYDController(makeTransport: {
                 if demo { return DemoLEDLYD() }
                 return LEDLYDBluetooth()
@@ -44,19 +43,17 @@ import StudioCore
             status = profileProblem ?? ""
         }
         register(ledlyd)
+        ledlyd.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observations)
+        ledlyd.library?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &observations)
         if !demo {
             register(amaran)
             amaran.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observations)
         }
         ledlyd.$lamps.sink { [weak self] lamps in
-            guard let self else { return }
-            self.lampObservations.removeAll()
             for lamp in lamps {
                 lamp.isLocked = { [weak self] in self?.isLocked() ?? true }
-                lamp.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-                    .store(in: &self.lampObservations)
             }
-            self.objectWillChange.send()
         }.store(in: &observations)
     }
 
@@ -71,14 +68,18 @@ import StudioCore
     func snapshot() -> [SceneLight] { baseline.snapshot() }
 
     func name(for endpoint: LightEndpoint) -> String {
-        let name: String
-        if let lamp = ledlyd.lamps.first(where: { $0.endpoint?.id == endpoint.id }),
-           let id = lamp.device?.id.uuidString, let saved = defaults?.dictionary(forKey: "LEDLYD.lightNames")?[id] as? String,
-           !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            name = saved
-        } else { name = endpoint.name }
+        if let lamp = ledlyd.lamps.first(where: { $0.endpoint?.id == endpoint.id }) {
+            return lampName(lamp)
+        }
         let hint = String(endpoint.id.device.rawValue.suffix(4))
-        return "\(name) · \(hint)"
+        return "\(endpoint.name) · \(hint)"
+    }
+
+    func lampName(_ lamp: LEDLYDController) -> String {
+        guard let device = lamp.device else { return "LEDLYD" }
+        let name = ledlyd.library?.name(for: device) ?? device.name
+        let suffix = " · \(device.id.uuidString.suffix(4))"
+        return demo || name.contains(suffix) ? name : name + suffix
     }
 
     func role(for endpoint: EndpointID) -> String? {
@@ -229,7 +230,6 @@ import StudioCore
     func shutdown() {
         closed = true
         observations.removeAll()
-        lampObservations.removeAll()
         sessions.forEach { $0.close() }
         sessions.removeAll()
         previousScene = nil

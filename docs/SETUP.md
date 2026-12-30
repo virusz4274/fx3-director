@@ -55,10 +55,10 @@ Choose **Lights → Add LEDLYD** or **Window → LEDLYD Integration**. For just 
 
 1. Choose white (CCT) or colour (HSI) on the lamp or in the phone app. Disconnect the phone app and any other controller before connecting from the Mac.
 2. Click **Find lamps** and grant Bluetooth access if prompted. Select a lamp. The search recognises `LTF_MWRGB`, `LYD_MWRGB` and `Bough_Systems` names. Check the reading against the lamp before adjusting it.
-3. Name the lamp and choose **Add light** to connect another. Select a lamp to see its own controls, confirmed reading and status. Each connection stays independent.
+3. Look for **Saved on this Mac** after the first reading. Name the lamp and choose **Add light** to connect another. Select a lamp to see its own controls, confirmed reading and status. Each connection stays independent.
 4. **Adjustments are live.** Sliders, step buttons, quick presets, colour swatches and **Use preset** set the selected lamp’s target immediately. During a fast drag the app groups nearby changes and sends the latest target.
 5. While **Updating**, the lamp’s last confirmed reading appears separately from the target. Once the update finishes, check **Last reading** before using **Save reading**. You can recall only presets compatible with the selected lamp. Demo presets disappear when you end the demo.
-6. Use **Disconnect** for one light or **Disconnect all** before switching the whole setup to another controller.
+6. Use **Disconnect** for one light or **Disconnect all** before switching the whole setup to another controller. The [saved lights](LIGHTS.md#ledlyd) stay listed. After restarting, choose **Reconnect** for a fresh reading.
 
 **White controls** appear when the lamp reports a valid stored colour temperature. Adjust brightness and temperature or pick a quick temperature preset. The controls allow 1–100% brightness and 2500–9900 K in 100 K steps. Your lamp may support a narrower range.
 

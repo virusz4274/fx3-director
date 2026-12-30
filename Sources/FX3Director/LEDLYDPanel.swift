@@ -46,10 +46,11 @@ struct LEDLYDWindow: Scene {
     private let ownsSession: Bool
 
     init(lighting: StudioLighting?) {
-        demoOnly = lighting?.demo ?? CommandLine.arguments.contains("--demo")
+        let demo = lighting?.demo ?? CommandLine.arguments.contains("--demo")
+        demoOnly = demo
         ownsSession = lighting == nil
-        _real = StateObject(wrappedValue: lighting?.ledlyd ?? LEDLYDRig {
-            LEDLYDController(makeTransport: { LEDLYDBluetooth() }, defaults: .standard)
+        _real = StateObject(wrappedValue: lighting?.ledlyd ?? LEDLYDRig(defaults: demo ? nil : .standard) {
+            LEDLYDController(makeTransport: { LEDLYDBluetooth() }, defaults: demo ? nil : .standard)
         })
         if let lighting, lighting.demo {
             _simulation = StateObject(wrappedValue: lighting.ledlyd)
@@ -77,6 +78,7 @@ struct LEDLYDWindow: Scene {
     }
 
     private func tryDemo() {
+        guard real.lamps.allSatisfy({ $0.phase == .idle }) else { return }
         real.cancelScan()
         Task {
             for device in DemoLEDLYD.devices.prefix(2) {
@@ -99,7 +101,7 @@ struct LEDLYDWindow: Scene {
         self.scanner = scanner
         self.demo = demo
         self.tryDemo = tryDemo
-        _library = StateObject(wrappedValue: LEDLYDPresets(defaults: demo ? nil : .standard))
+        _library = StateObject(wrappedValue: rig.library ?? LEDLYDPresets(defaults: nil))
     }
 
     var body: some View {
@@ -114,7 +116,7 @@ struct LEDLYDWindow: Scene {
                         if scanner.phase != .idle || scanner.error != nil {
                             discovery
                         } else if let lamp = rig.selected {
-                            LEDLYDControls(lamp: lamp, library: library, remove: { rig.remove(lamp) })
+                            LEDLYDControls(lamp: lamp, library: library, rig: rig)
                                 .id(lamp.id)
                         }
                     }
@@ -150,8 +152,12 @@ struct LEDLYDWindow: Scene {
                 Label("Add light", systemImage: "plus").frame(maxWidth: .infinity)
             }.labelStyle(.titleAndIcon).controlSize(.large).disabled(scanner.phase != .idle)
             if demo { Text("Simulated lights only").font(.caption).foregroundStyle(.secondary) }
+            if !demo && rig.lamps.allSatisfy({ $0.phase == .idle }) {
+                Button("Try demo", action: tryDemo).buttonStyle(.link)
+            }
             Button(demo ? "End demo" : "Disconnect all") { rig.disconnectAll() }
                 .buttonStyle(.link)
+                .disabled(!demo && scanner.phase == .idle && rig.lamps.allSatisfy { $0.phase == .idle })
         }
         .padding(16).frame(width: 226).background(.regularMaterial)
     }
@@ -163,6 +169,11 @@ struct LEDLYDWindow: Scene {
             if !demo {
                 Text("Choose white (CCT) or colour (HSI) on the light. Disconnect the phone app and any other controller for that light.")
                     .foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                if let problem = rig.storageProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else {
+                    Text("This Mac remembers each light after its first reading.").font(.callout)
+                }
             }
             switch scanner.phase {
             case .choosing:
@@ -242,7 +253,7 @@ extension LEDLYDSetting {
                     case .connecting: Text("Connecting…")
                     case .reconnecting: Text("Reconnecting…")
                     case .updating: Text("Updating…")
-                    case .idle: Text("Disconnected").foregroundStyle(.orange)
+                    case .idle: Text("Disconnected").foregroundStyle(lamp.error == nil ? Color.secondary : .orange)
                     default: Text(lamp.reading?.setting.label ?? "Reading…")
                     }
                 }.font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
@@ -255,12 +266,18 @@ extension LEDLYDSetting {
     }
 }
 
+@MainActor private final class LampRemoval: ObservableObject {
+    @Published var confirming = false
+}
+
 @MainActor private struct LEDLYDControls: View {
     @ObservedObject var lamp: LEDLYDController
     @ObservedObject var library: LEDLYDPresets
-    let remove: () -> Void
+    @ObservedObject var rig: LEDLYDRig
+    @StateObject private var removal = LampRemoval()
 
     var body: some View {
+        let saved = rig.isSaved(lamp)
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -270,15 +287,43 @@ extension LEDLYDSetting {
                             .help("Give this light a name, such as Key or Backlight")
                     }
                     Spacer(minLength: 0)
-                    Button(lamp.phase == .idle ? "Remove" : "Disconnect", action: remove)
+                    if lamp.phase == .idle {
+                        Button("Remove") {
+                            if saved { removal.confirming = true } else { rig.remove(lamp) }
+                        }
+                        .confirmationDialog("Remove this light from the saved list?", isPresented: $removal.confirming) {
+                            Button("Remove light", role: .destructive) { rig.remove(lamp) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Presets, names and equipment profile assignments stay on this Mac.")
+                        }
+                    } else {
+                        Button("Disconnect") { rig.disconnect(lamp) }
+                    }
                 }
                 if let device = lamp.device {
-                    Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
-                          systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Label(library.name(for: device) == device.name ? "Click the name to edit" : device.name,
+                              systemImage: "pencil")
+                        Spacer()
+                        if saved && lamp.reading != nil {
+                            Label("Saved on this Mac", systemImage: "checkmark.circle")
+                        }
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            if let problem = rig.storageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if let reading = lamp.reading {
                 controls(reading)
+            } else if saved && lamp.phase == .idle {
+                Label("Saved on this Mac · Disconnected", systemImage: "lightbulb")
+                    .font(.headline)
+                Text("Turn on the light and disconnect any other controller. Reconnect to read its current settings.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Reconnect") { rig.reconnect(lamp) }
+                    .buttonStyle(.borderedProminent).disabled(lamp.isLocked())
             } else if lamp.phase == .connecting {
                 ProgressView("Reading the light…").controlSize(.small)
             } else if lamp.phase == .reconnecting {
@@ -287,7 +332,9 @@ extension LEDLYDSetting {
             if let error = lamp.error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                if lamp.canReconnect {
+                if saved && lamp.phase == .idle {
+                    Text("If the light is still unavailable, use Add light to search again.").font(.callout)
+                } else if lamp.canReconnect {
                     Button("Reconnect", action: lamp.retryConnection).buttonStyle(.borderedProminent)
                 }
             }

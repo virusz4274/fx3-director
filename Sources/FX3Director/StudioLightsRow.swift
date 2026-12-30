@@ -71,11 +71,19 @@ extension StudioLighting {
             ForEach(lighting.ledlyd.lamps.filter { $0.reading == nil }) { lamp in
                 Divider()
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(lamp.device?.name ?? "LEDLYD").font(.headline)
+                    Text(lighting.lampName(lamp)).font(.headline)
+                    if lamp.phase == .idle && lighting.ledlyd.isSaved(lamp) {
+                        HStack {
+                            Text("Disconnected").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reconnect") { lighting.ledlyd.reconnect(lamp) }
+                                .disabled(locked || lighting.isLocked())
+                        }
+                    } else if lamp.error == nil {
+                        Text(lamp.phase == .reconnecting ? "Reconnecting…" : "Waiting for a reading…")
+                    }
                     if let error = lamp.error {
                         Label(error, systemImage: "exclamationmark.triangle")
-                    } else {
-                        Text(lamp.phase == .reconnecting ? "Reconnecting…" : "Waiting for a reading…")
                     }
                 }
             }

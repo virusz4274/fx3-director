@@ -14,7 +14,11 @@ A scene applies one light at a time. A failed required update stops later work. 
 
 ## LEDLYD
 
-In **Lights**, choose **Add LEDLYD** to open **LEDLYD Integration** and connect each lamp once. The inspector shares its live controls and readings with that window. Disconnect other controllers, including the phone app, first. Closing the integrated window leaves the studio in charge of connected lamps. Choose **Disconnect** or **Disconnect all** to release them. The standalone LEDLYD launcher owns only its own lamps and releases them on close. The demo uses simulated lamps and temporary preferences.
+In **Lights**, choose **Add LEDLYD** to open **LEDLYD Integration**. Disconnect other controllers, including the phone app, then choose **Find lamps**. After the first valid reading, **Saved on this Mac** confirms that the lamp will stay in the list. Lamps added in an older build need to be connected once to create that entry. The studio and standalone window share this local list across equipment profiles. The demo uses simulated lamps and temporary preferences.
+
+After a restart, choose **Reconnect** beside a saved lamp in **Lights** or select it in **LEDLYD Integration**. The app uses the lamp’s Bluetooth identifier and reads its current settings. It waits for that reading before showing controls or including the lamp in a scene. If reconnecting fails, check power and other controllers, then use **Add light** to search again. Use **Save reading…** to save brightness and colour as a preset, or [save a scene](SCENES.md) for several lights.
+
+Closing the integrated window leaves the studio in charge of connected lamps. Closing the standalone window releases its lamps. **Disconnect** and **Disconnect all** release lamps and keep them listed. To take a disconnected lamp off the list, select **Remove** in **LEDLYD Integration** and confirm. Its nickname, presets and equipment profile assignments stay on this Mac.
 
 A compatible lamp must report HSI in this connection before colour controls become available. A white-only lamp has no power, colour or effects command. Brightness runs from 1 to 100 percent. White temperature uses 100 K steps. Confirm a lower limit on the physical lamp before explicitly saving it. Names, existing presets and per-device minima remain in the LEDLYD preferences.
 
