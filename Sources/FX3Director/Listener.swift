@@ -27,14 +27,7 @@ import Speech
     /// Names the recogniser would otherwise mishear.
     static let words = ["Director", "Amaran", "softbox", "FX3", "OBS", "curtain", "lamp", "tripod"] + (Recipe.day + Recipe.night).map(\.name)
 
-    /// The studio microphone if there is one. Never the AirPods' own: using it makes everything in them sound like a phone call.
-    static func pick() -> AVCaptureDevice? {
-        let all = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
-        if let r = all.first(where: { Rig.mine.fitsMicrophone($0.localizedName) }) { return r }
-        if let r = all.first(where: { let n = $0.localizedName.lowercased(); return n.contains("nt-usb") || n.contains("røde") || n.contains("rode") }) { return r }
-        if let d = AVCaptureDevice.default(for: .audio), !d.localizedName.lowercased().contains("airpods") { return d }
-        return all.first { !$0.localizedName.lowercased().contains("airpods") } ?? all.first
-    }
+    static func pick() -> AVCaptureDevice? { Rig.mine.audioInput }
 
     /// Checks only: hears a sound file at normal speed instead of the microphone.
     func open(file: URL) async throws {
@@ -52,13 +45,16 @@ import Speech
         }
     }
 
+    private var generation = 0
     func open() async {
         guard !isOpen, !opening else { return }
+        let start = generation
         opening = true; defer { opening = false }
         let speech = await Self.askSpeech(), mic = await AVCaptureDevice.requestAccess(for: .audio)
+        guard start == generation, !Task.isCancelled else { return }
         guard speech, mic else { onProblem("I'm not allowed to hear you yet. Open System Settings, Privacy & Security, and switch FX3 Director on under both Microphone and Speech Recognition."); return }
         guard recognizer != nil else { onProblem("This Mac can't turn speech into text by itself yet. Switch on Dictation in System Settings, Keyboard."); return }
-        guard let d = Self.pick(), let input = try? AVCaptureDeviceInput(device: d) else { onProblem("I can't find a microphone."); return }
+        guard let d = Self.pick(), let input = try? AVCaptureDeviceInput(device: d) else { onProblem("Check the microphone selection in rig.json. The input is missing or ambiguous."); return }
         let s = AVCaptureSession(), out = AVCaptureAudioDataOutput()
         out.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
         guard s.canAddInput(input), s.canAddOutput(out) else { onProblem("I couldn't use \(d.localizedName)."); return }
@@ -72,6 +68,7 @@ import Speech
     }
 
     func close() {
+        generation += 1
         guard isOpen else { return }
         isOpen = false; watch?.cancel(); watch = nil; drop()
         if let s = session { nonisolated(unsafe) let run = s; Task.detached { run.stopRunning() } }

@@ -130,16 +130,9 @@ struct DirectorApp: App {
                         guard let hdmi, hdmi.activeID == nil else { return }
                         director?.select(.fuji, hdmi: hdmi, connect: false)
                     }
-                    if !demo && !fuji && !CommandLine.arguments.contains("--snapshot") {
-                        store.camera.onSonyOrEmptyScan = { [weak director = store.director] in
-                            guard let director, !director.camera.isFuji else { return }
-                            director.restoreListening()
-                            if OBS.running != nil { director.connectOBS() }
-                        }
-                    }
                     if fuji {
                         store.director.select(.fuji, hdmi: store.hdmi, demo: demo, connect: demo)
-                    } else if demo { store.camera.startDemo() } else { store.camera.start() }
+                    } else if demo { store.camera.startDemo() } else { store.camera.discover() }
                     if !demo { store.amaran.start() }
                     store.director.watchLoop()
                     if !fuji || demo { Tests.snapshotIfAsked() }
@@ -374,7 +367,7 @@ struct OBSRow: View {
             case .connecting: Label("Connecting to OBS", systemImage: "record.circle").font(.callout).foregroundStyle(.secondary)
             case .off, .problem:
                 if case .problem(let t) = obs.state { Text(t).font(.callout).foregroundStyle(.orange) }
-                Button("Connect OBS") { d.connectOBS() }.disabled(d.busy != nil)
+                Button("Connect and set up OBS") { d.connectOBS() }.disabled(d.busy != nil)
             }
         }
     }
