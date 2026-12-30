@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import StudioCore
 
 struct LEDLYDDevice: Identifiable, Equatable {
     let id: UUID
@@ -105,6 +106,10 @@ struct LEDLYDReport: Equatable {
 
 @MainActor final class LEDLYDController: ObservableObject, Identifiable {
     let id = UUID()
+    private(set) var generation = UInt64.random(in: 1...UInt64.max)
+    /// Supplied by integrated studio sessions. Standalone lamps stay independent.
+    var isLocked: @MainActor () -> Bool = { false }
+    var sceneAllowed: (@MainActor () -> Bool)?
     enum Phase { case idle, scanning, choosing, connecting, ready, refreshing, updating, reconnecting }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var devices: [LEDLYDDevice] = []
@@ -188,6 +193,8 @@ struct LEDLYDReport: Equatable {
     }
 
     func disconnect() {
+        generation &+= 1
+        sceneAllowed = nil
         recovery?.cancel()
         recovery = nil
         updates?.cancel()
@@ -354,9 +361,11 @@ struct LEDLYDReport: Equatable {
 
     /// Only explicit control edits start a writer. Reads and reconnects never echo a setting.
     @discardableResult
-    func adjust(_ setting: LEDLYDSetting) -> Task<Void, Never>? {
+    func adjust(_ setting: LEDLYDSetting, fromScene: Bool = false) -> Task<Void, Never>? {
         guard phase == .ready || phase == .updating, let link = transport, reading != nil,
-              supports(setting), setting != target else { return nil }
+              (sceneAllowed != nil) == fromScene,
+              !isLocked(), sceneAllowed?() != false, supports(setting), setting != target,
+              (try? lightCapabilities.validate(setting.patch)) != nil else { return nil }
         target = setting
         usingLampReading = false
         if let updates { return updates }
@@ -394,6 +403,10 @@ struct LEDLYDReport: Equatable {
                     return
                 }
                 let requested = target
+                guard !isLocked(), sceneAllowed?() != false else {
+                    show(current, fromLamp: true)
+                    return
+                }
                 guard supports(requested), requested != current.setting else { return }
                 try Task.checkCancellation()
                 let command = try current.command(for: requested)

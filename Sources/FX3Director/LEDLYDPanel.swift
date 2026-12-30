@@ -6,9 +6,10 @@ struct LEDLYDApp: App {
 }
 
 struct LEDLYDWindow: Scene {
+    var lighting: StudioLighting? = nil
     var body: some Scene {
         Window("LEDLYD Integration", id: "ledlyd") {
-            LEDLYDPanel()
+            LEDLYDPanel(lighting: lighting)
                 .preferredColorScheme(.dark)
                 .onAppear {
                     if CommandLine.arguments.contains("--ledlyd") {
@@ -22,7 +23,7 @@ struct LEDLYDWindow: Scene {
     }
 }
 
-@MainActor private final class DemoLEDLYD: LEDLYDTransport {
+@MainActor final class DemoLEDLYD: LEDLYDTransport {
     static let devices = ["Key light", "Backlight", "Fill light"].map { LEDLYDDevice(id: UUID(), name: $0) }
     private var report: [UInt8] = []
     var onDisconnect: ((String) -> Void)?
@@ -40,9 +41,25 @@ struct LEDLYDWindow: Scene {
 }
 
 @MainActor private struct LEDLYDPanel: View {
-    @StateObject private var real = LEDLYDRig { LEDLYDController(makeTransport: { LEDLYDBluetooth() }, defaults: .standard) }
-    @StateObject private var simulation = LEDLYDRig { LEDLYDController(makeTransport: { DemoLEDLYD() }) }
-    private let demoOnly = CommandLine.arguments.contains("--demo")
+    @StateObject private var real: LEDLYDRig
+    @StateObject private var simulation: LEDLYDRig
+    private let demoOnly: Bool
+    private let ownsSession: Bool
+
+    init(lighting: StudioLighting?) {
+        demoOnly = lighting?.demo ?? CommandLine.arguments.contains("--demo")
+        ownsSession = lighting == nil
+        _real = StateObject(wrappedValue: lighting?.ledlyd ?? LEDLYDRig {
+            LEDLYDController(makeTransport: { LEDLYDBluetooth() }, defaults: .standard)
+        })
+        if let lighting, lighting.demo {
+            _simulation = StateObject(wrappedValue: lighting.ledlyd)
+        } else {
+            _simulation = StateObject(wrappedValue: LEDLYDRig {
+                LEDLYDController(makeTransport: { DemoLEDLYD() })
+            })
+        }
+    }
 
     var body: some View {
         let demo = demoOnly || !simulation.lamps.isEmpty
@@ -52,7 +69,12 @@ struct LEDLYDWindow: Scene {
                 .id(demo)
         }
         .onAppear { if demoOnly && simulation.lamps.isEmpty { tryDemo() } }
-        .onDisappear { real.disconnectAll(); simulation.disconnectAll() }
+        .onDisappear {
+            real.cancelScan()
+            simulation.cancelScan()
+            if ownsSession { real.disconnectAll() }
+            if ownsSession || !demoOnly { simulation.disconnectAll() }
+        }
     }
 
     private func tryDemo() {
@@ -287,7 +309,7 @@ private extension LEDLYDSetting {
 
     @ViewBuilder private func controls(_ reading: LEDLYDReport) -> some View {
         let target = Binding(get: { lamp.target }, set: { lamp.adjust($0) })
-        let editable = lamp.phase == .ready || lamp.phase == .updating
+        let editable = !lamp.isLocked() && (lamp.phase == .ready || lamp.phase == .updating)
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Last reading").font(.callout).foregroundStyle(.secondary)

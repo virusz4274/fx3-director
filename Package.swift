@@ -7,6 +7,7 @@ let package = Package(
     targets: [
         .target(name: "StudioCore"),
         .executableTarget(name: "FX3Director", dependencies: ["StudioCore"]),
-        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"])
+        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"]),
+        .testTarget(name: "FX3DirectorTests", dependencies: ["FX3Director", "StudioCore"])
     ]
 )
