@@ -183,7 +183,9 @@ import SwiftUI
     private func roleRow(_ role: String) -> some View {
         let assignment = lighting.bindings[role]
         let endpoint = try? lighting.baseline.endpoint(for: role)
-        let value = endpoint.map(lighting.name) ?? (assignment == nil ? "Unassigned" : "Unavailable")
+        let saved = assignment.flatMap { lighting.offlineName(for: $0.endpoint) }
+        let value = endpoint.map(lighting.name) ?? saved.map { "\($0) · Offline" }
+            ?? (assignment == nil ? "Unassigned" : "Unavailable")
         return GridRow {
             Text(role.capitalized)
             Menu {

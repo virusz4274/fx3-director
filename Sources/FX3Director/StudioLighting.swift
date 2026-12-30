@@ -16,6 +16,12 @@ import StudioCore
     var profiles: [EquipmentProfile] { equipment.all }
     var bindings: [String: LightBinding] { activeProfile.bindings }
     @Published private(set) var wled: [WLEDController] = []
+    @Published private(set) var savedWLED: [SavedWLED] = []
+    @Published private(set) var wledStorageProblem: String?
+    private let makeWLED: @MainActor (String) throws -> WLEDController
+    var offlineWLED: [SavedWLED] {
+        savedWLED.filter { item in !wled.contains { $0.identity == item.id } }
+    }
     @Published var status = ""
     @Published private(set) var connecting = false
     @Published private var previousScene: LightReport?
@@ -27,9 +33,11 @@ import StudioCore
     @Published private var pendingScenes = 0
     static let roles = ["key", "fill", "background", "rim", "hair", "accent", "practical", "ambient"]
 
-    init(amaran: Amaran, demo: Bool, defaults: UserDefaults? = .standard) {
+    init(amaran: Amaran, demo: Bool, defaults: UserDefaults? = .standard,
+         makeWLED: @escaping @MainActor (String) throws -> WLEDController = { try WLEDController(address: $0) }) {
         self.amaran = amaran
         self.demo = demo
+        self.makeWLED = makeWLED
         self.defaults = demo ? nil : defaults
         ledlyd = LEDLYDRig(defaults: self.defaults) {
             LEDLYDController(makeTransport: {
@@ -37,6 +45,8 @@ import StudioCore
                 return LEDLYDBluetooth()
             }, defaults: demo ? nil : defaults)
         }
+        do { savedWLED = try SavedWLED.load(self.defaults) }
+        catch { wledStorageProblem = "Couldn’t read saved WLED controllers. The list is unchanged. New connections are temporary." }
         do { equipment = try EquipmentProfiles.load(self.defaults) }
         catch {
             profileProblem = "Could not read equipment profiles. The saved data was left unchanged."
@@ -80,6 +90,24 @@ import StudioCore
         let name = ledlyd.library?.name(for: device) ?? device.name
         let suffix = " · \(device.id.uuidString.suffix(4))"
         return demo || name.contains(suffix) ? name : name + suffix
+    }
+
+    // Offline labels describe the saved assignment without supplying a live reading.
+    func savedLampID(_ lamp: LEDLYDController) -> EndpointID? {
+        guard ledlyd.isSaved(lamp), let device = lamp.device else { return nil }
+        return EndpointID(device: DeviceID("ledlyd.\(device.id.uuidString)"))
+    }
+
+    func offlineName(for id: EndpointID) -> String? {
+        if let lamp = ledlyd.lamps.first(where: { $0.reading == nil && savedLampID($0) == id }) {
+            return lampName(lamp)
+        }
+        guard let item = offlineWLED.first(where: { $0.id == id.device }) else { return nil }
+        let channel = id.channel.split(separator: ".")
+        if channel.count == 4, channel[0] == "seg", let segment = Int(channel[1]) {
+            return "\(item.label) · Segment \(segment)"
+        }
+        return id.channel == "main" ? "\(item.label) · Master" : nil
     }
 
     func role(for endpoint: EndpointID) -> String? {
@@ -199,21 +227,53 @@ import StudioCore
         } catch { status = error.localizedDescription }
     }
 
+    private func storeWLED(_ items: [SavedWLED]) {
+        guard let defaults, wledStorageProblem == nil, items != savedWLED else { return }
+        guard let data = try? JSONEncoder().encode(items) else {
+            wledStorageProblem = "Couldn’t save WLED controllers. The previous list is unchanged."
+            return
+        }
+        defaults.set(data, forKey: SavedWLED.key)
+        savedWLED = items
+    }
+
+    func removeWLED(_ item: SavedWLED) {
+        guard !closed, !isLocked(), !connecting, offlineWLED.contains(item) else { return }
+        storeWLED(savedWLED.filter { $0.id != item.id })
+        if !savedWLED.contains(item) { status = "Removed the saved WLED controller." }
+    }
+
+    func reconnectWLED(_ item: SavedWLED) async {
+        guard offlineWLED.contains(item) else { return }
+        await connectWLED(address: item.address)
+    }
+
     func connectWLED(address: String) async {
         guard !closed, !demo, !isLocked(), !connecting else { return }
         connecting = true
         defer { connecting = false }
         do {
-            let device = try WLEDController(address: address)
+            // A typed address and the Reconnect button get the same identity check.
+            let expected = savedWLED.first { $0.address == address }
+            let device = try makeWLED(address)
             do { try await device.refresh() } catch {
                 device.close()
                 throw error
             }
-            guard !closed, !Task.isCancelled, let id = device.identity, !wled.contains(where: { $0.identity == id }),
+            guard !closed, !isLocked(), !Task.isCancelled, let id = device.identity, !wled.contains(where: { $0.identity == id }),
                   !endpoints.contains(where: { $0.id.device == id }) else {
                 device.close()
                 throw LightingError("WLED is already registered or unavailable.")
             }
+            if let expected, expected.id != id {
+                device.close()
+                throw LightingError("A different WLED controller answered. Check the address or remove the saved entry before connecting a replacement.")
+            }
+            var updated = savedWLED
+            let item = SavedWLED(id: id, address: address)
+            if let index = updated.firstIndex(where: { $0.id == id }) { updated[index] = item }
+            else { updated.append(item) }
+            storeWLED(updated)
             device.changed = { [weak self] in self?.objectWillChange.send() }
             wled.append(device)
             register(device)
@@ -225,6 +285,7 @@ import StudioCore
         device.close()
         sessions.removeAll { $0 === device }
         wled.removeAll { $0 === device }
+        status = "WLED disconnected."
     }
 
     func shutdown() {

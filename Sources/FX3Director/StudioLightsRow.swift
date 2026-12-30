@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor private final class LightSetup: ObservableObject {
     @Published var showing = false
+    @Published var removing: SavedWLED?
 }
 
 extension StudioLighting {
@@ -48,7 +49,7 @@ extension StudioLighting {
             if !lighting.status.isEmpty {
                 Text(lighting.status).font(.callout).textSelection(.enabled)
             }
-            if endpoints.isEmpty && lighting.ledlyd.lamps.isEmpty {
+            if endpoints.isEmpty && lighting.ledlyd.lamps.isEmpty && lighting.savedWLED.isEmpty {
                 Divider()
                 Text(lighting.demo ? "Open Demo lights to try a white key light and a colour backlight." :
                     "Connect a light, then assign its role to include it in scenes.")
@@ -71,7 +72,13 @@ extension StudioLighting {
             ForEach(lighting.ledlyd.lamps.filter { $0.reading == nil }) { lamp in
                 Divider()
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(lighting.lampName(lamp)).font(.headline)
+                    HStack {
+                        Text(lighting.lampName(lamp)).font(.headline)
+                        Spacer()
+                        if let id = lighting.savedLampID(lamp), let role = lighting.role(for: id) {
+                            Text(role.capitalized).foregroundStyle(.secondary)
+                        }
+                    }
                     if lamp.phase == .idle && lighting.ledlyd.isSaved(lamp) {
                         HStack {
                             Text("Disconnected").foregroundStyle(.secondary)
@@ -85,6 +92,17 @@ extension StudioLighting {
                     if let error = lamp.error {
                         Label(error, systemImage: "exclamationmark.triangle")
                     }
+                }
+            }
+            ForEach(lighting.offlineWLED) { item in
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(item.label).font(.headline)
+                        Text("Disconnected").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    reconnectButton(item)
                 }
             }
             Divider()
@@ -109,6 +127,12 @@ extension StudioLighting {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func reconnectButton(_ item: SavedWLED) -> some View {
+        Button("Reconnect") { Task { await lighting.reconnectWLED(item) } }
+            .disabled(lighting.connecting || locked || lighting.isLocked())
+            .help("Check the saved WLED controller at \(item.address)")
+    }
+
     private var wledSetup: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("WLED on a trusted local network").font(.headline)
@@ -119,7 +143,25 @@ extension StudioLighting {
                 Button("Connect") {
                     let target = address.trimmingCharacters(in: .whitespaces)
                     Task { await lighting.connectWLED(address: target) }
-                }.disabled(lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty || locked)
+                }.disabled(lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty || locked || lighting.isLocked())
+            }
+            if let problem = lighting.wledStorageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else {
+                Text("Verified addresses stay on this Mac. Reconnect when you’re on the same trusted network.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(lighting.offlineWLED) { item in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(item.label)
+                        Text(item.address).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    reconnectButton(item)
+                    Button("Remove") { setup.removing = item }
+                        .disabled(lighting.connecting || locked || lighting.isLocked())
+                }
             }
             ForEach(lighting.wled) { controller in
                 VStack(alignment: .leading) {
@@ -138,6 +180,14 @@ extension StudioLighting {
             }
             if !lighting.status.isEmpty { Text(lighting.status).font(.caption) }
         }.frame(width: 390).padding(16)
+        .confirmationDialog("Remove the saved WLED controller?", isPresented: Binding(
+            get: { setup.removing != nil }, set: { if !$0 { setup.removing = nil } }
+        ), presenting: setup.removing) { item in
+            Button("Remove controller", role: .destructive) { lighting.removeWLED(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text("This removes \(item.address) from the list. Scenes and equipment assignments stay on this Mac.")
+        }
     }
 
     private func controls(for endpoint: LightEndpoint) -> some View {

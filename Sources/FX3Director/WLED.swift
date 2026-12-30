@@ -12,7 +12,7 @@ protocol WLEDTransport: AnyObject {
 private final class WLEDHTTP: NSObject, WLEDTransport, URLSessionTaskDelegate, @unchecked Sendable {
     let host: URL
     private var session: URLSession!
-    init(address: String) throws {
+    static func hostURL(_ address: String) throws -> URL {
         let parts = address.split(separator: ".", omittingEmptySubsequences: false)
         let bytes = parts.compactMap { UInt8($0) }
         guard bytes.count == 4, bytes.map(String.init).joined(separator: ".") == address,
@@ -21,7 +21,11 @@ private final class WLEDHTTP: NSObject, WLEDTransport, URLSessionTaskDelegate, @
               bytes[3] != 255, let url = URL(string: "http://\(address)") else {
             throw LightingError("Enter a private IPv4 address, without a port or path.")
         }
-        host = url
+        return url
+    }
+
+    init(address: String) throws {
+        host = try Self.hostURL(address)
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 4
@@ -59,6 +63,29 @@ private final class WLEDHTTP: NSObject, WLEDTransport, URLSessionTaskDelegate, @
     func read() async throws -> Data { try await send(nil) }
     func write(_ body: Data) async throws { _ = try await send(body) }
     func close() { session.invalidateAndCancel() }
+}
+
+/// Local connection hints only. A controller must provide a fresh document
+/// with the saved physical identity before any endpoints can be registered.
+struct SavedWLED: Codable, Equatable, Identifiable {
+    static let key = "StudioLighting.wled.v1"
+    let id: DeviceID
+    let address: String
+    var label: String { "WLED · \(id.rawValue.suffix(4))" }
+
+    static func load(_ defaults: UserDefaults?) throws -> [Self] {
+        guard let defaults, defaults.object(forKey: key) != nil else { return [] }
+        guard let data = defaults.data(forKey: key),
+              let records = try? JSONDecoder().decode([Self].self, from: data),
+              Set(records.map(\.id)).count == records.count,
+              Set(records.map(\.address)).count == records.count,
+              records.allSatisfy({ item in
+                  (try? WLEDHTTP.hostURL(item.address)) != nil &&
+                  item.id.rawValue.range(of: #"^wled\.[0-9a-f]{12}$"#, options: .regularExpression) != nil &&
+                  item.id.rawValue != "wled.000000000000"
+              }) else { throw LightingError("Couldn’t read saved WLED controllers.") }
+        return records
+    }
 }
 
 /// Only the fields relevant to safe solid-colour control are writable. The
