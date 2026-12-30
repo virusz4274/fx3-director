@@ -3,11 +3,12 @@ import StudioCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor private final class LibraryState: ObservableObject {
+@MainActor final class LibraryState: ObservableObject {
     @Published var equipment = false
     @Published var search = ""
     @Published var selected: UUID?
-    @Published var editing: SceneDraft?
+    @Published private var activeDraft: SceneDraft?
+    private var editID = UUID()
     @Published var review: SceneReview?
     @Published var working = false
     @Published var message = ""
@@ -16,6 +17,29 @@ import UniformTypeIdentifiers
     @Published var renaming = false
     @Published var deleting = false
     @Published var revision = 0
+
+    // Two consecutive new scenes both have a nil scene ID. Give each edit
+    // its own identity so late field commits cannot touch the next draft.
+    var editing: SceneDraft? {
+        get { activeDraft }
+        set {
+            editID = UUID()
+            activeDraft = newValue
+        }
+    }
+
+    // AppKit may still read the field while SwiftUI removes the editor.
+    var editorBinding: Binding<SceneDraft>? {
+        guard let draft = activeDraft else { return nil }
+        let id = editID
+        return Binding(get: {
+            guard self.editID == id, let active = self.activeDraft else { return draft }
+            return active
+        }, set: { value in
+            guard self.editID == id, self.activeDraft != nil else { return }
+            self.activeDraft = value
+        })
+    }
 
     func tell(_ text: String = "", error: Bool = false) {
         message = text
@@ -60,7 +84,7 @@ import UniformTypeIdentifiers
                 Picker("Library", selection: $ui.equipment) {
                     Text("Scenes").tag(false)
                     Text("Equipment profiles").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 295).disabled(focused)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(focused)
                 Spacer()
                 if !director.persists {
                     Label("Demo · changes are temporary", systemImage: "info.circle").foregroundStyle(.secondary)
@@ -86,7 +110,7 @@ import UniformTypeIdentifiers
                         .accessibilityHidden(focused).disabled(focused)
                     if let review = ui.review {
                         reviewPane(review)
-                    } else if let draft = Binding($ui.editing) {
+                    } else if let draft = ui.editorBinding {
                         editor(draft)
                     }
                 }
@@ -132,7 +156,10 @@ import UniformTypeIdentifiers
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Button { ui.attempt { ui.editing = try director.captureScene() } } label: {
-                    Label("New scene from setup", systemImage: "plus").frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus").accessibilityHidden(true)
+                        Text("New scene from setup")
+                    }.frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(locked || library.problem != nil)
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -151,8 +178,8 @@ import UniformTypeIdentifiers
                     }
                 }.listStyle(.sidebar).scrollContentBackground(.hidden)
                     .accessibilityLabel("Saved scenes")
-                HStack {
-                    Button("Import…") { importFile() }
+                HStack(spacing: 8) {
+                    Button(action: importFile) { Text("Import…").frame(maxWidth: .infinity) }
                     Menu("Copy from slot") {
                         ForEach(Slot.allCases) { slot in
                             Button("\(slot.rawValue) · \(director.sets[slot].name)") {
@@ -160,14 +187,15 @@ import UniformTypeIdentifiers
                                 ui.editing = SceneDraft(director.sets[slot])
                             }
                         }
-                    }
+                    }.fixedSize()
                 }.disabled(locked || library.problem != nil)
             }.frame(width: 232)
             Divider()
             if let scene = selected {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack {
+                    HStack(alignment: .top) {
                         Text(scene.recipe.name).font(.title2.bold()).lineLimit(2).help(scene.recipe.name)
+                            .frame(minHeight: 24)
                         Spacer()
                         Menu("Manage") {
                             Button("Rename…") { ui.newName = scene.recipe.name; ui.renaming = true }
@@ -189,23 +217,29 @@ import UniformTypeIdentifiers
                         ui.review = director.review(draft.recipe, includesGrade: draft.includesGrade)
                     }.id("\(scene.id)-\(ui.revision)")
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            } else if library.problem != nil {
-                ContentUnavailableView("Scene library unavailable", systemImage: "exclamationmark.triangle")
-            } else if library.scenes.isEmpty {
-                ContentUnavailableView("Save your first scene", systemImage: "rectangle.stack.badge.plus",
-                    description: Text("Choose New scene from setup to save camera settings, lights or a look. You can also import a scene or copy a quick set."))
-            } else if matches.isEmpty {
-                ContentUnavailableView {
-                    Label("No matching scenes", systemImage: "magnifyingglass")
-                } description: {
-                    Text("Try a different scene name.")
-                } actions: {
-                    Button("Clear search") { ui.search = "" }
-                }
             } else {
-                ContentUnavailableView("Choose a scene", systemImage: "rectangle.stack",
-                    description: Text("Select a scene to see its settings and review changes before applying them."))
+                emptyDetail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    @ViewBuilder private var emptyDetail: some View {
+        if library.problem != nil {
+            ContentUnavailableView("Scene library unavailable", systemImage: "exclamationmark.triangle")
+        } else if library.scenes.isEmpty {
+            ContentUnavailableView("Save your first scene", systemImage: "rectangle.stack.badge.plus",
+                description: Text("Choose New scene from setup to save camera settings, lights or a look. You can also import a scene or copy a quick set."))
+        } else if matches.isEmpty {
+            ContentUnavailableView {
+                Label("No matching scenes", systemImage: "magnifyingglass")
+            } description: {
+                Text("Try a different scene name.")
+            } actions: {
+                Button("Clear search") { ui.search = "" }
+            }
+        } else {
+            ContentUnavailableView("Choose a scene", systemImage: "rectangle.stack",
+                description: Text("Select a scene to see its settings and review changes before applying them."))
         }
     }
 
@@ -233,7 +267,7 @@ import UniformTypeIdentifiers
                 Spacer()
                 if draft.wrappedValue.empty { Text("Select a setting to save.").foregroundStyle(.secondary) }
                 Button(draft.wrappedValue.id == nil ? "Save scene" : "Update scene") {
-                    let item = draft.wrappedValue
+                    guard let item = ui.editing else { return }
                     ui.attempt {
                         ui.choose(try library.save(id: item.id, recipe: item.recipe, includesGrade: item.includesGrade,
                                                    picture: item.keepPicture ? item.picture : nil))
@@ -249,7 +283,7 @@ import UniformTypeIdentifiers
         return VStack(alignment: .leading, spacing: 12) {
             Text(restore ? "Restore confirmed changes" : "Review “\(review.recipe.name)”").font(.title2.bold())
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 7) {
                     Text(restore ? "Only previously observed values are available for restore." :
                          "Review the current readings and requested values. Changes run in order and can stop partway through.")
                         .foregroundStyle(.secondary)
@@ -259,9 +293,25 @@ import UniformTypeIdentifiers
                     ForEach(review.warnings, id: \.self) { warning in
                         Label { Text(warning) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     }
-                    ForEach(review.changes, id: \.self) { change in
-                        Divider()
-                        Text(change).monospacedDigit().textSelection(.enabled)
+                    if !review.changes.isEmpty {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                            GridRow {
+                                Text("Setting")
+                                Text("Current")
+                                Text("Requested")
+                            }.font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(review.changes.indices, id: \.self) { index in
+                                let change = review.changes[index]
+                                Divider().gridCellUnsizedAxes(.horizontal)
+                                GridRow(alignment: .firstTextBaseline) {
+                                    Text(change.setting).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(change.current).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(change.requested).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel("\(change.setting), current \(change.current), requested \(change.requested)")
+                            }
+                        }.monospacedDigit().textSelection(.enabled)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

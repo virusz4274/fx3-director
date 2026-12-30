@@ -9,6 +9,11 @@ struct SceneLook: Equatable {
 /// Recompute the reviewed inputs before executing. A new connection or
 /// changed reading invalidates the review, even when the label looks identical.
 struct SceneReview: Equatable {
+    struct Change: Equatable {
+        let setting: String
+        let current: String
+        let requested: String
+    }
     let recipe: Recipe
     let includesGrade: Bool
     let recoveryID: UUID?
@@ -18,7 +23,7 @@ struct SceneReview: Equatable {
     let lights: LightBaseline
     let look: SceneLook?
     let obsReady: Bool
-    let changes: [String]
+    let changes: [Change]
     let warnings: [String]
     let problems: [String]
 }
@@ -98,7 +103,7 @@ extension Director {
     }
 
     func review(_ recipe: Recipe, includesGrade: Bool, recoveryID: UUID? = nil) -> SceneReview {
-        var changes = [String](), warnings = [String](), problems = [String]()
+        var changes = [SceneReview.Change](), warnings = [String](), problems = [String]()
         if recipe.camera.isEmpty, let problem = lighting.profileProblem { problems.append(problem) }
         if editsLocked || busy != nil || takeSince != nil || (persists && camera.demo) ||
             (!recipe.sceneLights.isEmpty && !lighting.canEditProfiles && lighting.profileProblem == nil) {
@@ -123,7 +128,7 @@ extension Director {
                 }
                 for key in Setting.allCases.map(\.rawValue) + ["compensation"] {
                     guard let target = targets[key] else { continue }
-                    changes.append("\(sceneSettingTitle(key))   \(sceneReading(key)) → \(target)")
+                    changes.append(.init(setting: sceneSettingTitle(key), current: sceneReading(key), requested: target))
                 }
             } catch { problems.append(error.localizedDescription) }
         }
@@ -137,7 +142,8 @@ extension Director {
             do {
                 let endpoint = try selected.endpoint(for: light.role)
                 try endpoint.validate(light.change)
-                changes.append("\(light.role.capitalized) · \(lighting.name(for: endpoint))   \(endpoint.reading.summary) → \(light.change.summary)")
+                changes.append(.init(setting: "\(light.role.capitalized) · \(lighting.name(for: endpoint))",
+                                     current: endpoint.reading.summary, requested: light.change.summary))
             } catch {
                 let reason = "\(light.role.capitalized) — \(error.localizedDescription)"
                 if light.required { problems.append(reason) }
@@ -150,7 +156,8 @@ extension Director {
         }
         if includesGrade {
             let correction = (recipe.adjust ?? Adjust.none) == Adjust.none ? "no corrections" : "with corrections"
-            changes.append("Look   \(frames.grade.rawValue) → \(recipe.grade.rawValue) · \(correction)")
+            changes.append(.init(setting: "Look", current: frames.grade.rawValue,
+                                 requested: "\(recipe.grade.rawValue) · \(correction)"))
             if obs.isReady { warnings.append("The look also updates the connected OBS output.") }
         }
         if changes.isEmpty && problems.isEmpty { problems.append("Select at least one available setting.") }

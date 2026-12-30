@@ -47,14 +47,14 @@ import SwiftUI
                 profileList.frame(width: 232)
                 Divider()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text(profile.name).font(.title2.bold()).textSelection(.enabled)
                         cameraPanel
                         Divider()
-                        Label("Light assignments", systemImage: "lightbulb").font(.headline)
+                        sectionHeading("Light assignments", symbol: "lightbulb")
                         Text("Connect lamps in Lights, then assign their roles here. Moving a light to another role clears its AI permission.")
                             .font(.callout).foregroundStyle(.secondary)
-                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
                             ForEach(StudioLighting.roles, id: \.self) { role in roleRow(role) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -73,13 +73,14 @@ import SwiftUI
 
     private var profileList: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Profiles").font(.headline)
+            Text("Profiles").font(.title2.bold())
             ScrollView {
                 ForEach(lighting.profiles) { item in
                     HStack {
                         Button { submit(.select(item.id)) } label: {
                             HStack {
                                 Image(systemName: item.id == profile.id ? "checkmark.circle.fill" : "circle")
+                                    .frame(width: 16)
                                     .foregroundStyle(item.id == profile.id ? Color.accentColor : .secondary)
                                 Text(item.name).lineLimit(2).multilineTextAlignment(.leading)
                                     .fontWeight(item.id == profile.id ? .semibold : .regular)
@@ -110,6 +111,7 @@ import SwiftUI
                 }
                 HStack {
                     Button("Cancel") { editor.operation = nil; editor.problem = nil }
+                    Spacer()
                     Button("Save") {
                         switch operation {
                         case .create: submit(.create(editor.name, camera: editor.includeCamera ? pin : nil))
@@ -121,11 +123,11 @@ import SwiftUI
                                   editor.includeCamera && (pin == nil || pin != editor.preferredCamera))
                 }
             } else {
-                HStack {
-                    Button("New") { begin(.create) }
-                    Button("Duplicate") { begin(.duplicate) }
-                    Button("Rename") { begin(.rename) }
-                }.controlSize(.small)
+                HStack(spacing: 8) {
+                    Button { begin(.create) } label: { Text("New").frame(maxWidth: .infinity) }
+                    Button("Duplicate") { begin(.duplicate) }.fixedSize()
+                    Button("Rename") { begin(.rename) }.fixedSize()
+                }
             }
         }
     }
@@ -146,9 +148,14 @@ import SwiftUI
         } catch { editor.problem = error.localizedDescription }
     }
 
+    private func sectionHeading(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label { Text(title) } icon: { Image(systemName: symbol).frame(width: 18) }
+            .font(.headline)
+    }
+
     private var cameraPanel: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("Camera", systemImage: "camera").font(.headline)
+            sectionHeading("Camera", symbol: "camera")
             if let expected = profile.camera {
                 let source = CameraSource.allCases.first { $0.id == expected.sourceID }?.rawValue ?? expected.sourceID
                 if pin?.sourceID != expected.sourceID {
@@ -176,9 +183,10 @@ import SwiftUI
     private func roleRow(_ role: String) -> some View {
         let assignment = lighting.bindings[role]
         let endpoint = try? lighting.baseline.endpoint(for: role)
+        let value = endpoint.map(lighting.name) ?? (assignment == nil ? "Unassigned" : "Unavailable")
         return GridRow {
             Text(role.capitalized)
-            Menu(endpoint.map(lighting.name) ?? (assignment == nil ? "Unassigned" : "Unavailable")) {
+            Menu {
                 ForEach(lighting.endpoints) { light in
                     let from = lighting.role(for: light.id)
                     let suffix = from.map { $0 == role ? "" : " · Move from \($0.capitalized)" } ?? ""
@@ -189,11 +197,18 @@ import SwiftUI
                     Divider()
                     Button("Remove assignment") { lighting.unbind(role) }
                 }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(value).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true)
+                }.frame(width: 184)
             }
+            .menuStyle(.button).buttonStyle(.bordered).menuIndicator(.hidden)
             .disabled(assignment == nil && lighting.endpoints.isEmpty)
-            .frame(maxWidth: .infinity)
+            .help(value)
             .accessibilityLabel("\(role.capitalized) light")
-            .accessibilityValue(endpoint.map(lighting.name) ?? (assignment == nil ? "Unassigned" : "Unavailable"))
+            .accessibilityValue(value)
             if assignment?.allowsAI == true { Text("AI allowed").font(.caption) }
         }
     }

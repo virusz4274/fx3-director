@@ -1,7 +1,31 @@
 import Foundation
 import StudioCore
+import SwiftUI
 import Testing
 @testable import FX3Director
+
+@Test @MainActor func closingSceneEditorIgnoresLateFieldCommits() throws {
+    let library = LibraryState()
+    library.editing = SceneDraft(Recipe.day[0])
+    let first = try #require(library.editorBinding)
+    first.wrappedValue.name = "Morning"
+    #expect(library.editing?.name == "Morning")
+    let field = try #require(library.editorBinding)
+    library.editing = nil
+    #expect(field.wrappedValue.name == "Morning")
+    field.wrappedValue.name = "Cancelled"
+    #expect(library.editing == nil)
+
+    library.editing = SceneDraft(Recipe.night[0])
+    let next = try #require(library.editorBinding)
+    next.wrappedValue.name = "Evening"
+    field.wrappedValue.name = "Late write"
+    #expect(library.editing?.name == "Evening")
+    let scene = NamedScene(id: UUID(), recipe: next.wrappedValue.recipe, includesGrade: true)
+    library.choose(scene)
+    next.wrappedValue.name = "Already saved"
+    #expect(library.selected == scene.id && library.editing == nil)
+}
 
 /// Both lamps present the same display name. Only role bindings may select them.
 @MainActor private final class SceneLamp: LightSession {
@@ -86,6 +110,10 @@ import Testing
         back.connected = true
         let preview = d.review(reopened.recipe, includesGrade: true)
         try #require(preview.problems.isEmpty && !preview.warnings.isEmpty)
+        let iso = try #require(preview.changes.first { $0.setting == "ISO" })
+        #expect(iso.current == "400" && iso.requested == "Auto")
+        let light = try #require(preview.changes.first { $0.setting.hasPrefix("Key · ") })
+        #expect(light.current == beforeKey.summary && light.requested == originalKey.summary)
         let report = try await d.applyScene(preview)
         #expect(report.contains { $0.contains("fill") })
         #expect(d.camera.value(.iso) == "Auto" && d.frames.grade == .film)
