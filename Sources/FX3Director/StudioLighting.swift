@@ -112,9 +112,14 @@ import StudioCore
         saveBindings(bindings.filter { $0.key != role })
     }
 
+    // Keep revocation available during a job. Enabling a role still requires an unlocked profile.
+    func canToggleAI(for role: String) -> Bool {
+        guard !closed, profileProblem == nil, let binding = bindings[role] else { return false }
+        return binding.allowsAI || canEditProfiles
+    }
+
     func allowAI(_ enabled: Bool, for role: String) {
-        // Revocation is allowed even while a scene is underway.
-        guard canEditProfiles || (!enabled && profileProblem == nil), bindings[role] != nil else { return }
+        guard canToggleAI(for: role), bindings[role]?.allowsAI != enabled else { return }
         var next = bindings
         next[role]?.allowsAI = enabled
         saveBindings(next)

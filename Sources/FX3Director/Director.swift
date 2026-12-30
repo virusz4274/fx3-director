@@ -26,13 +26,14 @@ struct Look: Decodable {
 struct Step: Decodable { var say: String, task: String, ready: Bool, grade: String, changes: [Look.Change], lights: [ProposedLight] }
 struct DriftAdvice: Decodable { var note: String, physical: [String] }
 struct Review: Decodable { var keep: Bool; var note: String; var fixes: [String] }
-struct Note: Identifiable { enum Kind { case director, you, change, problem }; let id = UUID(); var kind: Kind; var text: String }
+struct Note: Identifiable { enum Kind { case director, you, change, problem, take }; let id = UUID(); var kind: Kind; var text: String }
 
 @MainActor final class Director: ObservableObject {
     @Published var brief = ""
     @Published var script: Script? { didSet { save() } }
     @Published var shotIndex = 0
     @Published var notes: [Note] = []
+    @Published var takeFeedback: (note: Note, route: RecordingRoute)?
     @Published var busy: String?
     @Published var countdown: Int?
     @Published var speak = true

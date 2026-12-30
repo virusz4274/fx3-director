@@ -2,6 +2,10 @@ import AppKit
 import StudioCore
 
 extension Director {
+    static let countdownSeconds = 5
+    static let extraShotSeconds = 2
+    var timedShotDuration: Double { shot?.duration ?? 15 }
+
     private var cardStopMessage: String {
         camera.demo ? "Demo ended. No video was saved."
             : "Camera timer stopped. Check the clip and sound on the card."
@@ -22,6 +26,67 @@ extension Director {
 
     private var selectedRoute: RecordingRoute? {
         canStartTake ? observed(targetsOBS ? .obs : .card) : nil
+    }
+
+    /// Keep the outcome visible through a review or a continuous OBS recording.
+    /// History only describes what happened. Live state belongs to the recorder.
+    private func showOutcome(_ text: String, on route: RecordingRoute) {
+        let note = Note(kind: .take, text: text)
+        notes.append(note)
+        takeFeedback = (note, route)
+    }
+
+    var currentTakeNote: Note? {
+        guard let feedback = takeFeedback, !uncertain,
+              observed(feedback.route.destination) == feedback.route else { return nil }
+        return feedback.note
+    }
+
+    var activityNote: Note? {
+        if let last = notes.last, last.kind == .problem { return last }
+        if let result = currentTakeNote { return result }
+        guard busy == nil, !isRecording, let last = notes.last,
+              last.kind != .take, last.kind != .you else { return nil }
+        return last
+    }
+
+    func reportTakeResult(_ take: TakeCoordinator) {
+        let result = take.record
+        guard let current = observed(result.destination), take.route.sameRecorder(as: current) else {
+            say(.problem, TakeCoordinator.Failure.uncertain.localizedDescription)
+            return
+        }
+        switch result.outcome {
+        case .marked:
+            guard let offset = result.offset, current.since != nil,
+                  take.route.since == nil || take.route.since == current.since else { return }
+            showOutcome("Timed section marked in OBS at \(offset)s.", on: current)
+        case .stopped, .cancelled:
+            if result.destination == .card, current.since == nil {
+                showOutcome(cardStopMessage, on: current)
+            }
+        case .interrupted:
+            if current.since != nil {
+                say(.problem, TakeCoordinator.Failure.interrupted.localizedDescription)
+            } else if result.destination == .card {
+                showOutcome(camera.demo ? cardStopMessage : "Take ended on the camera. Check the clip and sound on the card.", on: current)
+            } else {
+                showOutcome("OBS recording ended. Check the file in OBS.", on: current)
+            }
+        default: break
+        }
+    }
+
+    /// Observing the original recorder go idle is different from losing its
+    /// connection or seeing a replacement take. Never send Stop on this path.
+    private func stillRecording(_ take: TakeCoordinator) -> Bool {
+        let current = observed(take.route.destination)
+        guard !take.stillRecording(current) else { return true }
+        var finished = take
+        _ = try? finished.requestStop(current, at: Date())
+        reportTakeResult(finished)
+        log(finished.record)
+        return false
     }
 
     private func log(_ record: TakeRecord) {
@@ -72,6 +137,7 @@ extension Director {
                 }
                 try take.confirmStop(observed(destination), at: Date(), path: path, cancelled: cancelled)
             }
+            reportTakeResult(take)
             log(take.record)
             return take.record
         } catch {
@@ -84,6 +150,7 @@ extension Director {
     func cleanupTimedTake() async {
         guard let take = runningTake else { return }
         runningTake = nil
+        guard stillRecording(take) else { return }
         do { _ = try await Task { try await self.end(take, cancelled: true) }.value }
         catch { say(.problem, error.localizedDescription) }
     }
@@ -92,9 +159,10 @@ extension Director {
         guard let route = selectedRoute else { say(.problem, "Check the recording destination."); return }
         let plan = TakeCoordinator(route: route, owner: directed ? .directed : .timed,
                                    shotID: shot?.id, title: shot?.title ?? "Take")
-        let length = (shot?.duration ?? 15) + 2
+        let length = timedShotDuration + Double(Self.extraShotSeconds)
         guard (3...602).contains(length) else { say(.problem, "Check the shot duration."); return }
         start("Setting up the shot") { [self] in
+            takeFeedback = nil
             // A continuous OBS recording can receive a timed marker without
             // running an automatic setup over a live recording.
             if directed && route.since == nil {
@@ -108,7 +176,7 @@ extension Director {
                 guard ready else { throw CameraError("Check the suggested fixes before recording.") }
                 try await voice.finish()
             }
-            for n in stride(from: 5, to: 0, by: -1) {
+            for n in stride(from: Self.countdownSeconds, to: 0, by: -1) {
                 countdown = n
                 if persists && !obs.active { NSSound(named: "Tink")?.play() }
                 try await Task.sleep(for: .seconds(1))
@@ -122,8 +190,14 @@ extension Director {
             let preview = frames.stamp?.source
             var samples: [CGImage] = []
             for interval in [0.2, 0.5, 0.8, 1.0] {
-                try await Task.sleep(until: began.advanced(by: .seconds(length * interval)), clock: .continuous)
-                guard take.stillRecording(observed(route.destination)) else { throw TakeCoordinator.Failure.interrupted }
+                // Check published state between samples so a body stop during
+                // a long take is noticed without asking the device to poll more.
+                let sampleTime = began.advanced(by: .seconds(length * interval))
+                repeat {
+                    let next = min(sampleTime, ContinuousClock.now.advanced(by: .milliseconds(500)))
+                    try await Task.sleep(until: next, clock: .continuous)
+                    guard stillRecording(take) else { runningTake = nil; return }
+                } while ContinuousClock.now < sampleTime
                 if directed, interval < 1, let stamp = frames.stamp, stamp.source == preview,
                    stamp.captured >= began, let image = frames.graded { samples.append(image) }
             }
@@ -132,9 +206,6 @@ extension Director {
             var record = try await end(take)
             if persists && !obs.active { NSSound(named: "Glass")?.play() }
             if let id = record.shotID, shot?.id == id, !camera.demo || !persists { script?.shots[shotIndex].takes += 1 }
-            say(.change, route.destination == .card
-                ? cardStopMessage
-                : "Take marked at \(record.offset ?? 0)s. OBS is still recording.")
             try Task.checkCancellation()
             guard directed, !samples.isEmpty, camera.sessionID == route.camera else { return }
             busy = "Reviewing the take"
@@ -183,14 +254,20 @@ extension Director {
                         // cleanup or timer can reach this path.
                         recorderBusy = true
                         defer { recorderBusy = false }
-                        if destination == .card { try await camera.stopRecording(); path = nil }
-                        else { path = try await obs.stopRecording() }
+                        if destination == .card {
+                            try await camera.stopRecording()
+                            guard let stopped = observed(.card), current.sameRecorder(as: stopped), stopped.since == nil
+                            else { throw TakeCoordinator.Failure.uncertain }
+                            showOutcome(cardStopMessage, on: stopped)
+                            path = nil
+                        } else { path = try await obs.stopRecording() }
                     }
-                    if destination == .card {
-                        say(.change, cardStopMessage)
-                    } else if let path {
-                        say(.change, "Saved \((path as NSString).lastPathComponent)")
-                        if cleaner.auto && !obs.format.isPublic { cleaner.add([URL(fileURLWithPath: path)]) }
+                    if destination == .obs {
+                        guard let stopped = observed(.obs), current.sameRecorder(as: stopped), stopped.since == nil
+                        else { throw TakeCoordinator.Failure.uncertain }
+                        let message = path.map { "Saved \(($0 as NSString).lastPathComponent)" }
+                        showOutcome(message ?? "OBS recording ended. Check the file in OBS.", on: stopped)
+                        if let path, cleaner.auto && !obs.format.isPublic { cleaner.add([URL(fileURLWithPath: path)]) }
                     }
                 } catch { say(.problem, error.localizedDescription) }
             }
@@ -199,6 +276,7 @@ extension Director {
         guard let route = selectedRoute else { say(.problem, "Check the selected recording destination."); return }
         let plan = TakeCoordinator(route: route, owner: .manual, shotID: shot?.id, title: shot?.title ?? "Take")
         start("Starting") { [self] in
+            takeFeedback = nil
             if route.destination == .obs, obs.format == .call, !Voice.onHeadphones {
                 say(.problem, "Use headphones to keep the caller’s voice out of your microphone.")
             }
@@ -219,12 +297,8 @@ extension Director {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard let self, manualTake?.record.id == take.record.id else { return }
-                let current = observed(take.route.destination)
-                guard !take.stillRecording(current) else { continue }
+                guard !stillRecording(take) else { continue }
                 manualTake = nil
-                var finished = take
-                _ = try? finished.requestStop(current, at: Date())
-                log(finished.record)
                 return
             }
         }

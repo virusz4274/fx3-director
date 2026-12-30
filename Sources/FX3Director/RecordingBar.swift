@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A stream, a countdown and a recording are separate events. Mirror the
 /// stop priority in Director.toggleRecord(), even for a body-started take.
-struct RecordingBarState {
+struct RecordingBarState: Equatable {
     enum Destination { case card, simulation, obs }
     let destination: Destination
     let stopping: Bool
@@ -14,12 +14,16 @@ struct RecordingBarState {
     let obsSeconds: Int?
     let live: Bool
     let unknown: Bool
+    private let recorderID: UUID
+    private let recordingSince: Date?
 
     @MainActor init(_ director: Director) {
         let camera = director.camera, obs = director.obs
         stopping = camera.recording || obs.recording
         let useOBS = !camera.recording && (obs.recording || director.targetsOBS)
         destination = useOBS ? .obs : camera.demo ? .simulation : .card
+        recorderID = useOBS ? obs.sessionID : camera.sessionID
+        recordingSince = useOBS ? obs.recordingSince : camera.recordingSince
 
         let available = !director.recorderBusy && !obs.commandInFlight && !camera.busy
         canTime = director.busy == nil && director.countdown == nil && director.canStartTake
@@ -52,9 +56,71 @@ struct RecordingBarState {
 
     var timedAction: String { destination == .obs && stopping ? "Mark timed section" : "Timed take" }
 
+    /// A menu can stay open across recorder or take changes. Recheck the same
+    /// action against the same session before accepting either input method.
+    @MainActor func perform(on director: Director, timed: Bool) {
+        let current = RecordingBarState(director)
+        guard current.destination == destination, current.stopping == stopping,
+              current.recorderID == recorderID, current.recordingSince == recordingSince else { return }
+        if timed {
+            guard canTime, current.canTime else { return }
+            director.runShot(directed: false)
+        } else {
+            guard canRecord, current.canRecord else { return }
+            director.toggleRecord()
+        }
+    }
+
+    @MainActor func timedHelp(for director: Director) -> String {
+        let duration = director.timedShotDuration
+        let extra = Director.extraShotSeconds
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...1))
+        let timing = "\(Director.countdownSeconds)-second countdown, then \(duration.formatted(format)) seconds for the shot plus \(extra) extra seconds (\((duration + Double(extra)).formatted(format)) seconds total). Runs without AI."
+        switch destination {
+        case .obs: return timing + " OBS keeps recording until you stop it."
+        case .simulation: return timing + " No video is saved."
+        case .card: return timing + " The camera stops automatically."
+        }
+    }
+
     static func timecode(_ seconds: Int) -> String {
         let time = max(0, seconds)
         return String(format: "%02ld:%02ld:%02ld", time / 3600, time / 60 % 60, time % 60)
+    }
+}
+
+private struct RecordingBarKey: FocusedValueKey {
+    typealias Value = RecordingBarState
+}
+
+private extension FocusedValues {
+    var recordingBar: RecordingBarState? {
+        get { self[RecordingBarKey.self] }
+        set { self[RecordingBarKey.self] = newValue }
+    }
+}
+
+/// One set of shortcuts for the foreground studio, independent of bar width.
+struct RecordingCommands: Commands {
+    @FocusedValue(\.recordingBar) private var state
+    @FocusedObject private var director: Director?
+
+    var body: some Commands {
+        CommandMenu("Recording") {
+            Button(state?.action ?? "Record") { invoke(timed: false) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(state?.canRecord != true)
+            Button(state?.timedAction ?? "Timed take") { invoke(timed: true) }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(state?.canTime != true)
+        }
+    }
+
+    @MainActor private func invoke(timed: Bool) {
+        guard let director, let window = NSApp.keyWindow, window.isMainWindow,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        state?.perform(on: director, timed: timed)
     }
 }
 
@@ -62,6 +128,7 @@ struct RecordingBarState {
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
     @ObservedObject var obs: OBS
+    let allowShortcuts: Bool
     let showOutput: () -> Void
 
     var body: some View {
@@ -72,6 +139,8 @@ struct RecordingBarState {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
+        .focusedSceneObject(director)
+        .focusedSceneValue(\.recordingBar, allowShortcuts ? state : nil)
     }
 
     private func row(_ state: RecordingBarState, compact: Bool) -> some View {
@@ -85,12 +154,11 @@ struct RecordingBarState {
             clocks(state, compact: compact).fixedSize()
             Spacer(minLength: 0)
             let timed = Button {
-                let current = RecordingBarState(director)
-                guard current.canTime, current.destination == state.destination, current.stopping == state.stopping else { return }
-                director.runShot(directed: false)
+                state.perform(on: director, timed: true)
             } label: { Label(state.timedAction, systemImage: "timer") }
                 .disabled(!state.canTime)
-                .help(timedHelp(state))
+                .help(state.timedHelp(for: director))
+                .accessibilityHint(state.timedHelp(for: director))
             if compact && state.destination == .obs && state.stopping {
                 timed.labelStyle(.iconOnly)
             } else {
@@ -149,9 +217,7 @@ struct RecordingBarState {
 
     @ViewBuilder private func recordButton(_ state: RecordingBarState) -> some View {
         let button = Button {
-            let current = RecordingBarState(director)
-            guard current.canRecord, current.destination == state.destination, current.stopping == state.stopping else { return }
-            director.toggleRecord()
+            state.perform(on: director, timed: false)
         } label: {
             Label(state.action, systemImage: state.stopping ? "stop.fill" : "circle.fill")
                 .fontWeight(.semibold).frame(minWidth: 112)
@@ -184,16 +250,6 @@ struct RecordingBarState {
         case .simulation: return "Demo takes are simulated. No video is saved."
         case .card: return state.stopping ? "Stop recording on the camera." : "Record to the camera’s memory card."
         case .obs: return state.stopping ? "Stop the OBS recording only." : "Check the selected scene and inputs in OBS before recording."
-        }
-    }
-
-    private func timedHelp(_ state: RecordingBarState) -> String {
-        let seconds = String(format: "%.0f", (director.shot?.duration ?? 15) + 2)
-        let timing = "5-second countdown, then \(seconds) seconds without AI."
-        switch state.destination {
-        case .obs: return timing + " OBS keeps recording until you stop it."
-        case .simulation: return timing + " No video is saved."
-        case .card: return timing + " The camera stops automatically."
         }
     }
 }

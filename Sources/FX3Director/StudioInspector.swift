@@ -5,6 +5,8 @@ struct StudioInspector: View {
     @ObservedObject var camera: Camera
     @ObservedObject var obs: OBS
     @ObservedObject var ui: UIState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +25,7 @@ struct StudioInspector: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.78))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency || contrast == .increased ? 1 : 0.78))
     }
 
     private var content: some View {
@@ -32,7 +34,8 @@ struct StudioInspector: View {
             case .studio:
                 studio
             case .lights:
-                StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil)
+                StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil,
+                                address: $ui.wledAddress)
             case .director:
                 DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui)
             case .output:
@@ -88,13 +91,13 @@ struct StudioInspector: View {
                     .foregroundStyle(Color.primary.opacity(0.76))
             } else {
                 Text(obs.isReady ? "Verify the scene, input and sound in OBS before recording." :
-                    "Setup opens OBS, selects the Director profile and scenes, and may start the virtual camera.")
+                    "Setup may enable remote control in OBS and leave it on. It opens OBS, selects the Director profile and scenes, and may start the virtual camera.")
                     .foregroundStyle(Color.primary.opacity(0.76))
                 if !obs.isReady && camera.prefersOBS {
                     Text("With \(camera.source.rawValue), connecting OBS switches recording to OBS.")
                         .font(.callout)
                 }
-                OBSRow(d: d, obs: obs, ui: ui)
+                OBSRow(d: d, obs: obs)
             }
         }
         Divider()
@@ -226,10 +229,14 @@ private struct DirectionTools: View {
     }
 }
 
+private final class StreamDialog: ObservableObject {
+    @Published var choice: OBS.StreamConfirmation?
+}
+
 struct OBSRow: View {
     @ObservedObject var d: Director
     @ObservedObject var obs: OBS
-    @ObservedObject var ui: UIState
+    @StateObject private var dialog = StreamDialog()
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("Format", selection: Binding(get: { obs.format }, set: { d.choose($0) })) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }
@@ -243,19 +250,27 @@ struct OBSRow: View {
                         Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
                     }
                     if obs.format == .live || obs.streaming {
-                        Button(obs.streaming ? "End stream" : "Go live") { ui.confirmLive = true }
-                            .disabled(d.busy != nil || obs.commandInFlight || (!obs.streaming && d.editsLocked))
+                        let choice = obs.streamConfirmation
+                        Button(obs.streaming ? "End stream" : "Go live") { dialog.choice = choice }
+                            .disabled(choice == nil || d.busy != nil || obs.commandInFlight || (!obs.streaming && d.editsLocked))
                     }
                 }.font(.callout)
                 if !obs.active && obs.format == .live {
                     Button("Set up inputs") { d.connectOBS() }.disabled(d.busy != nil || d.editsLocked)
                 }
                 Meters(s: obs.sound, call: obs.format == .call)
-                .confirmationDialog(obs.streaming ? "End the live stream?" : "Go live now? People will be able to see and hear you.", isPresented: $ui.confirmLive) {
-                    Button(obs.streaming ? "End stream" : "Go live") {
-                        let end = obs.streaming
-                        d.start(end ? "Ending stream" : "Going live") {
-                            if end { try await obs.stopStream() } else { try await obs.startStream() }
+                .confirmationDialog(
+                    dialog.choice?.ending == true ? "End the live stream?" : "Go live now? People will be able to see and hear you.",
+                    isPresented: Binding(get: { dialog.choice != nil }, set: { if !$0 { dialog.choice = nil } }),
+                    titleVisibility: .visible, presenting: dialog.choice
+                ) { choice in
+                    Button(choice.ending ? "End stream" : "Go live") {
+                        guard d.busy == nil, choice.ending || !d.editsLocked else {
+                            d.say(.problem, "Controls are locked. Check OBS and confirm the stream action again.")
+                            return
+                        }
+                        d.start(choice.ending ? "Ending stream" : "Going live") {
+                            try await obs.confirmStream(choice)
                         }
                     }
                 }

@@ -38,13 +38,28 @@ enum Format: String, CaseIterable, Identifiable {
     @Published var state: State = .off
     private(set) var sessionID = UUID()
     var recordingSince: Date?
-    @Published var recordingUnknown = false
-    @Published var recording = false {
-        didSet { if recording != oldValue { recordingSince = recording ? Date() : nil } }
+    @Published var recordingUnknown = false {
+        didSet { if recordingUnknown != oldValue { streamRevision &+= 1 } }
     }
-    @Published var streaming = false
+    @Published var recording = false {
+        didSet {
+            if recording != oldValue {
+                recordingSince = recording ? Date() : nil
+                streamRevision &+= 1
+            }
+        }
+    }
+    @Published var streaming = false {
+        didSet { if streaming != oldValue { streamRevision &+= 1 } }
+    }
+    // Unlike statusRevision, this survives ordinary polling. A stopped and
+    // restarted stream must not inherit the previous stream's confirmation.
+    var streamRevision: UInt64 = 0
+    var streamMilliseconds: Int?
     @Published var seconds = 0
-    @Published var format: Format = .rant
+    @Published var format: Format = .rant {
+        didSet { if format != oldValue { streamRevision &+= 1 } }
+    }
     /// Set when the app didn't ask for a stop, e.g. OBS was closed mid-recording.
     var onLost: ((String) -> Void)?
 
@@ -178,14 +193,29 @@ enum Format: String, CaseIterable, Identifiable {
         if peaks.them > 0.003 { themLast = Date() }
         sound.levels = peaks; sound.at = Date(); peaks = (0, 0)
     }
+    var disconnectWarning: String? {
+        let activity: String
+        switch (recording, streaming) {
+        case (true, true): activity = "OBS last reported a recording and a live stream. Check both in OBS."
+        case (true, false): activity = "OBS last reported a recording. Check the recording in OBS."
+        case (false, true): activity = "OBS last reported a live stream. Check the stream in OBS."
+        case (false, false):
+            guard commandInFlight || recordingUnknown else { return nil }
+            activity = "Check recording and streaming in OBS."
+        }
+        let reason = commandInFlight ? "OBS disconnected before confirming the command." : "OBS disconnected."
+        return reason + " " + activity
+    }
+
     private func lost(_ s: URLSessionWebSocketTask) {
         guard s === socket else { return }
         statusRevision &+= 1
-        let was = active || commandInFlight
-        if was { recordingUnknown = true }
+        let warning = disconnectWarning
+        if warning != nil { recordingUnknown = true }
+        streamMilliseconds = nil
         socket = nil; poll?.cancel(); recording = false; streaming = false; state = .off
         waiting.values.forEach { $0.resume(throwing: CameraError("OBS disconnected.")) }; waiting = [:]
-        if was { onLost?("OBS closed or stopped answering while it was recording. Check OBS now.") }
+        if let warning { onLost?(warning) }
     }
     struct Refused: LocalizedError { let code: Int, text: String; var errorDescription: String? { text } }
     nonisolated private static func read(_ s: URLSessionWebSocketTask) async throws -> [String: Any] {

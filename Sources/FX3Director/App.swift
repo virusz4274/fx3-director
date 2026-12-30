@@ -5,7 +5,9 @@ import AVFoundation
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
     init() {
-        camera = Camera(frames: frames, simulatedOnly: StudioStorage.offline); hdmi = HDMI(frames: frames); director = Director(camera: camera, frames: frames, amaran: amaran)
+        camera = Camera(frames: frames, simulatedOnly: StudioStorage.offline)
+        hdmi = HDMI(camera: camera)
+        director = Director(camera: camera, frames: frames, amaran: amaran)
     }
 }
 
@@ -142,7 +144,10 @@ struct DirectorApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .windowToolbarStyle(.unified(showsTitle: false))
-        .commands { StudioCommands() }
+        .commands {
+            StudioCommands()
+            RecordingCommands()
+        }
         LEDLYDWindow(lighting: store.director.lighting)
     }
 }
@@ -158,7 +163,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     @Published var portrait = false
     @Published var prompter = true
     @Published var ask = ""
-    @Published var confirmLive = false
+    @Published var wledAddress = ""
     @Published var showLibrary = false
     @Published var inspector = true
     @Published var section: InspectorSection = CommandLine.arguments.contains("--demo") ? .lights : .studio
@@ -203,10 +208,18 @@ struct RootView: View {
                 ExposureStrip(camera: camera, director: director, ui: ui)
                 Divider()
             }
-            RecordingBar(camera: camera, director: director, obs: obs) { ui.show(.output) }
+            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary) {
+                ui.show(.output)
+            }
         }
         .frame(minWidth: 555, minHeight: 480)
         .focusedSceneObject(ui)
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
+            .receive(on: RunLoop.main)) { notification in
+                if let device = notification.object as? AVCaptureDevice {
+                    hdmi.disconnected(device.uniqueID)
+                }
+            }
         .inspector(isPresented: $ui.inspector) {
             StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
                 .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
@@ -285,31 +298,28 @@ struct RootView: View {
     }
 
     private var monitorMenu: some View {
-        Menu {
-            Button("USB from " + camera.source.rawValue) {
-                hdmi.stop()
-                hdmi.error = nil
-                camera.wantsLiveView = true
-            }.disabled(hdmi.activeID == nil && !camera.supportsPreview)
+        let canSwitch = !camera.busy && !director.recorderBusy && !director.uncertain &&
+            !obs.active && !obs.commandInFlight && (director.busy == nil || director.runningTake != nil)
+        return Menu {
+            Button("USB from " + camera.source.rawValue) { hdmi.useUSB() }
+                .disabled(!canSwitch || (hdmi.activeID == nil && !camera.supportsPreview))
             if !camera.simulatedOnly {
                 ForEach(hdmi.devices, id: \.uniqueID) { device in
                     Button("HDMI · \(device.localizedName)") {
-                        camera.wantsLiveView = false
-                        Task {
-                            await hdmi.use(device, cameraReady: camera.isReady)
-                            if hdmi.activeID == nil { camera.wantsLiveView = true }
-                        }
-                    }
+                        Task { await hdmi.use(device) }
+                    }.disabled(!canSwitch)
                 }
                 Divider()
                 Button("Rescan inputs") { hdmi.rescan() }
+                if !canSwitch {
+                    Text("Wait for the current task or OBS output to finish before switching inputs.")
+                }
             }
         } label: {
             Label(hdmi.activeID == nil ? "Monitor · USB" : "Monitor · HDMI", systemImage: "display")
                 .labelStyle(.titleAndIcon)
         }
         .help("Choose a preview input independently of the recorder")
-        .disabled(camera.busy || director.isRecording || director.busy != nil)
     }
 }
 

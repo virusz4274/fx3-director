@@ -3,7 +3,6 @@ import SwiftUI
 
 @MainActor private final class LightSetup: ObservableObject {
     @Published var showing = false
-    @Published var address = ""
 }
 
 extension StudioLighting {
@@ -21,6 +20,7 @@ extension StudioLighting {
 @MainActor struct StudioLightsRow: View {
     @ObservedObject var lighting: StudioLighting
     var locked: Bool
+    @Binding var address: String
     @Environment(\.openWindow) private var openWindow
     @StateObject private var setup = LightSetup()
 
@@ -52,9 +52,15 @@ extension StudioLighting {
                     "Connect a light, then assign its role to include it in scenes.")
                     .foregroundStyle(Color.primary.opacity(0.76))
             }
-            if !endpoints.isEmpty, locked || lighting.isLocked() {
-                Label("Light adjustments are locked.", systemImage: "lock")
-                    .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+            if !endpoints.isEmpty {
+                if locked || lighting.isLocked() {
+                    Label("Light adjustments are locked.", systemImage: "lock")
+                        .font(.callout)
+                } else {
+                    Label(lighting.demo ? "Changes apply to simulated lights only." : "Changes apply to the lights immediately.",
+                          systemImage: "slider.horizontal.3")
+                        .font(.callout)
+                }
             }
             ForEach(endpoints) { endpoint in
                 Divider()
@@ -99,10 +105,11 @@ extension StudioLighting {
             Text("Use a private IPv4 address. Turn off outgoing sync, realtime input, playlists and effects. Reconnect after layout changes.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
-                TextField("Controller address", text: $setup.address)
+                TextField("Controller address", text: $address)
                 Button("Connect") {
-                    Task { await lighting.connectWLED(address: setup.address.trimmingCharacters(in: .whitespaces)) }
-                }.disabled(lighting.connecting || setup.address.isEmpty || locked)
+                    let target = address.trimmingCharacters(in: .whitespaces)
+                    Task { await lighting.connectWLED(address: target) }
+                }.disabled(lighting.connecting || address.trimmingCharacters(in: .whitespaces).isEmpty || locked)
             }
             ForEach(lighting.wled) { controller in
                 VStack(alignment: .leading) {
@@ -135,7 +142,7 @@ extension StudioLighting {
                 }
                 Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                roleMenu(endpoint, role: role).fixedSize().disabled(!lighting.canEditProfiles)
+                roleMenu(endpoint, role: role).fixedSize().disabled(locked || !lighting.canEditProfiles)
             }
             if let lamp, let reading = lamp.reading {
                 Label {
@@ -145,6 +152,7 @@ extension StudioLighting {
                         .foregroundStyle(lamp.phase == .ready ? Color.green : Color.secondary)
                 }.font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                 LEDLYDAdjustments(lamp: lamp, compact: true)
+                    .disabled(locked || lighting.isLocked())
                 if let error = lamp.error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.callout)
                 }
@@ -153,18 +161,20 @@ extension StudioLighting {
                 if let reason = endpoint.blocked {
                     Label(reason, systemImage: "lock").font(.callout)
                 } else {
-                    providerControls(endpoint)
+                    providerControls(endpoint).disabled(locked || lighting.isLocked())
                 }
             }
             if let role {
                 Toggle("Allow AI adjustments", isOn: Binding(
                     get: { lighting.bindings[role]?.allowsAI ?? false },
-                    set: { lighting.allowAI($0, for: role) }))
-                    .disabled(!lighting.canEditProfiles && lighting.bindings[role]?.allowsAI != true)
+                    set: { enabled in
+                        guard lighting.bindings[role]?.endpoint == endpoint.id else { return }
+                        lighting.allowAI(enabled, for: role)
+                    }))
+                    .disabled(!lighting.canToggleAI(for: role))
                     .font(.callout)
             }
         }
-        .disabled(locked || lighting.isLocked())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(name)
     }

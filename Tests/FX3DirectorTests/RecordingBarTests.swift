@@ -84,13 +84,45 @@ import Testing
     #expect(RecordingBarState.timecode(360000) == "100:00:00")
 }
 
+@Test @MainActor func timedHelpExplainsTheCountdownAndExtraSeconds() throws {
+    let d = makeRecordingDirector()
+    let standard = RecordingBarState(d).timedHelp(for: d)
+    #expect(standard.contains("5-second countdown"))
+    #expect(standard.contains("15 seconds for the shot plus 2 extra seconds"))
+    #expect(standard.contains("17 seconds total"))
+    let shot = try JSONDecoder().decode(Shot.self, from: Data(
+        #"{"title":"Test","line":"","framing":"","light":"","seconds":8}"#.utf8))
+    d.script = Script(title: "Test", look: "", shots: [shot])
+    d.obs.state = .ready
+    d.obs.recording = true
+    let marker = RecordingBarState(d).timedHelp(for: d)
+    #expect(marker.contains("8 seconds for the shot plus 2 extra seconds"))
+    #expect(marker.contains("10 seconds total") && marker.contains("OBS keeps recording"))
+}
+
+@Test @MainActor func recordingActionsRejectStaleSessionsAndBusyCommands() async {
+    let d = makeRecordingDirector()
+    d.camera.startDemo()
+    let previous = RecordingBarState(d)
+    d.camera.startDemo()
+    previous.perform(on: d, timed: false)
+    previous.perform(on: d, timed: true)
+    #expect(d.task == nil)
+    let current = RecordingBarState(d)
+    d.recorderBusy = true
+    current.perform(on: d, timed: false)
+    current.perform(on: d, timed: true)
+    #expect(d.task == nil)
+    await d.camera.finish()
+}
+
 @Test @MainActor func manualDemoStopNeverReportsASavedClip() async throws {
     let d = makeRecordingDirector()
     d.camera.startDemo()
-    d.toggleRecord()
+    RecordingBarState(d).perform(on: d, timed: false)
     await d.task?.value
     try #require(d.camera.recording)
-    d.toggleRecord()
+    RecordingBarState(d).perform(on: d, timed: false)
     let deadline = ContinuousClock.now.advanced(by: .seconds(2))
     while d.notes.isEmpty && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))

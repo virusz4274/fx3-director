@@ -33,7 +33,9 @@ Press **Try demo** to look around first. **Simulate take** runs the camera timer
 
 ### Other cameras
 
-Choose an HDMI input in the toolbar’s **Monitor** menu to preview it independently of USB control. The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additional cameras. It requires a separate build and explicit camera selection.
+Choose an HDMI input in the toolbar’s **Monitor** menu to preview it independently of USB control. If the picture freezes, check the cable and camera output, choose **Monitor → Rescan inputs** and select the input again when available. If the capture device disconnects, the app requests USB preview without changing the recording destination. On an X-S20 card take, USB preview waits for a confirmed stop.
+
+The optional [libgphoto2 provider](GPHOTO.md) reads selected settings on additional cameras. It requires a separate build and explicit camera selection.
 
 ## 4. Light
 
@@ -84,7 +86,7 @@ This integration requires connected mode. Broadcast-only lamps, power and effect
 
 OBS recordings go to **Movies > FX3 Director**. For Google Meet and similar, choose **OBS Virtual Camera** as your camera.
 
-The explicit setup action can enable remote control, launch OBS, provision and select the app’s own profile and scenes, install colour filters and start the virtual camera. Discovery alone leaves OBS untouched. With the FX3, connecting OBS makes it the recording destination. The X-S20 defaults to its camera card. To record on the Mac, choose **Destination → OBS** below the picture.
+Setup can enable remote control and leave it on after you quit. It can launch OBS, create and select the app’s own profile and scenes, install colour filters and start the virtual camera. Discovery alone leaves OBS untouched. With the FX3, connecting OBS makes it the recording destination. The X-S20 defaults to its camera card. To record on the Mac, choose **Destination → OBS** below the picture.
 
 Verify the scene and capture input in OBS itself. Selecting an HDMI view in FX3 Director only changes the preview. Test HDMI monitoring with your setup before relying on it during an X-S20 card take.
 
@@ -114,7 +116,11 @@ Quit and reopen the app. If two inputs share a name, use their platform identifi
 2. Check **Destination** below the picture. Click **Record to card** for a camera test or **Record in OBS** for a Mac recording. On X-S20 card takes, the app pauses USB preview automatically because concurrent preview interfered with stopping the recording in testing.
 3. Press **Stop camera** or **Stop OBS** and check the selected destination. For camera takes, confirm the camera has stopped and play back the card clip. An OBS timer only reports OBS activity.
 
-**Timed take** runs a five-second countdown and uses the current shot duration plus two seconds, or 17 seconds without a shot. **Director → Run this shot** adds AI setup and review when available. A camera take started by the job stops at the end. OBS keeps recording until you press **Stop OBS**. Use **Mark timed section** to mark another take in a running OBS recording. To end a stream, choose **Output → End stream** and confirm. Check the recorder directly if the app reports uncertain status.
+**Timed take** runs a five-second countdown and uses the current shot duration plus two seconds, or 17 seconds without a shot. **Director → Run this shot** adds AI setup and review when available. A camera take started by the job stops at the end. OBS keeps recording until you press **Stop OBS**. Use **Mark timed section** to mark another take in a running OBS recording. Look below the monitor for the result or open **Director → Notes** to read it again.
+
+**Streaming** has its own controls in **Output**. To end a stream, choose **End stream** and confirm. If the OBS session or output changes during confirmation, check OBS and choose the action again. After a disconnect, check recording and streaming directly in OBS before continuing.
+
+With **Reduce Motion** enabled in macOS, scroll the prompter manually to follow a long shot.
 
 **Local files.** Under `~/Library/Application Support/FX3 Director/`, `sets.v2.json` keeps role-based scenes alongside the untouched `sets.json`. The first successful migration keeps existing slots and references. `Takes/` holds one JSON file per take, including its shot ID when known, outcome, observed times, optional OBS offset, available file path and optional review. Earlier take notes are preserved. An entry marked starting or recording after a crash needs a physical check. Keep these files private. To roll back, quit the app and use the previous build with the original files. Back up new sets before moving or removing the v2 archive.
 
@@ -124,6 +130,8 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 
 - **Option-Command-I** shows or hides the inspector. **Option-Command-1** through **Option-Command-4** open **Studio**, **Lights**, **Director** and **Output**, respectively.
 - **Shift-Command-S** opens **Scenes** when the controls are unlocked.
+- **Shift-Command-R** starts or stops the recording shown in the bar. Check the destination first.
+- **Shift-Command-T** starts **Timed take** or **Mark timed section** when OBS is already recording.
 - Press **Return** in the Director message field to send a request or answer a question. A look request can send a photo and change camera settings.
 - Press **Esc** while **Cancel task** is visible to cancel the current job. This also requests a stop for a camera take started by that job. Check the body. Stop manual takes and OBS recordings separately.
 

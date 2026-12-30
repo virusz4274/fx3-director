@@ -17,6 +17,11 @@ extension OBS {
         if rolling && recording, let duration = r["outputDuration"] as? Int, duration / 1000 < seconds {
             recordingSince = Date()
         }
+        let duration = live ? s["outputDuration"] as? Int : nil
+        if streaming, let previous = streamMilliseconds, let duration, duration < previous {
+            streamRevision &+= 1
+        }
+        streamMilliseconds = duration
         recording = rolling
         streaming = live
         recordingUnknown = false
@@ -108,24 +113,48 @@ extension OBS {
         for _ in 0..<40 { try await refresh(); if !recording { return p }; try await Task.sleep(for: .milliseconds(250)) }
         throw CameraError("OBS is still recording. Press Stop Recording in OBS.")
     }
-    func startStream() async throws {
-        guard !commandInFlight else { throw CameraError("Another OBS command is pending.") }
-        statusRevision &+= 1
-        commandInFlight = true
-        defer { commandInFlight = false }
-        try await checkInputs()
-        recordingUnknown = true
-        do { try await call("StartStream") } catch { throw CameraError("OBS couldn't go live. In OBS, open Settings > Stream and connect your YouTube or other account first.") }
-        for _ in 0..<40 { try await refresh(); if streaming { return }; try await Task.sleep(for: .milliseconds(250)) }
-        throw CameraError("OBS didn't go live. In OBS, open Settings > Stream and check your account.")
+    struct StreamConfirmation: Equatable {
+        let ending: Bool
+        fileprivate let session: UUID
+        fileprivate let revision: UInt64
+        fileprivate let format: Format
+        fileprivate let recordingSince: Date?
     }
-    func stopStream() async throws {
+
+    var streamConfirmation: StreamConfirmation? {
+        guard isReady, !recordingUnknown, streaming || (format == .live && !recording) else { return nil }
+        return StreamConfirmation(ending: streaming, session: sessionID, revision: streamRevision,
+                                  format: format, recordingSince: recordingSince)
+    }
+
+    /// Keep the user's choice fixed even if OBS changes while the dialog is open.
+    func confirmStream(_ choice: StreamConfirmation) async throws {
+        func validate() throws {
+            try Task.checkCancellation()
+            guard streamConfirmation == choice else {
+                throw CameraError("OBS status changed. Check OBS and confirm the stream action again.")
+            }
+        }
         guard !commandInFlight else { throw CameraError("Another OBS command is pending.") }
-        statusRevision &+= 1
+        try validate()
         commandInFlight = true
         defer { commandInFlight = false }
-        recordingUnknown = true
-        try await call("StopStream")
         try await refresh()
+        try validate()
+        if !choice.ending {
+            try await checkInputs()
+            // Input checks can span multiple requests. Re-read status before going live.
+            try await refresh()
+            try validate()
+        }
+        recordingUnknown = true
+        try await call(choice.ending ? "StopStream" : "StartStream")
+        for _ in 0..<40 {
+            try await refresh()
+            if streaming != choice.ending { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw CameraError(choice.ending ? "OBS still reports a live stream. Check the stream in OBS."
+                                       : "OBS didn't go live. Check your account in OBS Settings > Stream.")
     }
 }

@@ -23,10 +23,45 @@ import Testing
     #expect(ExposureStrip.fields(settings, compact: false) == Array(settings.prefix(3)))
     #expect(ExposureStrip.fields(settings, compact: true) == [settings[1], settings[2]])
     var manual = settings
-    manual[2] = CameraReadout(id: "whiteBalance", title: "White balance", value: "Kelvin")
+    manual[2] = CameraReadout(id: "whiteBalance", title: "White balance", value: "Kelvin", choices: ["Kelvin", "Auto"])
     #expect(ExposureStrip.fields(manual, compact: true) == [settings[1], settings[3]])
+    #expect(ExposureStrip.balanceMode(for: manual[3], in: manual) == manual[2])
+    #expect(ExposureStrip.balanceMode(for: settings[3], in: settings) == nil)
+    #expect(ExposureStrip.balanceMode(for: manual[1], in: manual) == nil)
     let unknown = [CameraReadout(id: "meter", title: "Meter", value: "Spot")]
     #expect(ExposureStrip.fields(unknown, compact: false) == unknown)
+}
+
+@Test @MainActor func kelvinStripCanChangeModeEvenWithReadOnlyTemperature() async throws {
+    let frames = FrameStore()
+    let camera = Camera(frames: frames, simulatedOnly: true)
+    let d = Director(camera: camera, frames: frames)
+    camera.wantsLiveView = false
+    camera.startDemo()
+    let locked = try #require(camera.row("kelvin"))
+    let inline = CameraControl(field: locked, director: d, inline: true)
+    #expect(!inline.editable && inline.guidance.contains("Choose Kelvin"))
+    try await camera.setExact(.wb, to: "Kelvin")
+    let settings = camera.settings
+    for compact in [true, false] {
+        let fields = ExposureStrip.fields(settings, compact: compact)
+        var temperature = try #require(fields.first { $0.key == "kelvin" })
+        #expect(!temperature.choices.isEmpty)
+        let mode = try #require(ExposureStrip.balanceMode(for: temperature, in: settings))
+        #expect(mode.choices.contains("Auto") && mode.session == camera.sessionID)
+        temperature.choices = []
+        let strip = CameraControl(field: temperature, director: d, inline: false, balanceMode: mode)
+        #expect(strip.editable && strip.guidance.contains("Temperature is read only"))
+        #expect(!CameraControl(field: temperature, director: d, inline: true).editable)
+    }
+    let kelvin = try #require(camera.row("kelvin"))
+    let mode = try #require(ExposureStrip.balanceMode(for: kelvin, in: settings))
+    _ = try await camera.set(mode, to: "Auto")
+    #expect(camera.value(.wb) == "Auto")
+    try await camera.startRecording()
+    #expect(inline.guidance.contains("locked during recording"))
+    try await camera.stopRecording()
+    await camera.finish()
 }
 
 @Test @MainActor func openingInspectorPreservesUnsentRequestAndGuides() {

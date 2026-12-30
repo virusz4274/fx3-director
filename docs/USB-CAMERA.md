@@ -14,7 +14,9 @@ The X-S20 shares the main viewer, settings, guides, prompter, looks and Director
 
 ## Change settings
 
-Use the exposure controls below the picture or open **Studio** in the inspector for all available settings. A down arrow marks an editable setting. **Selecting a value applies it immediately.** The app pauses USB preview, checks the current value and available choices, sends a change and reads the result back. Wait for confirmation before making another change. Choose **White balance → Kelvin** before setting **Temperature**. Disconnecting leaves the new settings on the camera.
+Use the exposure controls below the picture or open **Studio** in the inspector for all available settings. A down arrow marks an editable setting. **Selecting a value applies it immediately.** The app pauses USB preview, checks the current value and available choices, sends a change and reads the result back. Wait for confirmation before making another change. Disconnecting leaves the new settings on the camera.
+
+Choose **White balance → Kelvin** below the picture. Open **White balance** again to set the temperature or switch back to another mode. **Studio** also lists the two settings separately. Hover over a locked control for guidance.
 
 | X-S20 control | Hardware checks on firmware 3.30 |
 |---|---|

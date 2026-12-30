@@ -6,6 +6,10 @@ struct StudioMonitor: View {
     @ObservedObject var hdmi: HDMI
     @ObservedObject var obs: OBS
     @ObservedObject var ui: UIState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var solidOverlays: Bool { reduceTransparency || contrast == .increased }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,7 +39,7 @@ struct StudioMonitor: View {
                 picture
                 if let n = director.countdown {
                     Text("\(n)").font(.system(size: 140, weight: .semibold)).monospacedDigit()
-                        .padding(.horizontal, 40).background(.black.opacity(0.7), in: Circle())
+                        .padding(.horizontal, 40).background(.black.opacity(solidOverlays ? 1 : 0.7), in: Circle())
                         .accessibilityLabel("Countdown \(n)")
                 } else if let question = director.ask {
                     direction(question)
@@ -64,7 +68,7 @@ struct StudioMonitor: View {
                     Text("9:16 guide only")
                 }
             }
-            .lineLimit(1).font(.caption).foregroundStyle(.white.opacity(0.78))
+            .lineLimit(1).font(.caption).foregroundStyle(.white.opacity(solidOverlays ? 1 : 0.78))
             .padding(.horizontal, 16).frame(height: 29)
         }
         .background(.black)
@@ -126,7 +130,7 @@ struct StudioMonitor: View {
         } else if hdmi.activeID == nil && !camera.supportsPreview {
             Text("USB preview unavailable. Choose an HDMI input in Monitor.").padding()
         } else {
-            Viewer(frames: camera.frames, guides: ui.guides, portrait: ui.portrait)
+            Viewer(frames: camera.frames, guides: ui.guides, portrait: ui.portrait, hdmi: hdmi.source)
         }
     }
 
@@ -144,7 +148,7 @@ struct StudioMonitor: View {
                     Button("Skip") { director.answer("Skip this one") }
                 }.controlSize(.large)
                 HearingLine(d: director, l: director.listener, big: true)
-            }.padding(16).frame(maxWidth: 710).background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
+            }.padding(16).frame(maxWidth: 710).background(.black.opacity(solidOverlays ? 1 : 0.82), in: RoundedRectangle(cornerRadius: 16))
         }.padding(12)
     }
 }
@@ -165,6 +169,8 @@ struct Viewer: View {
     @ObservedObject var frames: FrameStore
     let guides: Bool
     let portrait: Bool
+    let hdmi: HDMI.Source?
+    @Environment(\.colorSchemeContrast) private var contrast
 
     static func portraitRect(in size: CGSize) -> CGRect {
         let width = min(size.width, size.height * 9 / 16)
@@ -198,10 +204,20 @@ struct Viewer: View {
                                         path.move(to: CGPoint(x: crop.minX, y: y))
                                         path.addLine(to: CGPoint(x: crop.maxX, y: y))
                                     }
-                                }.stroke(.white.opacity(0.35), lineWidth: 1)
+                                }.stroke(.white.opacity(contrast == .increased ? 0.85 : 0.35), lineWidth: 1)
                             }
                         }.allowsHitTesting(false)
                     }
+            } else if let hdmi, hdmi.selectedAt.duration(to: .now) >= .seconds(2) {
+                VStack(spacing: 8) {
+                    Label("No HDMI picture", systemImage: "display.trianglebadge.exclamationmark")
+                        .font(.title2.bold())
+                    Text("Check the HDMI cable and camera output. In Monitor, rescan and select the input again.")
+                        .frame(maxWidth: 400)
+                }.multilineTextAlignment(.center).padding()
+            } else if hdmi == nil, frames.stamp != nil {
+                Label("USB picture interrupted. Check the camera and cable.", systemImage: "cable.connector")
+                    .multilineTextAlignment(.center).padding()
             } else {
                 Label("Waiting for a picture…", systemImage: "display").foregroundStyle(.secondary)
             }
@@ -211,16 +227,30 @@ struct Viewer: View {
 
 struct Prompter: View {
     let shot: Shot; let since: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var lines: some View {
+        Text(shot.line).font(.system(size: 30, weight: .medium)).lineSpacing(6).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 720)
+    }
+
     var body: some View {
-        TimelineView(.animation(paused: since == nil)) { t in
-            let p = since.map { min(1, max(0, t.date.timeIntervalSince($0) / shot.duration)) } ?? 0
-            Text(shot.line).font(.system(size: 30, weight: .medium)).lineSpacing(6).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 720)
-                .visualEffect { c, g in c.offset(y: -max(0, g.size.height - 110) * p) }
-                .frame(height: 120, alignment: .top).clipped()
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+        Group {
+            if reduceMotion {
+                ScrollView { lines }.id(shot.id)
+                    .help("Reduce Motion is on. Scroll to read the rest of the shot.")
+            } else {
+                TimelineView(.animation(paused: since == nil)) { t in
+                    let p = since.map { min(1, max(0, t.date.timeIntervalSince($0) / shot.duration)) } ?? 0
+                    lines.visualEffect { c, g in c.offset(y: -max(0, g.size.height - 110) * p) }
+                }
+            }
         }
+        .frame(maxWidth: 720).frame(height: 120, alignment: .top).clipped()
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(.black.opacity(reduceTransparency || contrast == .increased ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -257,8 +287,8 @@ struct ActivityRow: View {
                 }
             } else if camera.usesTether, let problem = camera.tether.problem, hdmi.activeID != nil || camera.isReady {
                 warning(problem)
-            } else if let note = director.notes.last, note.id != ui.dismissedNote, note.kind != .you,
-                      note.kind == .problem || (director.busy == nil && !director.isRecording) {
+            }
+            if let note = director.activityNote, note.id != ui.dismissedNote {
                 HStack {
                     Image(systemName: note.kind == .problem ? "exclamationmark.triangle.fill" : "info.circle")
                         .foregroundStyle(note.kind == .problem ? Color.orange : Color.secondary)
@@ -268,13 +298,24 @@ struct ActivityRow: View {
                         ui.show(.director)
                         DispatchQueue.main.async { ui.notesRequest += 1 }
                     }
-                    Button { ui.dismissedNote = note.id } label: {
+                    Button {
+                        ui.dismissedNote = note.id
+                        if note.kind == .take { director.takeFeedback = nil }
+                    } label: {
                         Label("Dismiss", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                     }.buttonStyle(.plain)
                 }.padding(.horizontal, 16).padding(.vertical, 6)
                 Divider()
             }
         }.font(.callout)
+        .task(id: director.currentTakeNote?.id) {
+            guard let id = director.currentTakeNote?.id else {
+                director.takeFeedback = nil
+                return
+            }
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            if director.takeFeedback?.note.id == id { director.takeFeedback = nil }
+        }
     }
 
     private func warning(_ message: String) -> some View {
