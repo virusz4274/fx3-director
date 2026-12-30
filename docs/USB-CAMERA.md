@@ -5,11 +5,18 @@ The USB Camera window supports the Fujifilm X-S20 with firmware 3.30. It uses ma
 1. Set the dial to the movie icon. Under **Network/USB Setting**, select **Connection Mode → USB Tether Shooting Auto** and **USB Power Supply/Comm Setting → Auto**. [Fujifilm tethering guide](https://fujifilm-dsc.com/en/manual/x-s20/connections/tethere/)
 2. Close other tethering apps. Connect one X-S20 by USB while the camera is off. Power on, leave the menus closed and stay in movie standby.
 3. In FX3 Director choose **Window → USB Camera** or click **Fujifilm X-S20** on the connection screen. To open only this window, double-click **USB Camera.command**. This launch skips the Sony session, lights, OBS, microphone and AI director.
-4. Click **Connect**. The window refreshes ISO, aperture, shutter, white balance, temperature, exposure compensation and exposure mode. A dash means the value is unknown. Click **Disconnect** before switching to another tethering app.
+4. Click **Connect**. macOS may request **Removable Volumes** access for the USB camera. If the connection times out while the prompt is open, finish the prompt and click **Connect** again. You can review the choice under **System Settings → Privacy & Security → Files & Folders → FX3 Director**. Locally signed builds may prompt again after a rebuild.
+5. The window refreshes ISO, aperture, shutter, white balance, temperature, exposure compensation and exposure mode. A dash means the value is unknown. Click **Disconnect** before switching to another tethering app.
 
 Check recording on the camera itself. This window cannot start, stop or confirm SD recording. The FX3 director and recording controls in the main window remain separate.
 
 Disconnect closes the camera session. macOS keeps the local device list available until the app quits so you can reconnect without unplugging. The window sends no camera commands while disconnected.
+
+## USB preview
+
+Click **Start preview** in movie standby. The entire frame fits in the window. The resolution and frame rate describe the preview feed. This does not establish recording quality or status. Click **Stop preview** to leave the settings connected. A confirmed ISO change pauses preview and resumes it after readback.
+
+The window keeps frames in memory. It does not route them to the FX3 colour pipeline, AI director or OBS. The X-S20 can deliver a 640 × 480 JPEG with black bars. The window hides stale frames after two seconds. Operation during SD recording, simultaneous HDMI and other firmware versions remain unverified.
 
 ## Changing movie ISO
 
@@ -28,3 +35,5 @@ zsh ./build.sh
 ~~~
 
 A new camera implements **TetherCamera** and supplies a **TetherModel** with setup instructions and a driver factory. The controller serializes requests. A driver can use **TetherUSB** or provide its own connection. Validate model, firmware, operations and property formats before enabling features. PTP alone does not establish compatibility. The Sony flow keeps its own connection and uses the same setting label and readout type.
+
+A driver can expose an optional **CameraStream** independently of editable settings. The X-S20 uses one volatile JPEG slot in store `0x10000002`. After checking the single handle `0x80000001`, store, format, protection, size and JPEG decode, the driver sends PTP DeleteObject to release that specific slot. It has no path for arbitrary object deletion. Stop uses the actual start response ID and checks that the slot is empty. See [mikefsq/ptp’s Fujifilm implementation](https://github.com/mikefsq/ptp/blob/main/fuji/capture.go) and the [libgphoto2 property definitions](https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/ptp.h) for protocol references.

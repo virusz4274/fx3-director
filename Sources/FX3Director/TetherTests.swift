@@ -10,6 +10,7 @@ extension Tests {
         checkTetherUSB(check)
         await checkFujiCamera(check)
         await checkFujiISO(check)
+        await checkFujiPreview(check)
 
         let demo = TetherController()
         var created = false
@@ -32,7 +33,12 @@ extension Tests {
             demo.propose(iso, to: "200")
             check("Verified refresh invalidates stale menu", demo.values.first?.value == "400" && demo.proposal == nil)
         } else { check("Demo offers ISO", false) }
+        for _ in 0..<100 where demo.frames.image == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        check("Preview resumes after a verified change", demo.wantsPreview && demo.frames.image != nil)
+        demo.togglePreview()
+        check("Stopping clears the displayed frame", !demo.wantsPreview && demo.frames.image == nil)
         await demo.shutdown()
+        check("Late frames cannot outlive the session", demo.frames.image == nil && !demo.supportsPreview)
         check("Closing clears the panel", demo.phase == .idle && demo.values.isEmpty && !demo.demo)
 
         print("USB camera checks \(count - failures)/\(count) passed")

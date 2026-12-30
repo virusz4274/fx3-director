@@ -33,6 +33,9 @@ private struct FujiBody {
     let properties: Set<UInt16>
 
     var hasStandbyChecks: Bool { properties.isSuperset(of: [0xD22E, 0xD284]) }
+    var canPreview: Bool {
+        hasStandbyChecks && operations.isSuperset(of: [0x1004, 0x1007, 0x1008, 0x1009, 0x100B, 0x1018, 0x101C])
+    }
     var canSetISO: Bool {
         hasStandbyChecks && properties.contains(FujiField.iso.rawValue) && operations.isSuperset(of: [0x1014, 0x1016])
     }
@@ -117,6 +120,7 @@ extension TetherModel {
 @MainActor final class FujiCamera: TetherCamera {
     private let usb: any TetherConnection
     private var body: FujiBody?
+    private(set) var preview: (any CameraStream)?
 
     convenience init() { self.init(usb: TetherUSB(vendor: 0x04CB, product: 0x02F7)) }
     init(usb: any TetherConnection) { self.usb = usb }
@@ -124,7 +128,9 @@ extension TetherModel {
     func open() async throws {
         try await usb.open()
         do {
-            body = try FujiBody(await usb.send(0x1001).data)
+            let verified = try FujiBody(await usb.send(0x1001).data)
+            body = verified
+            if verified.canPreview { preview = FujiPreview(usb: usb) }
         } catch {
             try? await usb.close()
             throw error
@@ -158,7 +164,7 @@ extension TetherModel {
     }
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {
-        guard body?.canSetISO == true, field.id == "iso", field.choices.contains(requested) else {
+        guard preview?.active != true, body?.canSetISO == true, field.id == "iso", field.choices.contains(requested) else {
             throw TetherError("That setting is read-only.")
         }
         return try await FujiISO(usb: usb).set(requested, expecting: field.value)
@@ -166,6 +172,12 @@ extension TetherModel {
 
     func close() async throws {
         body = nil
+        defer { preview = nil }
+        do { try await preview?.stop() }
+        catch {
+            try? await usb.close()
+            throw error
+        }
         try await usb.close()
     }
 }

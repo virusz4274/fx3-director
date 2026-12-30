@@ -47,6 +47,7 @@ private func fujiTestString(_ value: String) -> Data {
     let camera = FujiCamera(usb: link)
     do {
         try await camera.open()
+        check("Read-only body hides unsupported preview", camera.preview == nil)
         let rows = try await camera.readings()
         let expected = ["iso":"Auto", "aperture":"f/1.4", "shutter":"1/60 s", "compensation":"+0.00 EV",
                         "whiteBalance":"Kelvin", "kelvin":"4500 K", "program":"Manual"]

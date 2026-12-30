@@ -30,6 +30,10 @@ import CoreImage
         func n(_ s: Setting, _ d: Double) -> Double { Setting.number(cam.value(s)) ?? d }
         let ev = log2(n(.iso, 800) / 800 * n(.shutter, 0.02) / 0.02 * pow(2.8 / n(.iris, 2.8), 2))
         let k: Double = ["Auto": 6800, "Daylight": 5500, "Tungsten": 3200, "Cloudy": 6500, "Shade": 7500][cam.value(.wb)] ?? n(.kelvin, 5600)
+        return frame(ev: ev, kelvin: k, tick: tick)
+    }
+
+    static func frame(ev: Double, kelvin k: Double, tick: Int) -> CGImage? {
         let sway = CGFloat(sin(Double(tick) / 12) * 3)
         let img = base.transformed(by: .init(translationX: sway, y: 0)).clampedToExtent()
             .applyingFilter("CIExposureAdjust", parameters: ["inputEV": max(-7, min(7, ev))])

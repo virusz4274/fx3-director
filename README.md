@@ -16,7 +16,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 |---|---|
 | **Directs you out loud** | Looks at the live picture, asks for one thing at a time, checks whether you did it, then moves on. |
 | **Listens to you** | Say "Director, make it warmer" or "I can't move the chair". It answers and works around it. |
-| **[USB Camera](docs/USB-CAMERA.md)** | Read seven movie settings and set ISO on the Fujifilm X-S20 over USB. Works without OBS or Claude. |
+| **[USB Camera](docs/USB-CAMERA.md)** | Preview live video, read seven movie settings and set ISO on the Fujifilm X-S20 over USB. Works without OBS or Claude. |
 | **Sets the FX3** | ISO, shutter, iris, white balance, picture profile and focus mode, over one USB cable. |
 | **Sets the light** | Brightness, white temperature and colour, through the amaran Desktop app. |
 | **LEDLYD Integration** | Control multiple connected lights independently. Adjust white temperature or, on compatible lights, hue and saturation. Works without a camera, OBS, amaran or Claude. |
