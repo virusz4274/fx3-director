@@ -26,7 +26,7 @@ import CoreImage
     private static let ctx = CIContext()
     private static let base: CIImage = CIImage(cgImage: scene())
 
-    static func frame(_ cam: Camera, tick: Int) -> CGImage? {
+    static func frame(_ cam: SonyCamera, tick: Int) -> CGImage? {
         func n(_ s: Setting, _ d: Double) -> Double { Setting.number(cam.value(s)) ?? d }
         let ev = log2(n(.iso, 800) / 800 * n(.shutter, 0.02) / 0.02 * pow(2.8 / n(.iris, 2.8), 2))
         let k: Double = ["Auto": 6800, "Daylight": 5500, "Tungsten": 3200, "Cloudy": 6500, "Shade": 7500][cam.value(.wb)] ?? n(.kelvin, 5600)

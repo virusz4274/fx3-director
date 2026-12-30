@@ -41,11 +41,6 @@ extension TetherCamera {
     }
 }
 
-struct TetherEdit {
-    let field: CameraReadout
-    let target: String
-}
-
 struct TetherModel {
     let name: String
     let setup: String

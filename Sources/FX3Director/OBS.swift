@@ -32,6 +32,8 @@ enum Format: String, CaseIterable, Identifiable {
 @MainActor final class OBS: ObservableObject {
     enum State: Equatable { case off, connecting, ready, problem(String) }
     static let name = "FX3 Director"
+    // Keep the existing source name in saved scenes. OBS always uses the HDMI
+    // capture card independently of the app's selected preview.
     static let camera = "FX3 HDMI", mic = "Microphone", callAudio = "Call audio"
     @Published var state: State = .off
     @Published var recording = false
@@ -253,20 +255,48 @@ enum Format: String, CaseIterable, Identifiable {
         }
     }
 
-    private var turn = false
-    /// Puts a look on the FX3 in every scene. Recordings, streams and OBS's own preview all get it.
-    func use(_ g: Grade, _ a: Adjust = .none) async throws {
+    private var turn: [CameraColour: Bool] = [:]
+    private var applyingLook: Task<Void, Error>?
+    private var lookRevision = 0
+
+    /// Serialize changes so a delayed reply from a previous camera or slider
+    /// position can't re-enable its filter after the new selection.
+    func use(_ g: Grade, _ a: Adjust = .none, colour: CameraColour = .sony) async throws {
         guard isReady else { return }
-        var file = g.file
-        if a == .none { try Grade.writeAll() } else {
-            // Two files take turns, so OBS always sees a new one and never reads one that is half written.
-            turn.toggle(); file = Grade.folder.appendingPathComponent("Corrected \(turn ? 1 : 2).cube")
-            try FileManager.default.createDirectory(at: Grade.folder, withIntermediateDirectories: true)
-            try g.cube(a).write(to: file, atomically: true, encoding: .utf8)
+        lookRevision &+= 1
+        let revision = lookRevision
+        let update = Task { [previous = applyingLook] in
+            _ = await previous?.result
+            guard isReady, lookRevision == revision else { return }
+            try await applyLook(g, a, colour)
+        }
+        applyingLook = update
+        defer { if revision == lookRevision { applyingLook = nil } }
+        try await update.value
+    }
+
+    static func needsLook(_ g: Grade, _ a: Adjust, colour: CameraColour) -> Bool {
+        colour.needsHDMIMatch || g != .off || a != .none
+    }
+
+    private func applyLook(_ g: Grade, _ a: Adjust, _ colour: CameraColour) async throws {
+        guard try await call("GetSceneCollectionList")["currentSceneCollectionName"] as? String == Self.name else {
+            throw CameraError("Select the FX3 Director scene collection in OBS before changing the look.")
         }
         let has = ((try await call("GetSourceFilterList", ["sourceName": Self.camera]))["filters"] as? [[String: Any]] ?? []).contains { $0["filterName"] as? String == "Look" }
+        guard Self.needsLook(g, a, colour: colour) else {
+            if has { try await call("SetSourceFilterEnabled", ["sourceName": Self.camera, "filterName": "Look", "filterEnabled": false]) }
+            return
+        }
+        var file = g.file(for: colour)
+        if a == .none { try Grade.writeAll(colour: colour) } else {
+            // Two files take turns, so OBS always sees a new one and never reads one that is half written.
+            turn[colour, default: false].toggle()
+            file = colour.looksFolder.appendingPathComponent("Corrected \(turn[colour] == true ? 1 : 2).cube")
+            try FileManager.default.createDirectory(at: colour.looksFolder, withIntermediateDirectories: true)
+            try g.cube(a, colour: colour).write(to: file, atomically: true, encoding: .utf8)
+        }
         let s: [String: Any] = ["image_path": file.path, "clut_amount": 1.0]
-        // "No look" still needs the HDMI correction, so the filter is always on.
         if has { try await call("SetSourceFilterSettings", ["sourceName": Self.camera, "filterName": "Look", "filterSettings": s]) }
         else { try await call("CreateSourceFilter", ["sourceName": Self.camera, "filterName": "Look", "filterKind": "clut_filter", "filterSettings": s]) }
         try await call("SetSourceFilterEnabled", ["sourceName": Self.camera, "filterName": "Look", "filterEnabled": true])

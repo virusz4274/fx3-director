@@ -44,12 +44,47 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     @Published var watchLight = UserDefaults.standard.object(forKey: "watchLight") as? Bool ?? true { didSet { if persists { UserDefaults.standard.set(watchLight, forKey: "watchLight") } } }
     private var reference: FrameStats?, drift = 0, lastAdvice = Date.distantPast
     var isRecording: Bool { camera.recording || obs.active }
+    private var gradeKey: String { camera.isFuji ? "grade.fujifilm" : "grade" }
+    private var adjustKey: String { camera.isFuji ? "adjust.fujifilm" : "adjust" }
+
+    private func loadColour() {
+        let defaults = UserDefaults.standard
+        frames.grade = Grade(rawValue: defaults.string(forKey: gradeKey) ?? "") ?? .off
+        frames.adjust = defaults.data(forKey: adjustKey).flatMap { try? JSONDecoder().decode(Adjust.self, from: $0) } ?? .none
+    }
+
+    @Published var fujiRecordsInOBS = false
+    var targetsOBS: Bool { camera.isFuji ? fujiRecordsInOBS : obs.isReady }
+    var recordsInOBS: Bool { targetsOBS && obs.isReady }
+    var canStartTake: Bool {
+        guard !camera.recording else { return false }
+        return targetsOBS ? obs.isReady : (camera.canRecord && !obs.active)
+    }
+
+    func select(_ source: CameraSource, hdmi: HDMI, demo: Bool = false, connect: Bool = true) {
+        guard busy == nil, !camera.busy, !isRecording else { return }
+        hdmi.stop()
+        sending?.cancel()
+        reference = nil
+        drift = 0
+        fujiRecordsInOBS = false
+        start("Selecting camera") { [self] in
+            let previous = camera.source
+            await camera.select(source, demo: demo, connect: connect)
+            if previous != camera.source { loadColour() }
+            if obs.isReady { try await obs.use(frames.grade, frames.adjust, colour: frames.colour) }
+        }
+    }
     private var task: Task<Void, Never>?
+    private var jobRecording: Date?
     private let voice = Voice()
     let listener = Listener()
-    /// The microphone button. On by default, so the person can simply talk.
-    @Published var listening = UserDefaults.standard.object(forKey: "listening") as? Bool ?? true {
-        didSet { if persists { UserDefaults.standard.set(listening, forKey: "listening") }; hearOrNot() }
+    /// Wait for initial USB discovery before restoring the Sony startup preference.
+    @Published var listening = false {
+        didSet {
+            if persists { UserDefaults.standard.set(listening, forKey: "listening") }
+            if listening { Task { await listener.open() } } else { listener.close() }
+        }
     }
     private var thinking: Task<Step, Error>?, later: String?, followUntil = Date.distantPast
     /// What the person has been asked to do, shown large on the picture.
@@ -74,14 +109,16 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         listener.deaf = { [weak self] in
             guard let self else { return true }
             // Through a speaker, the microphone hears the director too. In headphones it doesn't, so they can talk over each other.
-            return isRecording || takeSince != nil || countdown != nil || (voice.isSpeaking && !Voice.onHeadphones)
+            return isRecording || camera.tether.transition != nil || takeSince != nil ||
+                countdown != nil || (voice.isSpeaking && !Voice.onHeadphones)
         }
         cleaner.busyRecording = { [weak self] in self?.isRecording ?? false }
         cleaner.report = { [weak self] ok, t in self?.say(ok ? .change : .problem, t) }
         obs.onLost = { [weak self] t in self?.say(.problem, t) }
-        frames.grade = Grade(rawValue: UserDefaults.standard.string(forKey: "grade") ?? "") ?? .off
-        if let d = UserDefaults.standard.data(forKey: "adjust"), let a = try? JSONDecoder().decode(Adjust.self, from: d) { frames.adjust = a }
-        if let d = try? Data(contentsOf: file) { script = try? JSONDecoder().decode(Script.self, from: d) }
+        if CommandLine.arguments.contains("--selftest") { persists = false; return }
+        loadColour()
+        if CommandLine.arguments.contains("--demo") { persists = false }
+        else if let d = try? Data(contentsOf: file) { script = try? JSONDecoder().decode(Script.self, from: d) }
     }
     var persists = true
     private func save() { if persists, let s = script, let d = try? JSONEncoder().encode(s) { try? d.write(to: file) } }
@@ -90,20 +127,34 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
 
     // MARK: Prompts
 
-    static let system = """
-    You are the director and cinematographer on a small shoot, working with one person who is often alone and on camera. \
-    \(Rig.mine.lightText)
+    var cameraPrompt: String {
+        if camera.isFuji {
+            return """
+            The camera is a Fujifilm X-S20 in movie mode. The profile field is film simulation.
+            Only change available settings using the exact names and units shown. Keep the film simulation unless asked.
+            Select Kelvin white balance before changing temperature. USB preview pauses during camera recording.
+            Never infer recording status, clip quality or critical focus from a preview.
+            """
+        }
+        return """
     The camera is a Sony FX3: full frame, no built-in ND filter, clean at high ISO.
-
-    How you judge a picture: the face first. Skin should be natural and gently exposed, only a little brighter than the background, with shape from \
-    one side. Then separation, then colour, then framing. Cinematic means soft directional light, controlled contrast, shallow but \
-    usable depth, and motion blur from a shutter near double the frame rate (1/50 for 24 or 25p, 1/60 for 30p). Hold the shutter there and \
-    get exposure from iris, ISO and light. In bright daylight, ask for an ND filter before you raise the shutter. Around f/2.8 is a safe start for one person who moves.
 
     Profiles on this body, unless the user has changed them: PP11 is S-Cinetone, which looks finished in camera. PP8 and PP9 are S-Log3, \
     which looks flat and grey in the live picture, needs grading later, and wants about 1.5 stops over a normal meter reading. Prefer S-Cinetone unless \
     the user asks to grade. If PP8 and PP9 are not in the allowed list, S-Log3 is switched on in the \
     camera's own Log Shooting menu instead, so ask the person to do that if they want to grade. Off means the camera's standard look. Do not mistake a log picture for bad contrast. Clean base ISOs are 100 and 2000 in S-Cinetone, 800 and 12800 in S-Log3.
+    """
+    }
+
+    var system: String { """
+    You are the director and cinematographer on a small shoot, working with one person who is often alone and on camera. \
+    \(Rig.mine.lightText)
+    \(cameraPrompt)
+
+    How you judge a picture: the face first. Skin should be natural and gently exposed, only a little brighter than the background, with shape from \
+    one side. Then separation, then colour, then framing. Cinematic means soft directional light, controlled contrast, shallow but \
+    usable depth, and motion blur from a shutter near double the frame rate (1/50 for 24 or 25p, 1/60 for 30p). Hold the shutter there and \
+    get exposure from iris, ISO and light. In bright daylight, ask for an ND filter before you raise the shutter. Around f/2.8 is a safe start for one person who moves.
 
     When you control lights, build the look with light first and the camera second. You can't see where a light stands, so read its direction from \
     the picture. Keep the light on a face white or near white; strong colour belongs on a background or a clear creative request. Never raise a light aimed at a person \
@@ -125,7 +176,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
 
     You see still pictures only. You cannot hear sound, and you cannot confirm critical focus from a small picture, so say when either needs a check. \
     Describe only what is visible. Speak to the person plainly and warmly, in short sentences they can act on.
-    """
+    """ }
     static let scriptSchema = """
     {"type":"object","additionalProperties":false,"required":["title","look","shots"],"properties":{"title":{"type":"string"},"look":{"type":"string","description":"The visual idea in two sentences"},"shots":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","line","framing","light","seconds"],"properties":{"title":{"type":"string"},"line":{"type":"string","description":"Exact words to say. Empty for b-roll"},"framing":{"type":"string"},"light":{"type":"string"},"seconds":{"type":"integer"}}}}}}
     """
@@ -152,12 +203,14 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         if let sh = shot { s += "\nCurrent shot: \(sh.title). Framing: \(sh.framing). Light: \(sh.light). Line: \(sh.line)" }
         return s
     }
-    private var settingsText: String {
+    var settingsText: String {
         Setting.allCases.map { s in
             // Never offer photo modes: they would end movie shooting.
             let o = camera.options(s).filter { s != .mode || !$0.hasPrefix("Photo") }
             var t = "\(s.rawValue): now \(camera.value(s)); "
-            if s == .kelvin { t += "any 100K step from 2500K to 9900K (this switches white balance to Kelvin for you)" }
+            if s == .kelvin, camera.isFuji, o.count > 80 {
+                t += "allowed " + o.filter { $0.hasSuffix("00 K") }.joined(separator: ", ")
+            } else if s == .kelvin, !camera.isFuji { t += "any 100K step from 2500K to 9900K (this switches white balance to Kelvin for you)" }
             else { t += o.isEmpty ? "cannot be changed now" : "allowed \(o.joined(separator: ", "))" }
             return t
         }.joined(separator: "\n") + "\nColour look, added after the camera and already in the picture you see: now \(frames.grade.rawValue); choices: "
@@ -183,7 +236,14 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         busy = label
         task = Task {
             do { try await work() } catch is CancellationError {} catch { say(.problem, error.localizedDescription) }
-            countdown = nil; ask = nil; directing = false; busy = nil
+            // An arm already on the wire must finish. A cancelled job only owns
+            // the take it started, never a subsequent or body-started movie.
+            if Task.isCancelled, let began = jobRecording, camera.recordingSince == began {
+                do { try await Task { [camera] in try await camera.stopRecording() }.value }
+                catch { say(.problem, error.localizedDescription) }
+            }
+            jobRecording = nil
+            countdown = nil; takeSince = nil; ask = nil; directing = false; busy = nil
             followUntil = Date().addingTimeInterval(20)
             if let t = later { later = nil; if !Task.isCancelled { setLook(t, spoken: true, noted: true) } }
         }
@@ -191,7 +251,9 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
 
     // MARK: Listening
 
-    func hearOrNot() { if listening { Task { await listener.open() } } else { listener.close() } }
+    func restoreListening() {
+        if !listening, UserDefaults.standard.object(forKey: "listening") as? Bool ?? true { listening = true }
+    }
 
     /// What follows "Director," or nil when they aren't talking to it.
     static func called(_ t: String) -> String? {
@@ -213,6 +275,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         case .ack: if directing, ask == nil { answer(t) }
         case .direct: say(.you, t); if busy == nil, camera.isReady { directMe() }
         case .set(let s):
+            guard !camera.recording, camera.tether.transition == nil, countdown == nil, takeSince == nil else { return }
             say(.you, t); later = nil
             let running = task; if busy != nil { running?.cancel(); voice.stop() }
             Task { await running?.value; use(s) }
@@ -221,17 +284,21 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         }
     }
 
-    /// Stops the director and any take on the camera's card. An OBS recording keeps rolling until Stop is pressed on it.
+    /// Cancel the job and its own card take. OBS keeps rolling between takes.
     func stopEverything() {
-        let running = task
-        running?.cancel(); takeSince = nil; voice.stop(); reply = nil; later = nil; ask = nil; countdown = nil
-        // Wait for the take to unwind first: a start already on its way must finish before it can be stopped.
-        Task { await running?.value; do { try await camera.stopRecording() } catch { say(.problem, error.localizedDescription) } }
+        task?.cancel(); takeSince = nil; voice.stop(); reply = nil; later = nil; ask = nil; countdown = nil
+    }
+
+    private func startCardTake() async throws {
+        try Task.checkCancellation()
+        try await camera.startRecording()
+        jobRecording = camera.recordingSince
+        try Task.checkCancellation()
     }
 
     func writeScript() {
         start("Writing the script") { [self] in
-            let s = try await Claude.ask(Script.self, system: Self.system, text: """
+            let s = try await Claude.ask(Script.self, system: self.system, text: """
             \(today)
             \(obs.format.brief)
             Write a shootable script for this: \(brief)
@@ -247,7 +314,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     @discardableResult func lookOnce(_ request: String? = nil) async throws -> Look {
         guard let img = frames.graded else { throw CameraError("There's no live picture to look at yet.") }
         let stats = FrameStats(img).map { "\($0)" } ?? "unavailable"
-        let look = try await Claude.ask(Look.self, system: Self.system, text: """
+        let look = try await Claude.ask(Look.self, system: self.system, text: """
         \(context)
 
         Live picture attached. Measured: \(stats)
@@ -265,11 +332,19 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         try await apply(look.changes, look.lights, look.grade)
         // Spoken too: these are the part only the person can do.
         look.physical.forEach { say(.director, $0) }
-        Task { try? await Task.sleep(for: .seconds(2)); reference = frames.live.flatMap(FrameStats.init); drift = 0 }
+        let selected = camera.source
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard camera.source == selected else { return }
+            reference = frames.live.flatMap(FrameStats.init)
+            drift = 0
+        }
         return look
     }
 
     private func apply(_ changes: [Look.Change], _ lights: [Look.LightChange], _ grade: String) async throws {
+        guard !camera.recording, !camera.busy else { throw CameraError("Camera settings are locked right now.") }
+        try Task.checkCancellation()
         if let g = Grade(rawValue: grade), g != frames.grade { await use(g) }
         for c in changes.sorted(by: { Setting.allCases.firstIndex(of: $0.setting)! < Setting.allCases.firstIndex(of: $1.setting)! }) {
             try Task.checkCancellation()
@@ -291,8 +366,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
 
     func use(_ g: Grade) async {
         frames.grade = g
-        if persists { UserDefaults.standard.set(g.rawValue, forKey: "grade") }
-        do { try await obs.use(g, frames.adjust); say(.change, "Look: \(g.rawValue)\(obs.isReady || g == .off ? "" : " (preview only until OBS is connected)")") } catch { say(.problem, error.localizedDescription) }
+        if persists { UserDefaults.standard.set(g.rawValue, forKey: gradeKey) }
+        do { try await obs.use(g, frames.adjust, colour: frames.colour); say(.change, "Look: \(g.rawValue)\(obs.isReady || g == .off ? "" : " (preview only until OBS is connected)")") } catch { say(.problem, error.localizedDescription) }
     }
 
     // MARK: Colour correction
@@ -301,23 +376,24 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     private var sending: Task<Void, Never>?
     private func keep(_ a: Adjust) {
         sending?.cancel(); frames.adjust = a
-        if persists, let d = try? JSONEncoder().encode(a) { UserDefaults.standard.set(d, forKey: "adjust") }
+        if persists, let d = try? JSONEncoder().encode(a) { UserDefaults.standard.set(d, forKey: adjustKey) }
     }
     /// The preview changes at once. OBS follows when the slider rests.
     func correct(_ a: Adjust) {
         keep(a)
         sending = Task {
             try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return }
-            do { try await obs.use(frames.grade, a) } catch { say(.problem, error.localizedDescription) }
+            do { try await obs.use(frames.grade, a, colour: frames.colour) } catch { say(.problem, error.localizedDescription) }
         }
     }
     /// Gives the picture the feel of another picture.
     func match(_ picture: NSImage?) {
         guard let p = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { say(.problem, "I couldn't find a picture there. Copy the picture itself, not its link."); return }
         guard let live = frames.live else { say(.problem, "There's no live picture to match yet."); return }
-        let g = frames.grade
+        let g = frames.grade, source = camera.source
         Task {
             let a = await Task.detached { Adjust.match(live, to: p, look: g) }.value
+            guard camera.source == source, frames.grade == g, frames.live != nil else { return }
             correct(a); say(.change, "Matched the colours to your picture. Fine-tune with the sliders, or press Reset.")
         }
     }
@@ -332,10 +408,20 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
 
     /// Puts a recipe on the camera, light and picture. Returns when the camera has confirmed.
     func apply(_ r: Recipe) async throws {
+        guard !camera.recording, !camera.busy else { throw CameraError("Camera settings are locked right now.") }
+        let recipe = r.forCamera(camera)
+        let skipped = r.camera.keys.filter { recipe[$0] == nil }.sorted()
+        if !skipped.isEmpty {
+            say(.change, "Skipped settings unavailable on \(camera.source.rawValue) — \(skipped.joined(separator: ", ")).")
+        }
         for s in Setting.allCases {
-            guard let v = r.camera[s.rawValue], camera.value(s) != v else { continue }
+            guard let v = recipe[s.rawValue], camera.value(s) != v else { continue }
             try Task.checkCancellation()
             do { _ = try await camera.set(s, to: v) } catch is CancellationError { throw CancellationError() } catch { say(.problem, error.localizedDescription) }
+        }
+        if camera.isFuji, let ev = camera.row("compensation"), let value = recipe[ev.id],
+           ev.choices.contains(value), ev.value != value {
+            _ = try await camera.set(ev, to: value)
         }
         if let l = amaran.lights.first {
             do { try await amaran.set(l.id, on: r.brightness > 0, brightness: r.brightness, kelvin: r.kelvin, hue: r.hue, saturation: r.saturation) } catch { say(.problem, error.localizedDescription) }
@@ -349,10 +435,15 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     func save(to s: Slot) {
         guard let i = frames.graded else { say(.problem, "There's no live picture to save."); return }
         var cam: [String: String] = [:]
-        for k in Setting.allCases where k != .mode && k != .wb { cam[k.rawValue] = camera.value(k) }
+        for k in Setting.allCases where (k != .mode && k != .wb) || camera.isFuji {
+            if camera.isFuji && camera.options(k).isEmpty { continue }
+            cam[k.rawValue] = camera.value(k)
+        }
+        if camera.isFuji, let ev = camera.row("compensation") { cam[ev.id] = ev.value }
         let l = amaran.lights.first
-        let r = Recipe(name: "My \(s.rawValue)", about: "Saved by you", room: "As in the reference picture.", camera: cam,
+        var r = Recipe(name: "My \(s.rawValue)", about: "Saved by you", room: "As in the reference picture.", camera: cam,
                        brightness: l?.on == false ? 0 : l?.brightness ?? 30, kelvin: l?.kelvin ?? 4000, hue: l?.hue ?? 0, saturation: l?.saturation ?? 0, grade: frames.grade, adjust: frames.adjust == .none ? nil : frames.adjust)
+        r.cameraName = camera.source.rawValue
         sets.savePicture(i, for: r); sets[s] = r
         say(.change, "Saved as \(s.rawValue).")
     }
@@ -379,7 +470,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
                 You are directing this person live and out loud, like a director standing behind the camera. They hear you; they may not be looking at a screen.
 
                 Pictures, in order: \((reference != nil ? "the reference to match (same room, earlier); " : "") + (last != nil ? "what you saw when you last spoke; " : "") + "what the camera sees now").
-                \(recipe.map { "The goal is the \"\($0.name)\" look: \($0.about) The room for it: \($0.room) Its camera, light and colour settings are already in place. Keep them, and only nudge the ISO or light brightness if the face or background is clearly brighter or darker than \(reference == nil ? "it should be" : "the reference"). Get the room to match with your requests." } ?? "")
+                \(recipe.map { "The goal is the \"\($0.name)\" look: \($0.about) The room for it: \($0.room) The app applied the compatible settings it could verify. Check the readings below. Keep them, and only nudge the ISO or light brightness if the face or background is clearly brighter or darker than \(reference == nil ? "it should be" : "the reference"). Get the room to match with your requests." } ?? "")
                 Measured now: \(frames.live.flatMap(FrameStats.init).map { "\($0)" } ?? "unavailable")
                 So far: \(log.isEmpty ? "nothing yet, this is your first look" : "\n" + log.joined(separator: "\n"))
 
@@ -397,7 +488,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
                 When it's good, set ready to true and tell them how to deliver the opening.\(n >= 12 ? " Wrap up now: set ready to true unless the picture is unusable." : "")
                 """
                 let images = [reference, last, img].compactMap { $0 }, m = model
-                let think = Task { try await Claude.ask(Step.self, system: Self.system, text: text, images: images, schema: Self.stepSchema, model: m, effort: "low") }
+                let think = Task { try await Claude.ask(Step.self, system: self.system, text: text, images: images, schema: Self.stepSchema, model: m, effort: "low") }
                 thinking = think; defer { thinking = nil }
                 let s: Step
                 do { s = try await withTaskCancellationHandler { try await think.value } onCancel: { think.cancel() } } catch {
@@ -474,8 +565,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     /// Set the look, count in, record the shot, stop, review.
     func runShot() {
         start("Setting up the shot") { [self] in
-            guard camera.isReady else { throw CameraError("Connect the FX3 by USB first.") }
-            let useOBS = obs.isReady
+            guard camera.isReady, canStartTake else { throw CameraError("Connect an idle camera and check the recording destination.") }
+            let useOBS = recordsInOBS
             var ready = false
             for pass in 1...3 {
                 let l = try await lookOnce(pass == 1 ? nil : "Check your last changes landed. Only change what is still wrong.")
@@ -486,22 +577,36 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
             guard ready else { say(.problem, "Not recording yet. Fix the points above and run the shot again, or press REC to record anyway."); return }
             try await voice.finish()
             for n in stride(from: 5, to: 0, by: -1) { countdown = n; NSSound(named: "Tink")?.play(); try await Task.sleep(for: .seconds(1)) }
+            try Task.checkCancellation()
+            guard useOBS == recordsInOBS, canStartTake else { throw CameraError("Recording destination changed. Check it and try again.") }
             countdown = nil; busy = "Recording"
-            if useOBS { try await obs.startRecording() } else { try await camera.startRecording() }
+            if useOBS { try await obs.startRecording() } else { try await startCardTake() }
             takeSince = Date(); let mark = obs.seconds
             let length = (shot?.duration ?? 15) + 2
             var samples: [CGImage] = []
             for part in [0.2, 0.3, 0.3] {
                 try await Task.sleep(for: .seconds(length * part))
-                if let f = frames.graded { samples.append(f) }
+                if (!camera.isFuji || useOBS || !camera.wantsLiveView), let f = frames.graded { samples.append(f) }
             }
             try await Task.sleep(for: .seconds(length * 0.2))
             takeSince = nil
-            if !useOBS { try await camera.stopRecording() }
+            if useOBS {
+                guard obs.isReady, obs.recording else { throw CameraError("OBS stopped before the end of the take. Check the recording in OBS.") }
+            } else {
+                guard let began = jobRecording, camera.recordingSince == began else { throw CameraError("The camera stopped before the take ended. Check the card.") }
+                try await camera.stopRecording()
+                jobRecording = nil
+            }
             NSSound(named: "Glass")?.play()
             if let s = script, s.shots.indices.contains(shotIndex) { script!.shots[shotIndex].takes += 1 }
+            guard !samples.isEmpty else {
+                say(.change, useOBS
+                    ? "No live pictures for review. Check the take in OBS."
+                    : "Camera timer stopped. Check the take on the card. Use HDMI for live frame review during recording.")
+                return
+            }
             busy = "Reviewing the take"
-            let r = try await Claude.ask(Review.self, system: Self.system, text: """
+            let r = try await Claude.ask(Review.self, system: self.system, text: """
             \(context)
             These \(samples.count) pictures are from the start, middle and end of the take just recorded. Judge exposure, framing, eyeline and expression. \
             Say whether to keep it or go again.
@@ -524,7 +629,19 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     }
 
     func toggleRecord() {
-        if camera.recording { stopEverything(); return }
+        if let began = camera.recordingSince {
+            let owned = jobRecording == began
+            stopEverything()
+            if !owned {
+                let running = task
+                Task {
+                    await running?.value
+                    guard camera.recordingSince == began else { return }
+                    do { try await camera.stopRecording() } catch { say(.problem, error.localizedDescription) }
+                }
+            }
+            return
+        }
         if obs.recording {
             if busy != nil { stopEverything() }
             Task { do { if let p = try await obs.stopRecording() { say(.change, "Saved: \((p as NSString).lastPathComponent) in Movies > FX3 Director > \(obs.format.folder)")
@@ -533,14 +650,15 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
             return
         }
         start("Starting") { [self] in
-            guard obs.isReady else { try await camera.startRecording(); return }
+            guard canStartTake else { throw CameraError("Check the selected recording destination.") }
+            guard recordsInOBS else { try await startCardTake(); return }
             // Without headphones the other person is recorded twice: once cleanly, once through the microphone.
             if obs.format == .call, !Voice.onHeadphones { say(.problem, "Your sound is playing through \(Voice.output), not headphones, so the other person will leak into your mic. Put on headphones and pick them in the menu bar's sound icon.") }
             try await obs.startRecording()
         }
     }
 
-    func connectOBS() { start("Connecting OBS") { [self] in try await obs.ensure(); try await obs.use(frames.grade, frames.adjust); say(.change, "OBS is connected. Recordings go to Movies > FX3 Director.") } }
+    func connectOBS() { start("Connecting OBS") { [self] in try await obs.ensure(); try await obs.use(frames.grade, frames.adjust, colour: frames.colour); say(.change, "OBS is connected. Recordings go to Movies > FX3 Director.") } }
     func choose(_ f: Format) { start("Changing format") { [self] in try await obs.use(f) } }
 
     /// Watches brightness and colour on this Mac at no cost, and asks Claude for advice only when the light has really moved.
@@ -561,7 +679,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     /// Advice only: changes nothing, because a recording may be running.
     private func advise(_ now: FrameStats, _ was: FrameStats) async throws {
         guard let img = frames.graded else { return }
-        let l = try await Claude.ask(Look.self, system: Self.system, text: """
+        let l = try await Claude.ask(Look.self, system: self.system, text: """
         \(context)
         The light has drifted since the look was set. Then: \(was). Now: \(now).
         \(settingsText)

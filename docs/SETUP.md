@@ -1,25 +1,35 @@
 # Setup guide
 
-Do these in order. Stop as soon as you have what you need: each part works without the ones after it.
+Start with the app and your camera. Skip Claude, lights or OBS if you only need manual USB control and camera recording.
 
 ## 1. Build and open
 Run `zsh build.sh`, then open **FX3 Director.app**. macOS will ask for the camera, microphone and speech recognition. Allow the ones you want to use.
 
-Press **Try the demo camera** to look around first.
+Press **Try demo** to look around first. The camera menu at the top left switches between Sony and Fujifilm.
 
 ## 2. Claude (the director's brain)
 1. Install [Claude Code](https://claude.com/claude-code).
 2. Open Terminal, run `claude` once and sign in.
 
-The app finds it by itself. You can switch between a sharper and a faster model at the top right.
+The app finds it by itself. You can switch models at the top right. Directing, requesting a look or script, choosing a set and running a shot can send photos to Claude through your account. **View → Tell me when the light changes** is on by default. After you set a look, a sustained change in lighting can automatically send a still for advice. See [privacy](../README.md#your-privacy).
 
 ## 3. Camera
+
+### Fujifilm X-S20
+
+1. Check for **firmware 3.30**. Select the movie dial position, **Network/USB Setting → Connection Mode → USB Tether Shooting Auto** and **USB Power Supply/Comm Setting → Auto**.
+2. Close other tethering apps. Connect one powered-off X-S20 to the Mac with a USB data cable. Turn it on and leave it in movie standby. No Wi-Fi connection is needed.
+3. Choose **Fujifilm X-S20** in the top-left camera menu, then **Connect in standby**. Allow removable volume access if prompted. The [USB Camera.command](../USB%20Camera.command) shortcut opens this same workspace with Fujifilm selected when the app is closed.
+4. Check the preview and readings against the body. Menu selections change camera settings immediately. Select **White balance → Kelvin** before choosing a temperature. See [the X-S20 guide](USB-CAMERA.md) for verified settings and recording limits.
+
+### Sony FX3
+
 1. On the FX3, turn on **Remote Shooting (PC Remote)** and choose **USB**.
 2. Plug a USB-C **data** cable into the camera and the Mac. A charge-only cable won't work.
 3. If the camera asks, choose Remote Shooting.
 4. Quit Imaging Edge and Photos. They can hold on to the camera.
 
-You should see a green tick and your live picture.
+Check for a tick beside the camera name and a live picture.
 
 ## 4. Light
 
@@ -60,7 +70,11 @@ This integration requires connected mode. Broadcast-only lamps, power and effect
 2. Plug your HDMI capture card into the camera and the Mac.
 3. In FX3 Director press **Connect OBS**. It turns on OBS's remote control and makes its own setup called "FX3 Director". Your other OBS setups are left alone.
 
-Recordings go to **Movies > FX3 Director**. For Google Meet and similar, choose **OBS Virtual Camera** as your camera.
+OBS recordings go to **Movies > FX3 Director**. For Google Meet and similar, choose **OBS Virtual Camera** as your camera.
+
+Normal startup waits for USB discovery before connecting to an already running OBS and skips automatic connection when it selects the X-S20. With the FX3, connecting OBS makes it the recording destination. With the X-S20, **REC** still targets the camera card. To switch to **REC OBS**, enable **View → Record in OBS**.
+
+Verify the scene and capture input in OBS itself. Selecting an HDMI view in FX3 Director only changes the preview. Test HDMI monitoring with your setup before relying on it during an X-S20 card take.
 
 On calls, wear headphones. Otherwise the other person is recorded twice.
 
@@ -82,16 +96,23 @@ Open it and change it to match your desk:
 Quit and reopen the app.
 
 ## 7. First shoot
-1. Pick **Day** or **Night**, then click a look.
-2. Do what it asks. Say "done", "I can't", or ask it why.
-3. When it says you're set, press **REC**.
+1. Check framing, focus, sound, battery and card space. For an optional directed setup, choose **Day** or **Night** and click a set. This can change camera settings, colour and amaran lights. Enable the mic to reply by voice, or use the on-screen buttons.
+2. Check the destination and record a short test. **REC** records on the camera. **REC OBS** records on the Mac. On X-S20 card takes, the app pauses USB preview automatically because concurrent preview interfered with stopping the recording in testing.
+3. Press **Stop** and check the selected destination. For camera takes, confirm the camera has stopped and play back the card clip. An OBS timer only reports OBS activity.
 
 Like how it looks? Open the three-dot menu on a set and choose **Save what I have now**.
+
+### Shortcuts
+
+- Press **Return** in the Director message field to send a request or answer a question. A look request can send a photo and change camera settings.
+- Press **Esc** while the Director’s **Stop** button is visible to cancel its current job. This also requests a stop for a camera take started by that job. Check the body. Stop manual takes and OBS recordings separately.
 
 ## If something goes wrong
 | You see | Try |
 |---|---|
-| "It isn't accepting control" | Set the camera's USB mode to Remote Shooting, then press Reconnect |
+| FX3 isn't accepting control | Set the Sony USB mode to Remote Shooting, then press Reconnect |
+| X-S20 missing | Check USB Tether Shooting Auto, movie standby and macOS removable volume access. Click Connect in standby |
+| X-S20 stop or connection error | Check the body immediately. Stop there if needed and confirm standby before reconnecting |
 | The amaran light isn't listed | Open amaran Desktop and check the light is on and added there |
 | "OBS is open, but its remote control is off" | Quit OBS, then press Connect OBS |
 | It can't hear you | Turn on Dictation in System Settings > Keyboard |

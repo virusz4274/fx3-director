@@ -8,6 +8,32 @@ struct Recipe: Codable, Equatable {
     var grade: Grade
     /// Colour correction on top of the look. Missing in older saved sets.
     var adjust: Adjust? = nil
+    var cameraName: String? = nil
+
+    /// Preserve the original Sony recipes. Translate only exact supported
+    /// values and keep camera-specific profiles on the matching body.
+    @MainActor func forCamera(_ device: Camera) -> [String: String] {
+        if !device.isFuji {
+            guard cameraName == CameraSource.fuji.rawValue else { return camera }
+            return camera.filter { key, value in
+                guard let setting = Setting(rawValue: key), setting != .mode, setting != .profile else { return false }
+                return device.options(setting).contains(value)
+            }
+        }
+        var compatible: [String:String] = [:]
+        for key in Setting.allCases {
+            guard let value = camera[key.rawValue], let field = device.row(key.tetherID) else { continue }
+            if let match = device.compatible(value, with: field) { compatible[key.rawValue] = match }
+            if key == .kelvin && (camera["wb"] == nil || camera["wb"] == "Kelvin") {
+                if device.options(.wb).contains("Kelvin") { compatible["wb"] = "Kelvin" }
+                if device.value(.wb) != "Kelvin" { compatible["kelvin"] = value }
+            }
+        }
+        if let value = camera["compensation"], device.row("compensation")?.choices.contains(value) == true {
+            compatible["compensation"] = value
+        }
+        return compatible
+    }
 
     static let lamps = "Curtains closed, ceiling light off, both lamps behind the person on. Amaran to one side of the face, just above eye level, and softened: through a softbox or diffuser, or turned to bounce off a pale wall."
     private static func cam(_ k: Int, _ iso: Int) -> [String: String] { ["profile": "PP11", "kelvin": "\(k)K", "iris": "f/2.8", "shutter": "1/50", "iso": "\(iso)", "focus": "AF-C"] }
@@ -87,6 +113,7 @@ enum Slot: String, CaseIterable, Identifiable {
     private let store: URL
     init() {
         store = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FX3 Director/sets.json")
+        guard !CommandLine.arguments.contains("--selftest") else { return }
         if let d = try? Data(contentsOf: store), let r = try? JSONDecoder().decode([String: Recipe].self, from: d) { recipes = r }
     }
     subscript(_ s: Slot) -> Recipe {
@@ -109,7 +136,8 @@ struct SetsRow: View {
     @ObservedObject var d: Director
     @ObservedObject var sets: Sets
     @ObservedObject var obs: OBS
-    private var locked: Bool { d.busy != nil || d.isRecording || !d.camera.isReady }
+    @ObservedObject var camera: Camera
+    private var locked: Bool { d.busy != nil || d.isRecording || camera.busy || !camera.isReady }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("Time of day", selection: $sets.day) { Text("Day call").tag(true); Text("Night video").tag(false) }.pickerStyle(.segmented).labelsHidden()
@@ -136,7 +164,7 @@ struct SetsRow: View {
                 Menu {
                     Section("Look for \(s.rawValue)") { ForEach(s.isDay ? Recipe.day : Recipe.night, id: \.name) { o in Button("\(o.name): \(o.about)") { sets[s] = o } } }
                     Divider()
-                    Button("Save what I have now as \(s.rawValue)") { d.save(to: s) }.disabled(!d.camera.isReady)
+                    Button("Save what I have now as \(s.rawValue)") { d.save(to: s) }.disabled(locked)
                 } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Change \(s.rawValue)")
             }
         }.frame(maxWidth: .infinity)

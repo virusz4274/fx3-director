@@ -1,6 +1,18 @@
 # How it works
 
-About 3,900 lines of Swift, with no outside packages.
+Swift and macOS frameworks handle the camera connections with no external camera SDK.
+
+## Camera connections
+
+`StudioCamera.swift` routes the main viewer, manual controls, Director requests, saved sets and recording commands to one selected camera. Switching bodies clears old frames and restores separate colour settings. The Sony driver gives the FX3 priority during initial USB discovery. If only the X-S20 is detected, the workspace offers **Connect in standby**.
+
+The X-S20 driver uses ImageCaptureCore and PTP. It checks the model, firmware 3.30 and advertised operations. `TetherController` serializes preview, reads and changes. It stops USB preview before a change, checks the resulting value and resumes preview in standby. Disconnect closes the session while keeping macOS device discovery available for a later connection.
+
+- **Preview.** The X-S20 supplies a volatile JPEG in store `0x10000002`. The driver checks the single handle `0x80000001`, store, format, protection, size and JPEG decode before issuing PTP `DeleteObject` for that fixed preview slot. It accepts no caller-supplied deletion handle. Stop uses the actual transaction ID returned at start and checks that the slot is empty.
+- **Movie.** The driver checks movie mode, a stable zero elapsed timer and remaining card time. It verifies the selected start or stop command before triggering once, then checks the camera timer for a positive value or repeated zeroes. The mode flag alone stays unchanged during recording. The timer can lag and cannot verify the card file.
+- **Monitoring.** Simultaneous USB preview caused a stop failure in testing, so it stays off throughout an X-S20 card take. HDMI can supply independent frames, subject to hardware testing. Selecting an HDMI view leaves the recording destination unchanged. See [recording and recovery](USB-CAMERA.md#record-and-monitor).
+
+New drivers implement `TetherCamera` and supply a `TetherModel`. Preview and movie control are separate optional capabilities. Validate each body and firmware against hardware before enabling them. Protocol references include [mikefsq/ptp’s Fujifilm implementation](https://github.com/mikefsq/ptp/blob/main/fuji/capture.go) and [libgphoto2’s PTP definitions](https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/ptp.h).
 
 ## One round of directing
 1. Take the newest still from the camera.
@@ -11,7 +23,7 @@ About 3,900 lines of Swift, with no outside packages.
 6. It speaks, then waits for you to answer or for the picture to change and settle.
 7. Repeat, usually until it says you're ready.
 
-Claude runs through the Claude Code login on the Mac with its tools switched off. It can look and answer, nothing else.
+Claude requests use your Claude Code login with tools switched off. The app applies supported changes itself. Requests can include live and reference stills. If a directed take has no live frames for review, the app skips that request. See [privacy](../README.md#your-privacy) for automatic lighting advice.
 
 ## Live LEDLYD controls
 Each lamp has its own Bluetooth connection, target, confirmed reading and update task. **Add light** starts a separate search. Selecting a lamp changes which controls you see. A short rate limit combines rapid edits so each lamp receives its latest target. Finding, connecting, naming, refreshing and saving a reading never change the light.
@@ -34,7 +46,11 @@ The Swift implementation is independent. Lumen’s [frame codec](https://github.
 | `App.swift` | The window |
 | `Director.swift` | The director: what it knows, how it decides, takes and reviews |
 | `Claude.swift` | Asks Claude a question about a picture |
-| `Camera.swift`, `Sony.swift` | Talks to the FX3 over USB |
+| `StudioCamera.swift`, `TetherPanel.swift` | Camera selection and controls in the main window |
+| `Camera.swift`, `Sony.swift`, `HDMI.swift` | Shared frame store, Sony USB and HDMI viewer |
+| `TetherCamera.swift`, `TetherController.swift`, `TetherUSB.swift` | Camera capabilities, session management and PTP transport |
+| `FujiCamera.swift`, `FujiISO.swift`, `FujiExposure.swift`, `FujiStatus.swift` | X-S20 identity checks, settings and status |
+| `FujiPreview.swift`, `FujiMovie.swift` | USB preview and card recording |
 | `Amaran.swift` | Talks to the light |
 | `LEDLYD.swift`, `LEDLYDBluetooth.swift`, `LEDLYDRig.swift`, `LEDLYDPanel.swift` | Per-lamp connections, white and colour controls, and presets |
 | `LEDLYDTests.swift`, `LEDLYDRigTests.swift`, `LEDLYDRecoveryTests.swift` | Hardware-free LEDLYD checks included in `--selftest` |
@@ -48,10 +64,10 @@ The Swift implementation is independent. Lumen’s [frame codec](https://github.
 | `Tests.swift`, `LightTests.swift` | Checks |
 
 ## Change how it directs
-The director's taste is plain English at the top of `Director.swift`, under `static let system`. Edit it, run `bash build.sh`, and you have a different director. This is the best place to start.
+The director's instructions are in `Director.swift`, under `cameraPrompt` and `system`. Edit them and run `zsh build.sh` to rebuild.
 
 ## Add a look
 Copy a line in `Sets.swift`, then change the name, the room, the camera and the light.
 
 ## A known limit
-The FX3 sends a slightly different picture over HDMI than over USB. `Grade.usb` corrects for that. It was measured on one camera with one capture card, so your colours may be slightly off. `Tests.pairs` is how it was measured.
+The FX3 sends a slightly different picture over HDMI than over USB. `Grade.usb` corrects for that using measurements from one FX3 and capture card. The Fujifilm path skips this Sony correction. App colour looks apply to the viewer and connected OBS output. In-camera settings such as film simulation affect the card recording.

@@ -2,7 +2,21 @@ import CoreImage
 import CoreGraphics
 import Foundation
 
-/// Colour looks (LUTs) for the S-Cinetone picture. The same table drives the preview here and the .cube file OBS records with.
+/// Only the FX3 needs the measured S-Cinetone HDMI-to-USB match. Keep the
+/// exported LUTs separate so OBS cannot reuse a table from the other body.
+enum CameraColour: Sendable {
+    case sony, fuji
+
+    var needsHDMIMatch: Bool { self == .sony }
+    var looksFolder: URL {
+        switch self {
+        case .sony: return Grade.folder
+        case .fuji: return Grade.folder.appendingPathComponent("Fujifilm")
+        }
+    }
+}
+
+/// Optional looks shared by the preview and the .cube file OBS records with.
 /// Every look first calms red patches in skin: it pulls redness towards the skin's own warm tone. Colour only, so texture stays.
 enum Grade: String, CaseIterable, Identifiable, Codable {
     case off = "No look", natural = "Natural skin", film = "Warm film", teal = "Teal and warm", night = "Moody night", amber = "Old film", earth = "Soft earth", cabin = "Cabin brown"
@@ -97,42 +111,44 @@ enum Grade: String, CaseIterable, Identifiable, Codable {
     }
 
     /// Red runs fastest, which is the order both .cube and Core Image use.
-    private func table(hdmi: Bool, _ a: Adjust = .none) -> [(Double, Double, Double)] {
+    private func table(matchHDMI: Bool, _ a: Adjust = .none) -> [(Double, Double, Double)] {
         let n = Double(Self.size - 1)
         return (0..<Self.size).flatMap { b in (0..<Self.size).flatMap { g in (0..<Self.size).map { r in
-            let c = (Double(r) / n, Double(g) / n, Double(b) / n), i = hdmi ? Self.usb(c.0, c.1, c.2) : c
+            let c = (Double(r) / n, Double(g) / n, Double(b) / n), i = matchHDMI ? Self.usb(c.0, c.1, c.2) : c
             return a.map(map(i.0, i.1, i.2))
         } } }
     }
-    /// For OBS, so it includes the HDMI correction, even for "No look".
-    func cube(_ a: Adjust = .none) -> String {
-        "TITLE \"FX3 Director \(rawValue)\"\nLUT_3D_SIZE \(Self.size)\n" + table(hdmi: true, a).map { String(format: "%.6f %.6f %.6f", $0.0, $0.1, $0.2) }.joined(separator: "\n") + "\n"
+    /// OBS receives the original HDMI signal. Include the camera match only when needed.
+    func cube(_ a: Adjust = .none, colour: CameraColour = .sony) -> String {
+        "TITLE \"FX3 Director \(rawValue)\"\nLUT_3D_SIZE \(Self.size)\n" + table(matchHDMI: colour.needsHDMIMatch, a).map { String(format: "%.6f %.6f %.6f", $0.0, $0.1, $0.2) }.joined(separator: "\n") + "\n"
     }
     static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/FX3 Director/Looks") }
-    var file: URL { Self.folder.appendingPathComponent(rawValue + ".cube") }
+    func file(for colour: CameraColour) -> URL { colour.looksFolder.appendingPathComponent(rawValue + ".cube") }
     /// Written every time, so an updated app never leaves an old table behind.
-    static func writeAll() throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for g in allCases { try g.cube().write(to: g.file, atomically: true, encoding: .utf8) }
+    static func writeAll(colour: CameraColour = .sony) throws {
+        try FileManager.default.createDirectory(at: colour.looksFolder, withIntermediateDirectories: true)
+        for g in allCases { try g.cube(colour: colour).write(to: g.file(for: colour), atomically: true, encoding: .utf8) }
     }
 
     private static let context = CIContext(options: [.cacheIntermediates: false])
-    private static var filters: [String: CIFilter] = [:]
-    private static var corrected: (Grade, Adjust, Bool)?
-    /// `hdmi`: the picture came straight from the HDMI cable and still needs correcting.
-    @MainActor func apply(_ img: CGImage, hdmi: Bool = false, _ a: Adjust = .none) -> CGImage {
-        guard self != .off || hdmi || a != .none else { return img }
+    @MainActor private static var filters: [String: CIFilter] = [:]
+    @MainActor private static var corrected: (Grade, Adjust, Bool)?
+    /// USB and already-normalized frames only need the user's look and adjustments.
+    @MainActor func apply(_ img: CGImage, hdmi: Bool = false, _ a: Adjust = .none, colour: CameraColour = .sony) -> CGImage {
+        let matchHDMI = hdmi && colour.needsHDMIMatch
+        guard self != .off || matchHDMI || a != .none else { return img }
         // Only the newest correction is kept: dragging a slider makes many.
-        let key = a == .none ? rawValue + (hdmi ? "+hdmi" : "") : "corrected"
-        if a != .none, Self.corrected?.0 != self || Self.corrected?.1 != a || Self.corrected?.2 != hdmi { Self.filters[key] = nil; Self.corrected = (self, a, hdmi) }
+        let key = a == .none ? rawValue + (matchHDMI ? "+hdmi" : "") : "corrected"
+        if a != .none, Self.corrected?.0 != self || Self.corrected?.1 != a || Self.corrected?.2 != matchHDMI { Self.filters[key] = nil; Self.corrected = (self, a, matchHDMI) }
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         if Self.filters[key] == nil {
-            let floats: [Float] = table(hdmi: hdmi, a).flatMap { [Float($0.0), Float($0.1), Float($0.2), Float(1)] }
+            let floats: [Float] = table(matchHDMI: matchHDMI, a).flatMap { [Float($0.0), Float($0.1), Float($0.2), Float(1)] }
             let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
             Self.filters[key] = CIFilter(name: "CIColorCubeWithColorSpace", parameters: ["inputCubeDimension": Self.size, "inputCubeData": data, "inputColorSpace": space])
         }
         guard let f = Self.filters[key] else { return img }
         f.setValue(CIImage(cgImage: img), forKey: kCIInputImageKey)
+        defer { f.setValue(nil, forKey: kCIInputImageKey) }
         return f.outputImage.flatMap { Self.context.createCGImage($0, from: $0.extent, format: .RGBA8, colorSpace: space) } ?? img
     }
 }
