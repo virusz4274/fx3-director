@@ -53,23 +53,30 @@ extension Director {
 
     func apply(_ recipe: Recipe) async throws {
         let plan = try recipe.sceneLights.isEmpty ? nil : lighting.plan(recipe.sceneLights)
-        let compatible = recipe.forCamera(camera).filter { key, value in
+        let compatible = compatibleSettings(recipe)
+        let skipped = recipe.camera.keys.filter { compatible[$0] == nil }.sorted()
+        if !skipped.isEmpty { say(.change, "Unavailable on this camera. Skipping " + skipped.joined(separator: ", ")) }
+        try await execute(compatible, plan: plan, grade: recipe.grade, adjust: recipe.adjust ?? .none)
+    }
+
+    func compatibleSettings(_ recipe: Recipe) -> [String: String] {
+        recipe.forCamera(camera).filter { key, value in
             guard let setting = Setting(rawValue: key) else { return key == "compensation" }
             if setting == .kelvin, camera.value(.wb) != "Kelvin", camera.options(.wb).contains("Kelvin") {
                 return camera.usesTether || camera.exactTarget(setting, value: value) != nil
             }
             return camera.exactTarget(setting, value: value) != nil
         }
-        let skipped = recipe.camera.keys.filter { compatible[$0] == nil }.sorted()
-        if !skipped.isEmpty { say(.change, "Unavailable on this camera. Skipping " + skipped.joined(separator: ", ")) }
-        try await execute(compatible, plan: plan, grade: recipe.grade, adjust: recipe.adjust ?? .none)
     }
 
-    private func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust) async throws {
+    func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust,
+                 includesGrade: Bool = true, tracking: SceneRecovery? = nil) async throws {
         let session = camera.sessionID
+        let profile = lighting.activeProfile.id
         func check() throws {
             try Task.checkCancellation()
-            guard !editsLocked, session == camera.sessionID else {
+            if !values.isEmpty { try checkProfileCamera() }
+            guard !editsLocked, session == camera.sessionID, profile == lighting.activeProfile.id else {
                 throw CameraError("Settings are locked or the session changed. Check the most recent readings.")
             }
         }
@@ -81,6 +88,9 @@ extension Director {
             guard let value = Int(kelvin.filter(\.isNumber)), (1000...20000).contains(value) else {
                 throw CameraError("Invalid white balance temperature.")
             }
+        }
+        if let target = ordered["compensation"], camera.row("compensation")?.choices.contains(target) != true {
+            throw CameraCommandError.stale
         }
         // Validate the entire plan before the first write. Some bodies expose
         // their temperature descriptor only after switching to Kelvin.
@@ -96,43 +106,57 @@ extension Director {
             try check()
             let before = camera.value(key)
             let result = try await camera.setExact(key, to: value)
+            tracking?.confirmedCamera[key.rawValue] = result
             say(.change, "\(key.title) \(before) → \(result)")
         }
         if let target = ordered["compensation"] {
             try check()
             guard let field = camera.row("compensation"), field.choices.contains(target) else { throw CameraCommandError.stale }
-            if field.value != target { _ = try await camera.set(field, to: target) }
+            if field.value != target {
+                let result = try await camera.set(field, to: target)
+                tracking?.confirmedCamera["compensation"] = result
+                say(.change, "Compensation \(field.value) → \(result)")
+            }
         }
         try check()
         if let plan {
-            let report = await lighting.apply(plan)
+            let report = await lighting.apply(plan, rememberLights: tracking == nil)
+            tracking?.lights = report
             for message in report.messages { say(.change, message) }
             try report.requireSuccess()
         }
         try check()
-        if adjust != frames.adjust || grade != frames.grade {
+        let lookChanged = adjust != frames.adjust || grade != frames.grade
+        // A failed OBS update can leave the local preview ahead of OBS.
+        if includesGrade && (lookChanged || (tracking != nil && obs.isReady)) {
             if adjust != frames.adjust { keep(adjust) }
+            if lookChanged { tracking?.newLook = SceneLook(grade: grade, adjust: adjust) }
             try await setGrade(grade)
         }
+    }
+
+    func currentRecipe(name: String) -> Recipe {
+        var values: [String: String] = [:]
+        for key in Setting.allCases {
+            if key == .kelvin && camera.value(.wb) != "Kelvin" { continue }
+            let value = camera.value(key)
+            if camera.options(key).contains(value), !value.hasPrefix("Photo") { values[key.rawValue] = value }
+        }
+        if let ev = camera.row("compensation"), ev.choices.contains(ev.value) { values[ev.id] = ev.value }
+        return Recipe(name: name, about: "Saved by you", room: "As in the reference picture.",
+                      camera: values, grade: frames.grade, adjust: frames.adjust == .none ? nil : frames.adjust,
+                      cameraName: camera.source.rawValue, cameraProfile: camera.source.id, lights: lighting.snapshot())
     }
 
     func save(to slot: Slot) {
         guard !editsLocked, !camera.demo || !persists else { return }
         let image = frames.graded
-        let lights = lighting.snapshot()
-        guard image != nil || camera.isReady || !lights.isEmpty else {
+        var recipe = currentRecipe(name: "My \(slot.rawValue)")
+        guard image != nil || camera.isReady || !recipe.sceneLights.isEmpty else {
             say(.problem, "Connect a camera or assign a light before saving.")
             return
         }
-        var values: [String: String] = [:]
-        for key in Setting.allCases {
-            let value = camera.value(key)
-            if camera.options(key).contains(value), !value.hasPrefix("Photo") { values[key.rawValue] = value }
-        }
-        if let ev = camera.row("compensation"), ev.choices.contains(ev.value) { values[ev.id] = ev.value }
-        let recipe = Recipe(name: "My \(slot.rawValue)", about: "Saved by you", room: "As in the reference picture.",
-                            camera: values, grade: frames.grade, adjust: frames.adjust == .none ? nil : frames.adjust,
-                            cameraName: camera.source.rawValue, cameraProfile: camera.source.id, lights: lights, pictureID: UUID())
+        recipe.pictureID = UUID()
         sets[slot] = recipe
         guard sets.problem == nil else { return }
         if let image { sets.savePicture(image, for: recipe) }

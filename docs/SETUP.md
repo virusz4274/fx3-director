@@ -40,6 +40,8 @@ Use **View → HDMI** for a capture input independently of USB control. The opti
 
 Connect each lamp once and assign a role in the studio. Legacy sets use the optional **Key** role. New sets can include several different providers. Confirm what each lamp reports before saving a set. See [lighting roles and recovery](LIGHTS.md).
 
+Open **Scenes & equipment profiles…** in the Director pane to save a room's equipment assignments and create any number of named scenes. The [scene guide](SCENES.md) explains camera matching, selective recall, JSON sharing and recovery. Existing Day and Night slots remain available.
+
 ### WLED
 
 Choose **WLED…** and enter the controller’s private IPv4 address. Grant local network permission if prompted. Check the master and segment readings before making any changes. Start with a solid, isolated linear segment, with outgoing sync, playlists and realtime input off.

@@ -2,6 +2,8 @@
 
 Light controls work without a camera, OBS or an AI provider. A **role** is the job a light does in a scene. Assign roles in the studio beside each connected light. A local identifier suffix helps distinguish lamps with the same name. Neither that suffix nor the name selects a lamp.
 
+Role assignments and per-light AI permissions belong to the active [equipment profile](SCENES.md). Named scenes can omit individual controls and mark a light optional. The Day and Night slots keep their original quick recall behaviour.
+
 1. Connect a light using the instructions below. Confirm the reading on the device.
 2. Choose **Role** and assign **Key**, **Fill**, **Background**, **Rim**, **Hair**, **Accent**, **Practical** or **Ambient**. Reassigning moves the role and clears its AI permission. Choose **Remove assignment** to keep only manual controls.
 3. Use the on/off, brightness or colour controls where supported. A brightness-only edit keeps the current colour mode. Changes are live. Integrated edits are locked during countdown, recording, streaming and uncertain recording status.

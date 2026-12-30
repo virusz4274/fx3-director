@@ -16,6 +16,7 @@ import AVFoundation
     @Published var prompter = true
     @Published var ask = ""
     @Published var confirmLive = false
+    @Published var showLibrary = false
 }
 
 @main struct Main {
@@ -470,6 +471,14 @@ struct DirectorPane: View {
                     .toggleStyle(.button).help("Speak the director's notes").accessibilityLabel("Speak notes")
             }
             OBSRow(d: d, obs: d.obs).disabled(camera.demo || StudioStorage.offline)
+            Button { ui.showLibrary = true } label: {
+                Label("Scenes & equipment profiles…", systemImage: "rectangle.stack")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled((camera.demo && d.persists) || d.editsLocked || d.busy != nil)
+            .sheet(isPresented: $ui.showLibrary) {
+                StudioLibraryView(director: d, library: d.sceneLibrary, lighting: d.lighting, camera: camera, obs: obs)
+            }
             SetsRow(d: d, sets: d.sets, obs: obs, camera: camera)
             TextField("What are we making today? Where, what mood, how long?", text: $d.brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)

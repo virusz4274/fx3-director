@@ -51,7 +51,11 @@ public struct LightReport: Equatable, Sendable {
     /// A restore is a new, explicit plan. Never replay a value the adapter
     /// couldn't observe, or restore across a reconnect or subsequent edit.
     public func restorePlan(current: LightBaseline) throws -> LightPlan {
-        let previous = try results.compactMap { result -> SceneLight? in
+        try ScenePlanner.plan(restoreChanges(current: current), current: current)
+    }
+
+    public func restoreChanges(current: LightBaseline) throws -> [SceneLight] {
+        try results.compactMap { result -> SceneLight? in
             guard result.receipt.outcome == .confirmed, let before = result.before,
                   let after = result.receipt.observed else { return nil }
             let role = result.request.role
@@ -61,7 +65,6 @@ public struct LightReport: Equatable, Sendable {
             let patch = result.request.change.previousValues(in: before.reading)
             return patch.isEmpty ? nil : .init(role: role, change: patch)
         }
-        return try ScenePlanner.plan(previous, current: current)
     }
 }
 

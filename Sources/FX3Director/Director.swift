@@ -40,6 +40,8 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
     private let demoAdvisor = StudioAdvisor(offline: true)
     var advisor: StudioAdvisor { camera.demo && persists ? demoAdvisor : liveAdvisor }
     let lighting: StudioLighting
+    let sceneLibrary: SceneLibrary
+    @Published var sceneRecovery: SceneRecovery?
     let camera: Camera, frames: FrameStore, amaran: Amaran, obs = OBS(), sets: Sets, cleaner = CleanQueue()
     let journal = TakeJournal()
     var manualTake: TakeCoordinator?
@@ -113,8 +115,10 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem }; l
         let offline = StudioStorage.offline || camera.simulatedOnly
         self.liveAdvisor = advisor ?? StudioAdvisor(offline: offline)
         sets = Sets(enabled: !offline)
+        sceneLibrary = SceneLibrary(enabled: !offline)
         self.camera = camera; self.frames = frames; self.amaran = amaran ?? Amaran()
         lighting = StudioLighting(amaran: self.amaran, demo: offline)
+        lighting.profileBusy = { [weak self] in self?.busy != nil || self?.takeSince != nil }
         lighting.isLocked = { [weak self] in
             guard let self else { return true }
             return editsLocked || (camera.demo && !lighting.demo)

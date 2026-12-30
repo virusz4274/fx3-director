@@ -20,6 +20,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **[Experimental USB provider](docs/GPHOTO.md)** | An optional libgphoto2 helper reads recognised settings on additional cameras. No movie or write support. |
 | **Sets the FX3** | ISO, shutter, iris, white balance, picture profile and focus mode, over one USB cable. |
 | **[Lighting](docs/LIGHTS.md)** | Assign roles to amaran, LEDLYD and WLED lights. Recall mixed scenes and verify changes per light. |
+| **[Scenes and equipment profiles](docs/SCENES.md)** | Save named setups, switch rooms, review selected camera and lighting changes, and restore confirmed values. |
 | **LEDLYD Integration** | Control multiple connected lights independently. Adjust white temperature or, on compatible lights, hue and saturation. Works without a camera, OBS, amaran or AI. |
 | **One-click looks** | 26 ready looks: 6 for day, 20 for night. Keep four of each on the main screen, or save your own. |
 | **Colour** | 7 colour looks, correction sliders, and "match this picture" for a reference you like. |
