@@ -1,4 +1,6 @@
 .build/
+.venv/
+__pycache__/
 *.app/
 .DS_Store
 rig.json
