@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import sys
 import time
+from uuid import UUID
 
 import av
 
@@ -33,6 +34,21 @@ PASSIVE = {"hello_request", "heart_beat_request", "heart_beat_response", "discon
 LINK_ERROR = "Phone connection lost. Check recording on the phone before reconnecting."
 STALE_VIDEO = "Phone preview stalled. Check the phone and reconnect."
 JPEG_LIMIT = 3 * 1024 * 1024 - 1024  # Leave headroom for JSON after base64 encoding.
+
+
+def phone_id(info):
+    """Only expose a nonzero UUID from an already paired session."""
+    raw = info.get("uuid") if isinstance(info, dict) else None
+    if not isinstance(raw, str) or len(raw) not in (32, 36):
+        return None
+    try:
+        ident = UUID(raw)
+    except ValueError:
+        return None
+    # UUID() alone also accepts misplaced hyphens and other non-hex characters.
+    if ident.int and raw.lower() in (str(ident), ident.hex):
+        return str(ident)
+    return None
 
 
 def busy(state):
@@ -372,7 +388,10 @@ class Bridge:
                 self.phone.password = None
                 if self.phone._sig:
                     self.phone._sig.password = None
-            return await self.phone.command("status", None)
+            status = await self.phone.command("status", None)
+            if ident := phone_id(self.phone.remote_info):
+                status["phoneID"] = ident
+            return status
         if not self.phone:
             raise Problem("Connect the phone first.")
         return await self.phone.command(action, request.get("value"))

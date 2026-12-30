@@ -11,7 +11,7 @@ from unittest.mock import patch
 import av
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bridge import AuthError, Bridge, Phone, Problem, pm
+from bridge import AuthError, Bridge, Phone, Problem, phone_id, pm
 
 
 def image(pts, w=320, h=180):
@@ -255,22 +255,58 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PipeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_open_reads_camera_without_enabling_preview(self):
+    def setUp(self):
+        self.enterContext(patch("bridge.asyncio.sleep"))
+
+    async def open_fixture(self, info):
         async def connected(camera, timeout, busy_retry_secs):
             self.assertEqual(busy_retry_secs, 0)
             camera._dc = Channel(camera)
             camera.state = "connected"
+            camera.remote_info = info
             await camera.read_all_properties()
 
         app = Bridge()
-        with patch.object(Phone, "connect", connected), patch("bridge.asyncio.sleep"):
+        with patch.object(Phone, "connect", connected):
             opened = await app.reply(dict(id=1, action="open", host="10.1.2.3", password="private-password"))
-            self.assertTrue(opened["ok"])
-            self.assertTrue(opened["canRecord"])
-            self.assertNotIn("private-", json.dumps(opened))
-            self.assertEqual(set(app.phone._dc.sent), {"read_property_request"})
-            self.assertFalse((await app.reply(dict(id=2, action="open")))["ok"])
-            await app.close()
+        self.addAsyncCleanup(app.close)
+        return app, opened
+
+    async def test_open_reads_camera_without_enabling_preview(self):
+        ident = "4cdf8619-113a-4043-bcff-93edd5c771ef"
+        app, opened = await self.open_fixture(dict(uuid=ident.upper(), device_name="private-name"))
+        self.assertTrue(opened["ok"])
+        self.assertTrue(opened["canRecord"])
+        self.assertEqual(opened["phoneID"], ident)
+        self.assertEqual(set(opened), {"id", "ok", "rows", "recording", "canRecord", "phoneID"})
+        self.assertNotIn("private-", json.dumps(opened))
+        self.assertEqual(set(app.phone._dc.sent), {"read_property_request"})
+        status = await app.reply(dict(id=2, action="status"))
+        self.assertTrue(status["ok"])
+        self.assertNotIn(ident, json.dumps(status))
+        self.assertNotIn("phoneID", status)
+        self.assertFalse((await app.reply(dict(id=3, action="open")))["ok"])
+
+    async def test_missing_or_invalid_uuid_still_allows_a_one_time_connection(self):
+        # A connected CameraSession always supplies a dictionary to its property handlers.
+        for invalid in (None, [], "unexpected"):
+            self.assertIsNone(phone_id(invalid))
+        for info in ({}, {"uuid": 42}, {"uuid": "private-name"}, {"uuid": "0" * 32},
+                     {"uuid": "00000000-0000-0000-0000-000000000000"},
+                     {"uuid": "4cdf861-9113a-4043-bcff-93edd5c771ef"}):
+            with self.subTest(info=info):
+                _, opened = await self.open_fixture(info)
+                self.assertTrue(opened["ok"])
+                self.assertNotIn("phoneID", opened)
+                self.assertNotIn("private-", json.dumps(opened))
+
+    async def test_failed_initial_status_does_not_return_phone_id(self):
+        ident = "4cdf8619-113a-4043-bcff-93edd5c771ef"
+        with patch.object(Phone, "command", side_effect=Problem("Status unavailable.")):
+            _, opened = await self.open_fixture(dict(uuid=ident))
+        self.assertFalse(opened["ok"])
+        self.assertNotIn("phoneID", opened)
+        self.assertNotIn(ident, json.dumps(opened))
 
     async def test_local_address_only_and_no_credentials_in_errors(self):
         app = Bridge()
