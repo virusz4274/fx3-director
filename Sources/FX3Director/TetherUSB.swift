@@ -69,7 +69,11 @@ struct TetherRequests {
     private static weak var owner: TetherUSB?
     private let vendor: UInt16
     private let product: UInt16
-    private let browser = ICDeviceBrowser()
+    // Stopping and immediately restarting discovery can leave an attached
+    // camera missing until it is unplugged. Keep the local device list alive
+    // after first use, but always close the session and release its delegate.
+    private static let discovery = ICDeviceBrowser()
+    private var browser: ICDeviceBrowser { Self.discovery }
     private var camera: ICCameraDevice?
     private var started = false
     private var opening: CheckedContinuation<Void, Error>?
@@ -96,6 +100,10 @@ struct TetherRequests {
                 opening = wait
                 armTimeout(6, "No matching camera responded. Check USB tethering mode and the cable.")
                 browser.delegate = self
+                if browser.isBrowsing {
+                    selectCamera()
+                    return
+                }
                 browser.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue:
                     ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue)!
                 browser.start()
@@ -207,7 +215,6 @@ struct TetherRequests {
         camera?.delegate = nil
         camera = nil
         browser.delegate = nil
-        browser.stop()
         if Self.owner === self { Self.owner = nil }
         opening?.resume(throwing: error)
         pending?.resume(throwing: error)

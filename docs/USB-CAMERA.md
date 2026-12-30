@@ -9,6 +9,8 @@ The USB Camera window supports the Fujifilm X-S20 with firmware 3.30. It uses ma
 
 Check recording on the camera itself. This window cannot start, stop or confirm SD recording. The FX3 director and recording controls in the main window remain separate.
 
+Disconnect closes the camera session. macOS keeps the local device list available until the app quits so you can reconnect without unplugging. The window sends no camera commands while disconnected.
+
 ## Changing movie ISO
 
 Choose ISO from the menu, check that the camera is in movie standby and click **Apply in standby**. The other six settings are read-only. Choices come from the camera. Switching mode or locking ISO can make the menu unavailable. The camera retains the new value when you disconnect.
