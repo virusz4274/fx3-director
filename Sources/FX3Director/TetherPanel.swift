@@ -223,7 +223,7 @@ struct CameraConnection: View {
                 if let error = camera.phoneError { Text(error).foregroundStyle(.orange) }
                 if case .problem(let text) = camera.link { Text(text).foregroundStyle(.orange) }
                 if let phone = camera.retryPhone {
-                    Text(verbatim: phone.title + " · " + phone.host).font(.headline).monospacedDigit()
+                    Text(verbatim: phone.label).font(.headline).monospacedDigit()
                     Text(camera.recordingUnknown
                         ? "Check recording on this phone first. Reconnect to refresh its status."
                         : "Open Blackmagic Camera on the same trusted Wi-Fi network.")

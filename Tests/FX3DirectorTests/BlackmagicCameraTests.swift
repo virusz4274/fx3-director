@@ -4,7 +4,7 @@ import Testing
 
 /// Exercises the real adapter, camera facade and take controls without discovery or a socket.
 private actor PhoneFixture: BlackmagicChannel {
-    enum Fault { case none, wrongID, lostStop, badJPEG, unconfirmedISO }
+    enum Fault { case none, wrongID, lostStop, lostFrame, badJPEG, unconfirmedISO }
     private let fault: Fault
     private var still: Data?
     private var iso = "Auto"
@@ -51,6 +51,7 @@ private actor PhoneFixture: BlackmagicChannel {
         case "setISO":
             if fault != .unconfirmedISO { iso = msg["value"] as? String ?? "" }
         case "frame":
+            if fault == .lostFrame { offline = true; throw BlackmagicPipeError.closed }
             if fault == .badJPEG { response["jpeg"] = Data([1, 2]).base64EncodedString() }
             else if let still { response["jpeg"] = still.base64EncodedString(); self.still = nil }
         case "preview", "pause", "status", "close": break
@@ -356,6 +357,159 @@ private struct StoredPhone: Codable, Equatable {
         await reopened.finish()
     }
 
+    @Test func failedNewPhoneDoesNotRetryThePreviousPhone() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        f.pair(camera)
+        try await waitFor { camera.isReady }
+        let original = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+        let other = "10.12.13.15"
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (other, "correct"))]
+        camera.connectPhone(host: other, password: "wrong", title: "Wide", remember: true, replacing: nil)
+        try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
+        #expect(camera.savedPhones == [original] && camera.retryPhone == nil)
+        camera.reconnect()
+        #expect(camera.showPhoneConnection && f.launches == 2)
+        let retry = BlackmagicConnectionDraft(saved: camera.savedPhones, retry: camera.phoneRetryForm)
+        #expect(retry.method == .manual && retry.address == other && retry.name == "Wide" && retry.password.isEmpty)
+        #expect(try f.records() == [StoredPhone(phone: original, password: f.secret)])
+    }
+
+    @Test func guestAtSavedAddressBlocksPasswordReuseForThisSessionOnly() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        f.pair(camera)
+        try await waitFor { camera.isReady }
+        let saved = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+        let before = try #require(f.defaults.data(forKey: f.key))
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (f.address, "guest"))]
+        camera.connectPhone(host: f.address, password: "guest", title: "Guest", remember: false, replacing: nil)
+        try await waitFor { camera.isReady }
+        await camera.tether.shutdown()
+        let row = try #require(camera.savedPhones.first)
+        #expect(row.id == saved.id && row.host == nil)
+        camera.reconnectPhone(row)
+        #expect(f.launches == 2 && camera.phoneToEdit == row)
+        #expect(f.defaults.data(forKey: f.key) == before)
+        let reopened = await f.camera()
+        #expect(reopened.savedPhones == [saved])
+        camera.forgetPhone(row)
+        #expect(try f.records().isEmpty)
+    }
+
+    @Test func swappedAddressesPreserveBothPhonesWithoutReusingAReassignedAddress() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        f.pair(camera)
+        try await waitFor { camera.isReady }
+        let desk = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+        let other = "10.12.13.15"
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (other, "second"))]
+        camera.connectPhone(host: other, password: "second", title: "Wide", remember: true, replacing: nil)
+        try await waitFor { camera.isReady }
+        let wide = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+
+        f.pending = [PhoneFixture(phoneID: f.first, expected: (other, "new"))]
+        camera.connectPhone(host: other, password: "new", title: "Desk", remember: true, replacing: desk)
+        try await waitFor { camera.isReady }
+        await camera.finish()
+        let reopened = await f.camera()
+        let moved = try #require(reopened.retryPhone)
+        #expect(moved.id == desk.id && moved.host == other)
+        let displaced = try #require(reopened.savedPhones.first { $0.id == wide.id })
+        #expect(displaced.host == nil)
+        #expect(try f.records() == [StoredPhone(phone: moved, password: "new"),
+                                    StoredPhone(phone: displaced, password: "second")])
+        reopened.reconnectPhone(displaced)
+        #expect(f.launches == 3 && reopened.phoneToEdit == displaced && reopened.showPhoneConnection)
+        reopened.showPhoneConnection = false
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (f.address, "second"))]
+        reopened.connectPhone(host: f.address, password: "second", title: "Wide", remember: true, replacing: displaced)
+        try await waitFor { reopened.isReady }
+        await reopened.finish()
+        let final = await f.camera()
+        #expect(final.savedPhones.map(\.id) == [wide.id, desk.id])
+        #expect(final.savedPhones.map(\.host) == [f.address, other])
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (f.address, "second"))]
+        final.reconnect()
+        try await waitFor { final.isReady }
+        await final.finish()
+    }
+
+    @Test func rediscoveredPhoneRetainsItsNameAndDuplicateMenuTitlesIncludeTheAddress() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        f.pair(camera)
+        try await waitFor { camera.isReady }
+        let desk = try #require(camera.retryPhone)
+        await camera.tether.shutdown()
+        let other = "10.12.13.15", moved = "10.12.13.16"
+        f.pending = [PhoneFixture(phoneID: f.second, expected: (other, "other"))]
+        camera.connectPhone(host: other, password: "other", title: "Desk", remember: true, replacing: nil)
+        try await waitFor { camera.isReady }
+        #expect(camera.connectTitle.contains(other))
+        await camera.tether.shutdown()
+        f.pending = [PhoneFixture(phoneID: f.first, expected: (moved, "updated"))]
+        camera.connectPhone(host: moved, password: "updated", title: "Blackmagic Camera", automaticTitle: true,
+                            remember: true, replacing: nil)
+        try await waitFor { camera.isReady }
+        await camera.finish()
+        let reopened = await f.camera()
+        let updated = try #require(reopened.retryPhone)
+        #expect(updated.id == desk.id && updated.host == moved && updated.title == "Desk")
+        #expect(reopened.connectTitle.contains(moved))
+        #expect(try f.records().map(\.password) == ["updated", "other"])
+    }
+
+    @Test func frameLossRequiresStatusFromTheOriginalPhone() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        camera.wantsLiveView = true
+        let drop = PhoneFixture(fault: .lostFrame, phoneID: f.first)
+        f.pair(camera, fixture: drop)
+        try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
+        let saved = try #require(camera.retryPhone)
+        #expect(await drop.actions.contains("frame"))
+        #expect(camera.recordingUnknown)
+        camera.forgetPhone(saved)
+        try #require(camera.savedPhones == [saved])
+        await camera.select(.fuji, connect: false)
+        #expect(camera.isPhone)
+        camera.wantsLiveView = false
+        let same = PhoneFixture(phoneID: f.first)
+        f.pending = [same]
+        camera.reconnect()
+        try await waitFor { camera.isReady }
+        #expect(!camera.recordingUnknown)
+        await camera.finish()
+        #expect(await same.actions.starts(with: ["open", "status"]))
+        #expect(await same.actions.allSatisfy { ["open", "status", "close"].contains($0) })
+    }
+
+    @Test func badPreviewWithConfirmedStandbyDoesNotLockPhoneSelection() async throws {
+        let f = PhoneSetup()
+        defer { f.clean() }
+        let camera = await f.camera()
+        camera.wantsLiveView = true
+        let fixture = PhoneFixture(fault: .badJPEG, phoneID: f.first)
+        f.pair(camera, fixture: fixture)
+        try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
+        let actions = await fixture.actions
+        #expect(actions.suffix(4) == ["frame", "status", "pause", "close"])
+        #expect(!camera.recordingUnknown)
+        await camera.select(.fuji, connect: false)
+        #expect(camera.isFuji)
+    }
+
     @Test func passwordChangedElsewhereDuringPairingIsNotOverwritten() async throws {
         let f = PhoneSetup()
         defer { f.clean() }
@@ -366,8 +520,9 @@ private struct StoredPhone: Codable, Equatable {
         await camera.tether.shutdown()
 
         let newer = try JSONEncoder().encode([StoredPhone(phone: phone, password: "newer")])
-        f.pending = [PhoneFixture(phoneID: f.first, expected: (phone.host, "replacement"))]
-        camera.connectPhone(host: phone.host, password: "replacement", title: phone.title,
+        let host = try #require(phone.host)
+        f.pending = [PhoneFixture(phoneID: f.first, expected: (host, "replacement"))]
+        camera.connectPhone(host: host, password: "replacement", title: phone.title,
                             remember: true, replacing: phone)
         // The main actor hasn't yielded to the new connection yet. Only the password changes.
         #expect(camera.tether.phase == .connecting)
@@ -378,7 +533,7 @@ private struct StoredPhone: Codable, Equatable {
         camera.forgetPhone(phone)
         #expect(f.defaults.data(forKey: f.key) == newer)
         let reopened = await f.camera()
-        f.pending = [PhoneFixture(phoneID: f.first, expected: (phone.host, "newer"))]
+        f.pending = [PhoneFixture(phoneID: f.first, expected: (host, "newer"))]
         reopened.reconnect()
         try await waitFor { reopened.isReady }
         await reopened.finish()
@@ -425,8 +580,8 @@ private struct StoredPhone: Codable, Equatable {
         #expect(f.defaults.data(forKey: f.legacyKey) == legacy && f.defaults.object(forKey: f.key) == nil)
 
         func connect(_ id: UUID, remember: Bool) {
-            f.pending = [PhoneFixture(phoneID: id, expected: (desk.host, f.secret))]
-            camera.connectPhone(host: desk.host, password: f.secret, title: desk.title,
+            f.pending = [PhoneFixture(phoneID: id, expected: (f.address, f.secret))]
+            camera.connectPhone(host: f.address, password: f.secret, title: desk.title,
                                 remember: remember, replacing: desk)
         }
         connect(f.first, remember: false)
@@ -499,6 +654,12 @@ private struct StoredPhone: Codable, Equatable {
         update(f.first, password: "wrong")
         try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
         #expect(camera.savedPhones == [old] && f.defaults.data(forKey: f.key) == stored)
+        camera.reconnect()
+        #expect(camera.showPhoneConnection && camera.phoneToEdit == old && f.launches == 2)
+        let retry = BlackmagicConnectionDraft(saved: camera.savedPhones, editing: camera.phoneToEdit,
+                                              retry: camera.phoneRetryForm)
+        #expect(retry.replacing == old && retry.address == moved && retry.name == "Wide" && retry.password.isEmpty)
+        camera.showPhoneConnection = false
         update(f.second, password: "new")
         try await waitFor { camera.tether.phase == .idle && camera.tether.problem != nil }
         #expect(camera.savedPhones == [old] && f.defaults.data(forKey: f.key) == stored)

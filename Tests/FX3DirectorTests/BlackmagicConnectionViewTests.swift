@@ -142,10 +142,19 @@ import Testing
         let draft = BlackmagicConnectionDraft()
         draft.method = .manual
         draft.name = "  "
-        #expect(draft.title == "Blackmagic Camera")
+        #expect(draft.title == "Blackmagic Camera" && draft.automaticTitle)
         draft.name = "  At\ndesk "
-        #expect(draft.title == "At desk")
+        #expect(draft.title == "At desk" && !draft.automaticTitle)
         draft.name = String(repeating: "a", count: 65)
         #expect(draft.title.count == 64)
+    }
+
+    @Test func retryKeepsTheDiscoveredLabelWithoutRenamingAnExistingPhone() {
+        let form = BlackmagicPhones.RetryForm(host: "10.1.2.3", name: "Galaxy", automaticTitle: true, replacing: nil)
+        let retry = BlackmagicConnectionDraft(retry: form)
+        #expect(retry.address == form.host && retry.title == form.name && retry.automaticTitle)
+        #expect(retry.password.isEmpty)
+        retry.name = "Wide"
+        #expect(!retry.automaticTitle)
     }
 }

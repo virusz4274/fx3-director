@@ -330,6 +330,13 @@ import StudioCore
             }
         } catch is CancellationError {} catch {
             problem = error.localizedDescription + " Check recording on the camera before reconnecting."
+            // A preview failure can arrive before the next live tally. Confirm
+            // standby once while closing, or require recovery on the same peer.
+            if phase == .ready, !recordingUnknown, recordingSince == nil,
+               camera.liveMoviePermission != nil, let observer = camera.observation {
+                phase = .closing
+                try? await updateTimer(observer, opening: true)
+            }
         }
         if recordingSince != nil { recordingUnknown = true }
         phase = .closing

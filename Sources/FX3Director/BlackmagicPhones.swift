@@ -4,9 +4,13 @@ import Combine
 /// Phone details shown in the picker. Passwords stay out of the view model.
 struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     let id: UUID
-    let host: String
+    // A verified phone can take over another saved phone's Wi-Fi address.
+    // Keep the displaced phone, but never reuse its password at that address.
+    var host: String?
     let title: String
     let remoteID: UUID
+    var addressLabel: String { host ?? "Update address · \(id.uuidString.suffix(4))" }
+    var label: String { title + " · " + addressLabel }
 
     static func displayName(_ raw: String) -> String {
         let text = raw.components(separatedBy: .controlCharacters).joined(separator: " ")
@@ -28,7 +32,16 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     private var snapshot: Data?
     let makeChannel: () -> (any BlackmagicChannel)?
     @Published private var entries: [Entry] = []
-    var saved: [SavedBlackmagicPhone] { entries.map(\.phone) }
+    // Connect Once leaves preferences intact, even when a guest proves
+    // that a saved address is no longer usable for the rest of this session.
+    @Published private var reassigned = Set<String>()
+    var saved: [SavedBlackmagicPhone] {
+        entries.map { entry in
+            var phone = entry.phone
+            if let host = phone.host, reassigned.contains(host) { phone.host = nil }
+            return phone
+        }
+    }
     @Published private(set) var storageProblem: String?
     @Published var notice: String?
     @Published var editing: SavedBlackmagicPhone?
@@ -41,8 +54,25 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
         let savedID: UUID?
     }
     var peer: Peer?
-    // Keep a failed attempt selected without treating it as the verified peer.
-    var requestedID: UUID?
+    // Keep only the form fields needed to retry a failed add or address change.
+    struct RetryForm {
+        let host: String
+        let name: String
+        let automaticTitle: Bool
+        let replacing: SavedBlackmagicPhone?
+    }
+    enum Attempt {
+        case saved(UUID)
+        case form(RetryForm)
+
+        var savedID: UUID? {
+            switch self {
+            case .saved(let id): return id
+            case .form(let form): return form.replacing?.id
+            }
+        }
+    }
+    var attempt: Attempt?
 
     init(defaults: UserDefaults? = nil,
          makeChannel: @escaping () -> (any BlackmagicChannel)? = {
@@ -73,10 +103,11 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
             }
         } catch { return nil }
         let phones = stored.map(\.phone)
+        let addresses = phones.compactMap(\.host)
         guard Set(phones.map(\.id)).count == phones.count, Set(phones.map(\.remoteID)).count == phones.count,
-              Set(phones.map(\.host)).count == phones.count,
-              phones.allSatisfy({ BlackmagicCamera.localHost($0.host) &&
-                  $0.title == SavedBlackmagicPhone.displayName($0.title) && $0.remoteID != UUID.zeroPhoneID })
+              Set(addresses).count == addresses.count, addresses.allSatisfy(BlackmagicCamera.localHost),
+              !legacy || addresses.count == phones.count,
+              phones.allSatisfy({ $0.title == SavedBlackmagicPhone.displayName($0.title) && $0.remoteID != UUID.zeroPhoneID })
         else { return nil }
         return stored
     }
@@ -119,9 +150,9 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
     }
 
     /// The caller has already checked the paired ID and the initial phone readings.
-    func paired(host: String, title: String, remoteID: UUID?, password: String, remember: Bool,
+    func paired(host: String, title: String, automaticTitle: Bool, remoteID: UUID?, password: String, remember: Bool,
                 reusing savedPhone: SavedBlackmagicPhone?) {
-        requestedID = nil
+        attempt = nil
         peer = Peer(host: host, remoteID: remoteID, savedID: savedPhone?.id)
         if let savedPhone {
             if let index = entries.firstIndex(where: { $0.phone == savedPhone }), index != 0 {
@@ -133,31 +164,44 @@ struct SavedBlackmagicPhone: Codable, Identifiable, Hashable {
             notice = nil
             return
         }
-        guard remember else { notice = nil; return }
+        guard remember else {
+            if let remoteID, let other = entries.first(where: { $0.phone.host == host }) {
+                if remoteID == other.phone.remoteID { reassigned.remove(host) }
+                else { reassigned.insert(host) }
+            }
+            notice = nil
+            return
+        }
         guard let remoteID, remoteID != UUID.zeroPhoneID else {
             notice = "This phone didn’t report an identifier, so its password wasn’t saved."
             return
         }
         guard current() else { notice = storageProblem; return }
         let existing = saved.first { $0.remoteID == remoteID }
-        guard !saved.contains(where: { $0.host == host && $0.remoteID != remoteID }) else {
-            notice = "Phone not saved. A different saved phone uses this address. Check Saved phones."
-            return
-        }
+        let name = automaticTitle ? existing?.title ?? title : title
         let phone = SavedBlackmagicPhone(id: existing?.id ?? UUID(), host: host,
-                                         title: SavedBlackmagicPhone.displayName(title), remoteID: remoteID)
+                                         title: SavedBlackmagicPhone.displayName(name), remoteID: remoteID)
         let entry = Entry(phone: phone, password: password)
-        guard commit([entry] + entries.filter { $0.phone.remoteID != remoteID }) else {
+        var others = entries.filter { $0.phone.remoteID != remoteID }
+        var message = "\(phone.title) and its password are saved on this Mac."
+        if let index = others.firstIndex(where: { $0.phone.host == host }) {
+            var displaced = others[index].phone
+            displaced.host = nil
+            others[index] = Entry(phone: displaced, password: others[index].password)
+            message += " Update the Wi-Fi address for \(displaced.title) in Saved phones."
+        }
+        guard commit([entry] + others) else {
             notice = storageProblem
             return
         }
+        reassigned.remove(host)
         peer = Peer(host: host, remoteID: remoteID, savedID: phone.id)
-        notice = "\(phone.title) and its password are saved on this Mac."
+        notice = message
     }
 
     func forget(_ phone: SavedBlackmagicPhone) {
-        guard saved.contains(phone), commit(entries.filter { $0.phone != phone }) else { return }
-        if requestedID == phone.id { requestedID = nil }
+        guard saved.contains(phone), commit(entries.filter { $0.phone.id != phone.id }) else { return }
+        if attempt?.savedID == phone.id { attempt = nil }
         if peer?.savedID == phone.id { peer = nil }
         if editing == phone { editing = nil }
         notice = "Removed the phone and its password from app settings."
@@ -173,14 +217,18 @@ extension Camera {
     var phoneStorageProblem: String? { phones.storageProblem }
     var phoneNotice: String? { phones.notice }
     var phoneToEdit: SavedBlackmagicPhone? { phones.editing }
+    var phoneRetryForm: BlackmagicPhones.RetryForm? {
+        guard isPhone, case .form(let form) = phones.attempt else { return nil }
+        return form
+    }
 
     var retryPhone: SavedBlackmagicPhone? {
-        guard isPhone, !simulatedOnly, phoneStorageProblem == nil else { return nil }
-        if !recordingUnknown, let requested = phones.requestedID {
-            return savedPhones.first { $0.id == requested }
+        guard isPhone, !simulatedOnly, phoneStorageProblem == nil, phoneRetryForm == nil else { return nil }
+        if !recordingUnknown, case .saved(let id) = phones.attempt {
+            return savedPhones.first { $0.id == id && $0.host != nil }
         }
-        if let peer = phones.peer { return savedPhones.first { $0.id == peer.savedID } }
-        return recordingUnknown ? nil : savedPhones.first
+        if let peer = phones.peer { return savedPhones.first { $0.id == peer.savedID && $0.host != nil } }
+        return recordingUnknown ? nil : savedPhones.first { $0.host != nil }
     }
 
     private var canPair: Bool {
@@ -191,7 +239,7 @@ extension Camera {
         guard canPair else { return }
         phoneError = nil
         phones.notice = nil
-        phones.editing = recordingUnknown ? retryPhone : nil
+        phones.editing = phoneRetryForm?.replacing ?? (recordingUnknown ? retryPhone : nil)
         showPhoneConnection = true
     }
 
@@ -202,21 +250,26 @@ extension Camera {
 
     func reconnectPhone(_ phone: SavedBlackmagicPhone) {
         guard canPair, savedPhones.contains(phone), !recordingUnknown || retryPhone == phone else { return }
-        phones.requestedID = phone.id
         phoneError = nil
         phones.notice = nil
         phones.editing = nil
+        guard let host = phone.host else {
+            phones.editing = phone
+            showPhoneConnection = true
+            return
+        }
+        phones.attempt = .saved(phone.id)
         guard let password = phones.password(for: phone) else {
             if phones.storageProblem == nil { phones.editing = phone }
             showPhoneConnection = true
             return
         }
         showPhoneConnection = false
-        openPhone(host: phone.host, password: password, title: phone.title,
+        openPhone(host: host, password: password, title: phone.title, automaticTitle: false,
                   remember: false, expectedID: phone.remoteID, reusing: phone)
     }
 
-    func connectPhone(host: String, password: String, title: String, remember: Bool,
+    func connectPhone(host: String, password: String, title: String, automaticTitle: Bool = false, remember: Bool,
                       replacing phone: SavedBlackmagicPhone?) {
         guard canPair, phone.map(savedPhones.contains) ?? true else { return }
         var expectedID = phone?.remoteID
@@ -228,12 +281,12 @@ extension Camera {
             }
             expectedID = peer.remoteID
         }
-        phones.requestedID = phone?.id
-        openPhone(host: host, password: password, title: title, remember: remember,
+        phones.attempt = .form(.init(host: host, name: title, automaticTitle: automaticTitle, replacing: phone))
+        openPhone(host: host, password: password, title: title, automaticTitle: automaticTitle, remember: remember,
                   expectedID: expectedID, reusing: nil)
     }
 
-    private func openPhone(host: String, password: String, title: String, remember: Bool,
+    private func openPhone(host: String, password: String, title: String, automaticTitle: Bool, remember: Bool,
                            expectedID: UUID?, reusing phone: SavedBlackmagicPhone?) {
         guard BlackmagicCamera.localHost(host), BlackmagicCamera.validPassword(password) else {
             phoneError = "Check the local address and Remote Camera password."
@@ -254,8 +307,8 @@ extension Camera {
                 self.phones.peer = .init(host: host, remoteID: remoteID, savedID: phone?.id)
                 return
             }
-            self.phones.paired(host: host, title: title, remoteID: remoteID, password: verifiedPassword,
-                               remember: remember, reusing: phone)
+            self.phones.paired(host: host, title: title, automaticTitle: automaticTitle, remoteID: remoteID,
+                               password: verifiedPassword, remember: remember, reusing: phone)
         }
         tether.connect(.phone(adapter), demo: false, preview: wantsLiveView)
     }

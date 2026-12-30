@@ -38,6 +38,7 @@ struct BlackmagicPhone: Hashable {
     @Published private(set) var replacing: SavedBlackmagicPhone?
     @Published var forgetting: SavedBlackmagicPhone?
     @Published var name = ""
+    private var suggestedName: String?
     @Published var address = "" {
         didSet { if oldValue != address { password = "" } }
     }
@@ -46,8 +47,15 @@ struct BlackmagicPhone: Hashable {
     }
     @Published var password = ""
 
-    init(saved: [SavedBlackmagicPhone] = [], editing: SavedBlackmagicPhone? = nil, recordingUnknown: Bool = false) {
-        if let editing { edit(editing) }
+    init(saved: [SavedBlackmagicPhone] = [], editing: SavedBlackmagicPhone? = nil, recordingUnknown: Bool = false,
+         retry: BlackmagicPhones.RetryForm? = nil) {
+        if let retry, retry.replacing == editing {
+            method = .manual
+            replacing = editing
+            address = retry.host
+            name = retry.name
+            if retry.automaticTitle { suggestedName = retry.name }
+        } else if let editing { edit(editing) }
         else if !recordingUnknown && !saved.isEmpty { method = .saved }
     }
 
@@ -55,7 +63,7 @@ struct BlackmagicPhone: Hashable {
         reset()
         method = .manual
         replacing = phone
-        address = phone.host
+        address = phone.host ?? ""
         name = phone.title
     }
 
@@ -63,6 +71,7 @@ struct BlackmagicPhone: Hashable {
         replacing = nil
         forgetting = nil
         name = ""
+        suggestedName = nil
         selection = nil
         address = ""
         password = ""
@@ -70,6 +79,10 @@ struct BlackmagicPhone: Hashable {
 
     var title: String {
         SavedBlackmagicPhone.displayName(method == .manual ? name : (selection?.title ?? ""))
+    }
+
+    var automaticTitle: Bool {
+        method != .manual || name == suggestedName || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var passwordProblem: String? {
@@ -195,7 +208,8 @@ struct BlackmagicPhone: Hashable {
     init(camera: Camera) {
         self.camera = camera
         _draft = StateObject(wrappedValue: BlackmagicConnectionDraft(
-            saved: camera.savedPhones, editing: camera.phoneToEdit, recordingUnknown: camera.recordingUnknown))
+            saved: camera.savedPhones, editing: camera.phoneToEdit, recordingUnknown: camera.recordingUnknown,
+            retry: camera.phoneRetryForm))
     }
 
     var body: some View {
@@ -243,7 +257,7 @@ struct BlackmagicPhone: Hashable {
             }
             Button("Cancel", role: .cancel) {}
         } message: { phone in
-            Text("Remove “\(phone.title)” (\(phone.host)) and its password from app settings?")
+            Text("Remove “\(phone.label)” and its password from app settings?")
         }
     }
 
@@ -290,20 +304,22 @@ struct BlackmagicPhone: Hashable {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(verbatim: phone.title).lineLimit(1)
-                        Text(verbatim: phone.host).monospacedDigit().foregroundStyle(.secondary)
+                        Text(verbatim: phone.addressLabel).monospacedDigit().foregroundStyle(.secondary)
                     }.accessibilityElement(children: .combine)
                     Spacer()
-                    Button("Reconnect") {
-                        guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
-                        camera.reconnectPhone(phone)
-                        if let editing = camera.phoneToEdit { draft.edit(editing) }
-                    }.accessibilityLabel("Reconnect to \(phone.title)")
+                    if phone.host != nil {
+                        Button("Reconnect") {
+                            guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
+                            camera.reconnectPhone(phone)
+                            if let editing = camera.phoneToEdit { draft.edit(editing) }
+                        }.accessibilityLabel("Reconnect to \(phone.label)")
+                    }
                     Button("Update details…") {
                         guard !camera.recordingUnknown, camera.savedPhones.contains(phone) else { return }
                         draft.edit(phone)
-                    }.accessibilityLabel("Update details for \(phone.title)")
+                    }.accessibilityLabel("Update details for \(phone.label)")
                     Button("Forget…", role: .destructive) { draft.forgetting = phone }
-                        .accessibilityLabel("Forget \(phone.title)")
+                        .accessibilityLabel("Forget \(phone.label)")
                 }.buttonStyle(.bordered).controlSize(.small).padding(.vertical, 4)
             }
             .listStyle(.inset).frame(height: 200)
@@ -344,9 +360,10 @@ struct BlackmagicPhone: Hashable {
         guard !remember || camera.phoneStorageProblem == nil,
               !camera.recordingUnknown || draft.replacing == camera.phoneToEdit,
               let host = draft.destination(in: discovery.phones) else { return }
-        let password = draft.password, title = draft.title, replacing = draft.replacing
+        let password = draft.password, title = draft.title, automatic = draft.automaticTitle, replacing = draft.replacing
         close()
-        camera.connectPhone(host: host, password: password, title: title, remember: remember, replacing: replacing)
+        camera.connectPhone(host: host, password: password, title: title, automaticTitle: automatic,
+                            remember: remember, replacing: replacing)
     }
 
     private var manualAddress: some View {

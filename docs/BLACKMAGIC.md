@@ -18,6 +18,8 @@ After a drop, check the phone’s recording indicator first. Keep Blackmagic Cam
 
 - **Another phone** — While disconnected, open **Saved phones…** and choose **Reconnect** beside the phone you want. Use **Nearby phones** or **Enter IP address** to add another. The last successfully used saved phone comes first next time.
 - **New address or password** — Choose **Saved phones… → Update details…**. Check the address, enter the current password and choose **Save & Connect**. The app won’t try the saved password at a newly discovered address. If the paired identifier differs, it closes the connection. Confirm you have the right phone before replacing an entry.
+- **Failed setup or update** — **Retry** reopens the attempted address and name with an empty password field. A failed attempt leaves saved details intact. Rediscovering a saved phone keeps its existing name unless you enter a new one.
+- **Two phones swapped addresses** — Update either phone first. After a verified save, the other entry keeps its name and password and shows **Update address**. Use **Update details…** to confirm its new address and password. If you use **Connect Once** with a different phone at a saved address, the app blocks reuse of that address for the original phone during this session only.
 - **Uncertain recording status** — Check and stop the take on the phone if necessary. Reconnect to that same phone to refresh its status. Use **Update details…** if its address or password changed. Switching and forgetting are unavailable until the recording status is known.
 - **Remove a phone** — When disconnected, choose **Saved phones… → Forget…** and confirm. This removes the phone and its password from app preferences. Your phone settings and movies stay intact.
 
