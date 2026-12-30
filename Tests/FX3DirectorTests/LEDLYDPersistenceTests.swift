@@ -10,6 +10,7 @@ import Testing
     var onDisconnect: ((String) -> Void)?
     var onLinkLoss: ((String) -> Void)?
     var onRead: (() -> Void)?
+    var beforeWritable: (@MainActor () -> Void)?
     var scans = 0, reads = 0, writes = 0
     var connections: [UUID] = [], reconnections: [UUID] = []
     var closed = false
@@ -23,6 +24,11 @@ import Testing
     func connect(_ device: LEDLYDDevice) async throws { connections.append(device.id) }
     func reconnect(_ device: LEDLYDDevice) async throws { reconnections.append(device.id) }
     func read() async throws -> [UInt8] { reads += 1; onRead?(); return report }
+    func waitUntilWritable() async throws {
+        guard let beforeWritable else { return }
+        await Task.yield()
+        beforeWritable()
+    }
     func write(_ bytes: [UInt8]) async throws {
         writes += 1
         report = bytes
@@ -47,6 +53,36 @@ import Testing
                 return link
             }, settleDelay: 0, retryDelays: [0], reconnectDelays: [0], defaults: prefs)
         }
+    }
+}
+
+@MainActor @Test func lightingLEDLYDRechecksPendingAIWriteAfterBluetoothWait() async throws {
+    enum Event: CaseIterable { case none, revoke, lock, externalEdit }
+    for event in Event.allCases {
+        let key = LEDLYDDevice(id: UUID(), name: "White lamp")
+        let link = RememberedLampLink(devices: [key], report: [1, 1, 60, 55, 0, 0, 100, 1, 0, 0])
+        let rig = LEDLYDRig { LEDLYDController(makeTransport: { link }, settleDelay: 0, retryDelays: []) }
+        let lights = StudioLighting(amaran: Amaran(), demo: true)
+        lights.register(rig)
+        defer { lights.shutdown() }
+        await rig.scan()
+        await rig.add(key)
+        let target = try #require(rig.endpoints.first)
+        lights.bind("key", to: target.id)
+        lights.allowAI(true, for: "key")
+        let plan = try lights.plan([.init(role: "key", change: .init(brightness: 30))], automated: true)
+        link.beforeWritable = { [weak lights, weak link] in
+            switch event {
+            case .none: break
+            case .revoke: lights?.allowAI(false, for: "key")
+            case .lock: lights?.isLocked = { true }
+            case .externalEdit: link?.report[2] = 40
+            }
+        }
+        let report = await lights.apply(plan)
+        #expect(link.writes == (event == .none ? 1 : 0))
+        #expect(rig.endpoints.first?.reading.brightness == (event == .none ? 30 : event == .externalEdit ? 40 : 60))
+        #expect((report.results.first?.receipt.outcome == .confirmed) == (event == .none))
     }
 }
 

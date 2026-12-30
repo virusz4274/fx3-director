@@ -12,8 +12,14 @@ struct LEDLYDDevice: Identifiable, Equatable, Codable {
     func scan() async throws -> [LEDLYDDevice]
     func connect(_ device: LEDLYDDevice) async throws
     func read() async throws -> [UInt8]
+    /// Wait for transport capacity here. A write may wait for acknowledgement only after sending.
+    func waitUntilWritable() async throws
     func write(_ bytes: [UInt8]) async throws
     func disconnect()
+}
+
+extension LEDLYDTransport {
+    func waitUntilWritable() async throws {}
 }
 
 @MainActor protocol LEDLYDReconnectable: LEDLYDTransport {
@@ -451,6 +457,11 @@ struct LEDLYDReport: Equatable {
         do {
             try Task.checkCancellation()
             while let baseline = reading, target != baseline.setting {
+                // A queued write may outlive a permission, a take lock or the lamp reading.
+                // Do all preflight checks after the transport is ready to send.
+                try await link.waitUntilWritable()
+                guard link === transport else { return }
+                try Task.checkCancellation()
                 var current = try LEDLYDReport(await link.read())
                 guard link === transport else { return }
                 if current != baseline {

@@ -90,13 +90,19 @@ import Foundation
         return Array(data)
     }
 
+    func waitUntilWritable() async throws {
+        guard let lamp, lamp.state == .connected, let tx else { throw LEDLYDLinkLoss("The lamp disconnected.") }
+        if !tx.properties.contains(.write), !lamp.canSendWriteWithoutResponse {
+            try await wait(.writable) {}
+        }
+    }
+
     func write(_ bytes: [UInt8]) async throws {
         try Task.checkCancellation()
         guard let lamp, lamp.state == .connected, let tx else { throw LEDLYDLinkLoss("The lamp disconnected.") }
         if tx.properties.contains(.write) {
             try await wait(.write) { lamp.writeValue(Data(bytes), for: tx, type: .withResponse) }
         } else {
-            if !lamp.canSendWriteWithoutResponse { try await wait(.writable) {} }
             guard pending == nil else { throw LEDLYDError("Wait for the current lamp action to finish.") }
             guard lamp === self.lamp, lamp.state == .connected, lamp.canSendWriteWithoutResponse else {
                 throw LEDLYDLinkLoss("The lamp is unavailable. Check its reading.")
