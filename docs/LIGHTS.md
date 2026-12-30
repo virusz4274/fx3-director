@@ -22,6 +22,8 @@ Closing the integrated window leaves the studio in charge of connected lamps. Cl
 
 A compatible lamp must report HSI in this connection before colour controls become available. A white-only lamp has no power, colour or effects command. Brightness runs from 1 to 100 percent. White temperature uses 100 K steps. Confirm a lower limit on the physical lamp before explicitly saving it. Names, existing presets and per-device minima remain in the LEDLYD preferences.
 
+**Temporary minimum** applies to the current connection. When the lamp reports a supported lower stop, choose **Use … K as minimum for this light** to remember it. **Saved minimum** identifies that choice after reconnecting. **Reset range** clears the limit without changing the lamp. A fresh reading below a stored minimum clears a limit the lamp has disproved.
+
 ## amaran Desktop
 
 Keep Desktop open with the desired lights paired. The studio communicates with Desktop on this Mac. Intensity is read in tenths of a percent. The studio checks available power, intensity and white-temperature readings. Desktop can acknowledge an HSI request but cannot confirm its hue and saturation. A subsequent save omits unverified colour. A required change acknowledged without readback still needs a physical check.
@@ -33,6 +35,7 @@ Keep Desktop open with the desired lights paired. The studio communicates with D
 - On the controller, disable outgoing UDP sync. Stop realtime input and playlists. Use existing, non-overlapping linear segments and set the intended segment to a solid colour. Use transitions no longer than five seconds.
 - Choose **Lights → WLED controllers…**, enter a private IPv4 address without a scheme, path or port, and click **Connect**. Allow local network access if macOS asks. After a successful reading, the app saves the controller identifier and address locally. Unsent addresses stay in the current window.
 - After relaunch or **Disconnect**, choose **Reconnect** on the same trusted network. The app makes no WLED request at launch. If a different controller answers at the saved address, the app stops. For a moved controller, enter its new address. For a replacement, use **Remove** on the disconnected entry before connecting it. Check role assignments after any hardware change.
+- If a refresh or a check after an adjustment fails, the saved controller returns to the disconnected list. Check the strip and choose **Reconnect** for a fresh reading. The app never repeats the previous command automatically.
 - **WLED master** controls power and brightness for the whole strip. Use a **WLED segment** to control only that segment. Solid RGB requires an RGB-only capability report for the segment. RGBW, effects, preset recall, CCT, matrices and layout changes are outside this adapter. Brightness is rounded to the nearest positive 8-bit level. Use power to turn the light off.
 - Choose **Refresh** after an external edit. Verify role assignments after layout changes. Controller identity and segment number and bounds determine a binding. A different layout can require reassignment. If a request times out, the app checks state before accepting more work. When the reading cannot be confirmed, refresh or reconnect. Never assume an error means the lamp stayed unchanged.
 

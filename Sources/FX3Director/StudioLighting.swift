@@ -74,7 +74,11 @@ import StudioCore
     }
 
     var endpoints: [LightEndpoint] { sessions.flatMap(\.endpoints) }
-    var baseline: LightBaseline { .init(bindings: bindings, endpoints: endpoints) }
+    var baseline: LightBaseline {
+        // Do not address hardware using roles or permissions superseded in another window.
+        let current = defaults?.lightingMatches(EquipmentProfiles.key, expected: equipment) ?? true
+        return .init(bindings: current ? bindings : [:], endpoints: endpoints)
+    }
     func snapshot() -> [SceneLight] { baseline.snapshot() }
 
     func name(for endpoint: LightEndpoint) -> String {
@@ -123,7 +127,7 @@ import StudioCore
         guard canEditProfiles else { throw LightingError(profileProblem ?? "Equipment profiles are locked.") }
         var next = equipment
         try next.change(change)
-        try next.save(defaults)
+        try next.save(defaults, replacing: equipment)
         if next.active != activeProfile { previousScene = nil }
         equipment = next
     }
@@ -143,7 +147,7 @@ import StudioCore
 
     // Keep revocation available during a job. Enabling a role still requires an unlocked profile.
     func canToggleAI(for role: String) -> Bool {
-        guard !closed, profileProblem == nil, let binding = bindings[role] else { return false }
+        guard !closed, let binding = bindings[role] else { return false }
         return binding.allowsAI || canEditProfiles
     }
 
@@ -159,10 +163,17 @@ import StudioCore
         var next = equipment
         next.active.bindings = updated
         do {
-            try next.save(defaults)
+            try next.save(defaults, replacing: equipment)
             if updated.mapValues(\.endpoint) != bindings.mapValues(\.endpoint) { previousScene = nil }
             equipment = next
-        } catch { status = error.localizedDescription }
+        } catch {
+            // A failed save must never leave a revoked permission active here.
+            for (role, binding) in bindings where binding.allowsAI && updated[role]?.allowsAI != true {
+                equipment.active.bindings[role]?.allowsAI = false
+            }
+            status = error.localizedDescription
+            profileProblem = status
+        }
     }
 
     func plan(_ changes: [SceneLight], automated: Bool = false) throws -> LightPlan {
@@ -227,6 +238,15 @@ import StudioCore
         } catch { status = error.localizedDescription }
     }
 
+    private func currentWLEDList() -> Bool {
+        guard let defaults, wledStorageProblem == nil else { return true }
+        guard defaults.lightingMatches(SavedWLED.key, expected: savedWLED, missing: []) else {
+            status = "Saved WLED controllers changed elsewhere. Reopen the app to load the latest addresses."
+            return false
+        }
+        return true
+    }
+
     private func storeWLED(_ items: [SavedWLED]) {
         guard let defaults, wledStorageProblem == nil, items != savedWLED else { return }
         guard let data = try? JSONEncoder().encode(items) else {
@@ -238,7 +258,7 @@ import StudioCore
     }
 
     func removeWLED(_ item: SavedWLED) {
-        guard !closed, !isLocked(), !connecting, offlineWLED.contains(item) else { return }
+        guard !closed, !isLocked(), !connecting, offlineWLED.contains(item), currentWLEDList() else { return }
         storeWLED(savedWLED.filter { $0.id != item.id })
         if !savedWLED.contains(item) { status = "Removed the saved WLED controller." }
     }
@@ -249,7 +269,7 @@ import StudioCore
     }
 
     func connectWLED(address: String) async {
-        guard !closed, !demo, !isLocked(), !connecting else { return }
+        guard !closed, !demo, !isLocked(), !connecting, currentWLEDList() else { return }
         connecting = true
         defer { connecting = false }
         do {
@@ -260,6 +280,7 @@ import StudioCore
                 device.close()
                 throw error
             }
+            guard currentWLEDList() else { device.close(); return }
             guard !closed, !isLocked(), !Task.isCancelled, let id = device.identity, !wled.contains(where: { $0.identity == id }),
                   !endpoints.contains(where: { $0.id.device == id }) else {
                 device.close()
@@ -274,7 +295,16 @@ import StudioCore
             if let index = updated.firstIndex(where: { $0.id == id }) { updated[index] = item }
             else { updated.append(item) }
             storeWLED(updated)
-            device.changed = { [weak self] in self?.objectWillChange.send() }
+            device.changed = { [weak self, weak device] in
+                guard let self, let device, !self.closed else { return }
+                // Loss of a verified reading ends this session. The saved row
+                // immediately offers a fresh, identity-checked connection.
+                if device.endpoints.isEmpty, self.savedWLED.contains(item) {
+                    self.disconnect(device)
+                } else {
+                    self.objectWillChange.send()
+                }
+            }
             wled.append(device)
             register(device)
             status = "WLED connected. Check the segments before assigning roles."
@@ -282,6 +312,7 @@ import StudioCore
     }
 
     func disconnect(_ device: WLEDController) {
+        device.changed = nil
         device.close()
         sessions.removeAll { $0 === device }
         wled.removeAll { $0 === device }

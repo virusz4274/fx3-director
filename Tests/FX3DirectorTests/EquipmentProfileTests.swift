@@ -89,6 +89,32 @@ import Testing
     func close() {}
 }
 
+@MainActor @Test func equipmentProfilesRejectStaleWritersAndRevokeLocally() throws {
+    let suite = "EquipmentTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let old = StudioLighting(amaran: Amaran(), demo: false, defaults: prefs)
+    let lamp = ProfileLamp()
+    old.register(lamp)
+    old.bind("key", to: lamp.target.id)
+    old.allowAI(true, for: "key")
+    let current = StudioLighting(amaran: Amaran(), demo: false, defaults: prefs)
+    try current.changeProfile(.rename("Studio"))
+    current.unbind("key")
+    #expect(old.baseline.bindings.isEmpty)
+    #expect(throws: LightingError.self) {
+        _ = try old.plan([.init(role: "key", change: .init(brightness: 30))], automated: true)
+    }
+    let data = prefs.data(forKey: EquipmentProfiles.key)
+    #expect(throws: LightingError.self) { try old.changeProfile(.rename("Outdated")) }
+    old.allowAI(false, for: "key")
+    #expect(old.profileProblem != nil && old.bindings["key"]?.allowsAI == false)
+    #expect(prefs.data(forKey: EquipmentProfiles.key) == data)
+    #expect(try EquipmentProfiles.load(prefs).active == current.activeProfile)
+    old.shutdown()
+    current.shutdown()
+}
+
 @MainActor @Test func equipmentProfilesLockDuringTakesAndLightChanges() async throws {
     let studio = StudioLighting(amaran: Amaran(), demo: true)
     let lamp = ProfileLamp()

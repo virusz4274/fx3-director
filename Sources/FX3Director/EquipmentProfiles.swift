@@ -1,6 +1,16 @@
 import Foundation
 import StudioCore
 
+extension UserDefaults {
+    /// A second window or process may have updated this collection since it
+    /// was loaded. Reject changed, removed and unreadable values before saving.
+    func lightingMatches<Value: Decodable & Equatable>(_ key: String, expected: Value?, missing: Value? = nil) -> Bool {
+        guard let raw = object(forKey: key) else { return expected == missing }
+        guard let data = raw as? Data, let expected else { return false }
+        return (try? JSONDecoder().decode(Value.self, from: data)) == expected
+    }
+}
+
 /// Only local preferences carry hardware identities. A portable scene has role names and settings.
 struct EquipmentProfile: Identifiable, Codable, Equatable {
     struct CameraPin: Codable, Equatable {
@@ -50,14 +60,18 @@ struct EquipmentProfiles: Codable, Equatable {
             let saved = try JSONDecoder().decode([String: LightBinding].self, from: data)
             initial.active.bindings = saved.filter { StudioLighting.roles.contains($0.key) }
         }
-        try initial.save(defaults)
+        try initial.save(defaults, replacing: nil)
         return initial
     }
 
-    @MainActor func save(_ defaults: UserDefaults?) throws {
+    @MainActor func save(_ defaults: UserDefaults?, replacing previous: Self?) throws {
         try validate()
         guard let defaults else { return }
-        defaults.set(try JSONEncoder().encode(self), forKey: Self.key)
+        let data = try JSONEncoder().encode(self)
+        guard defaults.lightingMatches(Self.key, expected: previous) else {
+            throw LightingError("Equipment profiles changed elsewhere. Reopen the app to load the latest assignments.")
+        }
+        defaults.set(data, forKey: Self.key)
     }
 
     @MainActor private func validate() throws {

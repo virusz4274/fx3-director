@@ -53,6 +53,10 @@ import Combine
             storageProblem = "Couldn’t save the light list. The previous list is unchanged."
             return
         }
+        guard defaults.lightingMatches(Self.devicesKey, expected: saved, missing: []) else {
+            storageProblem = "Saved lights changed elsewhere. Reopen the app to load the latest list. New connections are temporary."
+            return
+        }
         defaults.set(data, forKey: Self.devicesKey)
         saved = devices
     }
@@ -111,6 +115,7 @@ import Combine
         guard let index = lamps.firstIndex(where: { $0 === lamp }) else { return }
         lamp.disconnect()
         store(saved.filter { $0.id != lamp.device?.id })
+        guard !isSaved(lamp) else { return }
         lamps.remove(at: index)
         if selectedID == lamp.id { selectedID = lamps.last?.id }
     }

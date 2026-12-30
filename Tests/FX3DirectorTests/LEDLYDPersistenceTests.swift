@@ -5,7 +5,8 @@ import Testing
 
 @MainActor private final class RememberedLampLink: LEDLYDReconnectable {
     let devices: [LEDLYDDevice]
-    let report: [UInt8]
+    var report: [UInt8]
+    var clampAt: UInt8?
     var onDisconnect: ((String) -> Void)?
     var onLinkLoss: ((String) -> Void)?
     var scans = 0, reads = 0, writes = 0
@@ -21,7 +22,11 @@ import Testing
     func connect(_ device: LEDLYDDevice) async throws { connections.append(device.id) }
     func reconnect(_ device: LEDLYDDevice) async throws { reconnections.append(device.id) }
     func read() async throws -> [UInt8] { reads += 1; return report }
-    func write(_ bytes: [UInt8]) async throws { writes += 1 }
+    func write(_ bytes: [UInt8]) async throws {
+        writes += 1
+        report = bytes
+        if let clampAt { report[3] = max(report[3], clampAt) }
+    }
     func disconnect() { closed = true }
 }
 
@@ -37,9 +42,63 @@ import Testing
                 let link = RememberedLampLink(devices: [self.key, self.fill, self.key], report: self.report)
                 self.links.append(link)
                 return link
-            }, reconnectDelays: [0], defaults: prefs)
+            }, settleDelay: 0, retryDelays: [0], reconnectDelays: [0], defaults: prefs)
         }
     }
+}
+
+@MainActor @Test func lightingLEDLYDTemporaryMinimumNeedsExplicitSaveAndPreservesEarlierChoice() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), first = fixture.rig(prefs)
+    await first.scan()
+    await first.add(fixture.key)
+    let lamp = try #require(first.selected)
+    let original = try #require(fixture.links.last)
+    original.clampAt = 27
+    await lamp.adjust(.init(brightness: 60, kelvin: 2500))?.value
+    #expect(lamp.kelvinRange.lowerBound == 2700 && lamp.suggestedMinimum == 2700 && !lamp.minimumIsSaved)
+    first.disconnectAll()
+
+    @MainActor func reopen() async throws -> LEDLYDController {
+        let rig = fixture.rig(prefs)
+        let restored = try #require(rig.selected)
+        rig.reconnect(restored)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while restored.phase == .reconnecting && ContinuousClock.now < deadline { await Task.yield() }
+        try #require(restored.phase == .ready)
+        return restored
+    }
+
+    let temporary = try await reopen()
+    #expect(temporary.kelvinRange.lowerBound == 2500)
+    let secondLink = try #require(fixture.links.last)
+    secondLink.clampAt = 26
+    await temporary.adjust(.init(brightness: 60, kelvin: 2500))?.value
+    temporary.useReportedMinimum()
+    #expect(temporary.minimumIsSaved && temporary.suggestedMinimum == nil && secondLink.writes == 1)
+    temporary.disconnect()
+
+    let saved = try await reopen()
+    #expect(saved.kelvinRange.lowerBound == 2600 && saved.minimumIsSaved)
+    let thirdLink = try #require(fixture.links.last)
+    thirdLink.clampAt = 27
+    await saved.adjust(.init(brightness: 60, kelvin: 2600))?.value
+    #expect(saved.kelvinRange.lowerBound == 2700 && !saved.minimumIsSaved && saved.suggestedMinimum == 2700)
+    thirdLink.report[3] = 26
+    await saved.refresh()
+    #expect(saved.kelvinRange.lowerBound == 2600 && saved.minimumIsSaved)
+    saved.disconnect()
+
+    let final = try await reopen()
+    #expect(final.kelvinRange.lowerBound == 2600 && final.minimumIsSaved)
+    final.resetTemperatureRange()
+    final.disconnect()
+    let reset = try await reopen()
+    #expect(reset.kelvinRange.lowerBound == 2500 && !reset.minimumIsSaved)
+    #expect(fixture.links.map(\.writes) == [1, 1, 1, 0, 0])
+    reset.disconnect()
 }
 
 @MainActor @Test func lightingLEDLYDRestartWaitsForExplicitReconnectAndFreshReading() async throws {
@@ -75,6 +134,51 @@ import Testing
     #expect(link.closed && lamp.phase == .idle && lamp.reading == nil)
     #expect(restored.endpoints.isEmpty && restored.lamps.count == 1)
     #expect(fixture.rig(prefs).lamps.compactMap { $0.device } == [fixture.key])
+}
+
+@MainActor @Test func lightingLEDLYDStaleAdditionAndRemovalPreserveNewerList() async throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture(), first = fixture.rig(prefs), stale = fixture.rig(prefs)
+    await first.scan()
+    await first.add(fixture.key)
+    await stale.scan()
+    await stale.add(fixture.fill)
+    #expect(stale.storageProblem != nil && stale.endpoints.count == 1)
+    stale.disconnectAll()
+    let other = fixture.rig(prefs)
+    #expect(other.lamps.compactMap(\.device) == [fixture.key])
+    let saved = try #require(other.selected)
+    await first.scan()
+    await first.add(fixture.fill)
+    other.remove(saved)
+    #expect(other.storageProblem != nil && other.selected === saved)
+    #expect(fixture.rig(prefs).lamps.compactMap(\.device) == [fixture.key, fixture.fill])
+    first.disconnectAll()
+}
+
+@MainActor @Test func lightingLEDLYDConflictingNamesAndPresetsProtectNewerChoices() throws {
+    let suite = "LEDLYDTests.\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fixture = LampFixture()
+    let first = LEDLYDPresets(defaults: prefs), other = LEDLYDPresets(defaults: prefs)
+    first.nickname(for: fixture.key).wrappedValue = "Softbox"
+    other.nickname(for: fixture.fill).wrappedValue = "Desk"
+    first.nickname(for: fixture.key).wrappedValue = "Window"
+    other.nickname(for: fixture.key).wrappedValue = "Stale"
+    #expect(first.namesProblem == nil && other.namesProblem != nil)
+    let report = try LEDLYDReport(fixture.report)
+    first.name = "Morning"
+    first.save(report)
+    let stale = LEDLYDPresets(defaults: prefs)
+    first.name = "Night"
+    first.save(report)
+    stale.remove("Morning")
+    let reopened = LEDLYDPresets(defaults: prefs)
+    #expect(stale.presetsProblem != nil && reopened.values == first.values)
+    #expect(reopened.name(for: fixture.key) == "Window" && reopened.name(for: fixture.fill) == "Desk")
 }
 
 @MainActor @Test func lightingLEDLYDOnlyRemembersConfirmedLamps() async throws {

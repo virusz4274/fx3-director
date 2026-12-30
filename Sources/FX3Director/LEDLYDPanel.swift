@@ -365,19 +365,22 @@ extension LEDLYDSetting {
                 }
             }
             if lamp.reading != nil && lamp.error == nil {
-                if !lamp.target.isHSI && lamp.kelvinRange != LEDLYDSetting.whiteTemperatures {
+                let limited = !lamp.target.isHSI && lamp.kelvinRange != LEDLYDSetting.whiteTemperatures
+                if limited {
                     HStack {
-                        Label("Slider minimum · \(String(lamp.kelvinRange.lowerBound)) K", systemImage: "thermometer.low")
+                        let title = lamp.minimumIsSaved ? "Saved minimum" : "Temporary minimum"
+                        Label("\(title) · \(String(lamp.kelvinRange.lowerBound)) K", systemImage: "thermometer.low")
                         Spacer()
                         Button("Reset range", action: lamp.resetTemperatureRange)
                             .buttonStyle(.link).disabled(lamp.phase != .ready)
                             .help("Restore the full temperature slider without changing the light")
                     }.font(.callout)
-                } else if lamp.phase == .ready, let minimum = lamp.suggestedMinimum {
+                }
+                if lamp.phase == .ready, let minimum = lamp.suggestedMinimum {
                     Button("Use \(String(minimum)) K as minimum for this light", action: lamp.useReportedMinimum)
                         .buttonStyle(.link).font(.callout)
                         .help("Remember the current reading as this light’s slider minimum without changing the light")
-                } else {
+                } else if !limited {
                     Label("Live adjustments affect only the selected light.", systemImage: "bolt.fill")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -550,7 +553,7 @@ extension LEDLYDSetting {
     private let namesKey = "LEDLYD.lightNames"
     @Published private var nicknames: [String: String] = [:]
     @Published private(set) var values: [String: LEDLYDSetting] = [:]
-    private(set) var namesProblem: String?
+    @Published private(set) var namesProblem: String?
     @Published private(set) var presetsProblem: String?
     @Published var name = ""
     var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -595,8 +598,19 @@ extension LEDLYDSetting {
         let key = device.id.uuidString
         return Binding(get: { self.nicknames[key] ?? device.name }, set: { value in
             guard self.namesProblem == nil else { return }
-            self.nicknames[key] = String(value.prefix(40))
-            self.defaults?.set(self.nicknames, forKey: self.namesKey)
+            var next = self.nicknames
+            if let defaults = self.defaults {
+                let raw = defaults.object(forKey: self.namesKey)
+                // Keep names edited elsewhere on other lights while typing.
+                guard let current = raw == nil ? [:] : raw as? [String: String], current[key] == next[key] else {
+                    self.namesProblem = "Saved light names changed elsewhere. Reopen the app to load the latest names."
+                    return
+                }
+                next = current
+            }
+            next[key] = String(value.prefix(40))
+            self.defaults?.set(next, forKey: self.namesKey)
+            self.nicknames = next
         })
     }
 
@@ -616,6 +630,10 @@ extension LEDLYDSetting {
         if let defaults {
             guard let data = try? JSONEncoder().encode(next) else {
                 presetsProblem = "Couldn’t save presets. The original values are unchanged."
+                return
+            }
+            guard defaults.lightingMatches(key, expected: values, missing: [:]) else {
+                presetsProblem = "Saved presets changed elsewhere. Reopen the app to load the latest presets."
                 return
             }
             defaults.set(data, forKey: key)

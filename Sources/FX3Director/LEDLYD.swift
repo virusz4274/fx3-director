@@ -121,6 +121,9 @@ struct LEDLYDReport: Equatable {
     @Published private(set) var usingLampReading = false
     @Published private(set) var target = LEDLYDSetting(brightness: 1, kelvin: 2500)
     @Published private(set) var kelvinRange = LEDLYDSetting.whiteTemperatures
+    /// An automatic clamp may temporarily be higher than the user's saved limit.
+    private var chosenMinimum: Int?
+    var minimumIsSaved: Bool { defaults != nil && chosenMinimum == kelvinRange.lowerBound }
     private var lowestReading: Int?
     private var lastColour: LEDLYDSetting?
     private var lastKelvin: Int?
@@ -169,18 +172,20 @@ struct LEDLYDReport: Equatable {
     private static let lowStops = [2600, 2700]
 
     func resetTemperatureRange() {
+        chosenMinimum = nil
         kelvinRange = LEDLYDSetting.whiteTemperatures
         if let minimumKey { defaults?.removeObject(forKey: minimumKey) }
     }
 
     var suggestedMinimum: Int? {
         guard let value = reading?.setting.kelvin, Self.lowStops.contains(value),
-              value == lowestReading, value > kelvinRange.lowerBound else { return nil }
+              value == lowestReading, value >= kelvinRange.lowerBound, value != chosenMinimum else { return nil }
         return value
     }
 
     func useReportedMinimum() {
         guard phase == .ready, let minimum = suggestedMinimum, let minimumKey else { return }
+        chosenMinimum = minimum
         kelvinRange = minimum...LEDLYDSetting.whiteTemperatures.upperBound
         defaults?.set(minimum, forKey: minimumKey)
     }
@@ -206,6 +211,7 @@ struct LEDLYDReport: Equatable {
         lastColour = nil
         lastKelvin = nil
         lowestReading = nil
+        chosenMinimum = nil
         kelvinRange = LEDLYDSetting.whiteTemperatures
         reading = nil
         canReconnect = false
@@ -322,6 +328,7 @@ struct LEDLYDReport: Equatable {
 
     private func restoreMinimum() {
         if let minimumKey, let minimum = defaults?.integer(forKey: minimumKey), Self.lowStops.contains(minimum) {
+            chosenMinimum = minimum
             kelvinRange = minimum...LEDLYDSetting.whiteTemperatures.upperBound
         }
     }
@@ -369,7 +376,13 @@ struct LEDLYDReport: Equatable {
         if report.setting.isHSI { lastColour = report.setting }
         if let kelvin = report.setting.kelvin {
             lowestReading = min(lowestReading ?? kelvin, kelvin)
-            if kelvin < kelvinRange.lowerBound { resetTemperatureRange() }
+            if kelvin < kelvinRange.lowerBound {
+                if let chosenMinimum, kelvin >= chosenMinimum {
+                    kelvinRange = chosenMinimum...LEDLYDSetting.whiteTemperatures.upperBound
+                } else {
+                    resetTemperatureRange()
+                }
+            }
         }
         if LEDLYDSetting.whiteTemperatures.contains(report.kelvin) { lastKelvin = report.kelvin }
         reading = report

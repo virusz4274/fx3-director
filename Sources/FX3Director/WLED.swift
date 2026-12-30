@@ -277,7 +277,7 @@ private struct WLEDDocument: Decodable, Equatable {
             latest = nil
             generation &+= 1
             changed?()
-            throw (error as? LightingError) ?? LightingError("Cannot reach WLED. Check local network access and refresh.")
+            throw (error as? LightingError) ?? LightingError("Cannot reach WLED. Check local network access and reconnect.")
         }
     }
 
@@ -309,7 +309,7 @@ private struct WLEDDocument: Decodable, Equatable {
                 latest = nil
                 generation &+= 1
                 changed?()
-                return .init(.unknown, detail: "Refresh WLED and check the light. No edit was replayed.")
+                return .init(.unknown, detail: "Check the light and reconnect to WLED. No edit was replayed.")
             }
             let observed = endpoints.first { $0.id == target.id }
             guard target.session.generation == generation, after.verifies(change, target: target, before: before) else {
