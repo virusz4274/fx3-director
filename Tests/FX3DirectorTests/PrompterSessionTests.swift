@@ -106,6 +106,53 @@ import Testing
         #expect(latest.layout == PrompterLayout(size: 48, mirrored: true))
     }
 
+    @Test func manualNavigationGivesEachScriptPositionAFullInterval() async throws {
+        defer { clean() }
+        let director = makeDirector()
+        var intervals = 0
+        let s = PrompterSession(director: director, directory: nil, waitForWord: {
+            intervals += 1
+            try await Task.sleep(for: .seconds(60))
+        })
+        defer { s.end() }
+        s.choose(.overlay)
+        s.draft = "[CUE]\nIntroduction\n[SCRIPT]\nHello\n[PAUSE]\nOne two three"
+        s.start()
+        s.play()
+        // The cue waits for Next. It must not leave a ticking timer behind.
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(intervals == 0)
+        s.next()
+        for _ in 0..<50 where intervals < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(intervals == 1 && s.frame?.words == ["Hello"])
+        s.next()
+        #expect(s.frame?.kind == "pause" && s.frame?.paused == true)
+        s.play()
+        for _ in 0..<50 where intervals < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        s.step(1)
+        for _ in 0..<50 where intervals < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(intervals == 3 && s.frame?.index == 1)
+    }
+
+    @Test(arguments: [
+        #"{"layouts":{"Camera overlay ":{"size":44,"mirrored":true}},"presets":{},"microphoneID":""}"#,
+        #"{"layouts":{},"presets":{" Glass ":{"size":44,"mirrored":true}},"microphoneID":""}"#,
+        #"{"layouts":{},"presets":{"Glass\nLarge":{"size":44,"mirrored":true}},"microphoneID":""}"#
+    ])
+    func invalidLayoutNamesDoNotReplaceSavedSettings(_ json: String) throws {
+        defer { clean() }
+        let director = makeDirector()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let original = Data(json.utf8)
+        try original.write(to: file)
+        let s = PrompterSession(director: director, directory: directory)
+        s.choose(.overlay)
+        #expect(s.settingsProblem != nil)
+        s.layout.size = 52
+        s.savePreset("Large")
+        #expect(try Data(contentsOf: file) == original)
+    }
+
     @Test func unreadableSettingsStayUntouched() throws {
         defer { clean() }
         let director = makeDirector()
@@ -150,6 +197,22 @@ import Testing
         s.step(1)
         #expect(s.frame?.index == 3)
         s.end()
+    }
+
+    @Test func closingStudioAfterStoppingMicTestCancelsDirectorResume() {
+        defer { clean() }
+        let director = makeDirector()
+        let speech = PrompterSpeech { _, _, _ in throw PrompterSpeechError("Simulated only") }
+        let s = PrompterSession(director: director, directory: nil, speech: speech)
+        s.testMic()
+        director.listening = true
+        defer { director.listening = false }
+        // The inspector can disappear first. Close Studio synchronously before
+        // the queued listener task can run or request microphone access.
+        s.stopTest()
+        #expect(!director.prompting && director.listening)
+        s.end(resumeDirector: false)
+        #expect(!director.listening && !director.listener.isOpen && !speech.active)
     }
 
     @Test func demoNeverSharesOrListens() {

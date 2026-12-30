@@ -30,9 +30,15 @@ private struct PrompterSettings: Codable, Equatable {
     var presets: [String: PrompterLayout] = [:]
     var microphoneID = ""
 
+    static func validPresetName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 60 && !name.contains(where: \.isNewline)
+            && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var valid: Bool {
-        (Array(layouts.values) + Array(presets.values)).allSatisfy { (24...64).contains($0.size) }
-            && presets.keys.allSatisfy { !$0.isEmpty && $0.count <= 60 }
+        layouts.keys.allSatisfy { PrompterDestination(rawValue: $0) != nil }
+            && presets.keys.allSatisfy(Self.validPresetName)
+            && (Array(layouts.values) + Array(presets.values)).allSatisfy { (24...64).contains($0.size) }
     }
 }
 
@@ -46,6 +52,7 @@ private struct PrompterSettings: Codable, Equatable {
     private var playback: PrompterPlayback?
     private var instance = UUID()
     private var pacing: Task<Void, Never>?
+    private let waitForWord: @MainActor () async throws -> Void
     private var lastConnection: AnyCancellable?
     private var demo = false
     private(set) var hasPlayed = false
@@ -67,8 +74,10 @@ private struct PrompterSettings: Codable, Equatable {
     var count: Int { playback?.sectionCount ?? 0 }
     var presetNames: [String] { settings.presets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
-    init(director: Director, directory: URL?, speech: PrompterSpeech? = nil, web: PrompterWeb? = nil) {
+    init(director: Director, directory: URL?, speech: PrompterSpeech? = nil, web: PrompterWeb? = nil,
+         waitForWord: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(460)) }) {
         self.director = director
+        self.waitForWord = waitForWord
         self.directory = directory
         self.speech = speech ?? PrompterSpeech()
         self.web = web ?? PrompterWeb()
@@ -143,7 +152,7 @@ private struct PrompterSettings: Codable, Equatable {
 
     func savePreset(_ raw: String, replacing: Bool = false) {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 60, !name.contains(where: \.isNewline) else {
+        guard PrompterSettings.validPresetName(name) else {
             problem = "Use a name of 1 to 60 characters."
             return
         }
@@ -207,6 +216,9 @@ private struct PrompterSettings: Codable, Equatable {
         setup = nil
         problem = nil
         if hadMic { director?.setPrompting(false, resume: resumeDirector) }
+        // Closing the inspector may already have ended a test and queued a
+        // listener restart. Cancel that restart when Studio itself closes.
+        else if !resumeDirector { director?.listening = false }
     }
 
     private func publish() {
@@ -259,13 +271,20 @@ private struct PrompterSettings: Codable, Equatable {
         if followsVoice && !localOnly {
             speech.start(deviceID: microphoneID, testing: false)
         } else {
-            // A simple steady pace for rehearsal without a microphone. Cue cards wait for Next.
-            pacing = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(460)) } catch { return }
-                    guard let self, !Task.isCancelled, playback?.paused == false else { return }
-                    if playback?.kind == "script" { move { $0.step(1) } }
-                }
+            startPacing()
+        }
+    }
+
+    // A cue has no timer. Give the first word after Next or a seek a full interval.
+    private func startPacing() {
+        pacing?.cancel()
+        pacing = nil
+        guard playback?.kind == "script" else { return }
+        pacing = Task { [weak self, waitForWord] in
+            while !Task.isCancelled, self?.playback?.kind == "script" {
+                do { try await waitForWord() } catch { return }
+                guard !Task.isCancelled, self?.playback?.paused == false else { return }
+                self?.move { $0.step(1) }
             }
         }
     }
@@ -293,7 +312,10 @@ private struct PrompterSettings: Codable, Equatable {
         let moved = state.section != playback?.section || state.index != playback?.index
         playback = state
         if state.paused { stopFollowing() }
-        else if manual && moved && followsVoice { speech.resetTranscript() }
+        else if manual && moved {
+            if followsVoice { speech.resetTranscript() }
+            else { startPacing() }
+        }
         publish()
     }
 
