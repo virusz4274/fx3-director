@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import FX3Director
 
@@ -92,6 +93,55 @@ import Testing
     #expect(ui.inspector && ui.section == .lights)
     ui.show(.director)
     #expect(ui.ask == "unsent" && ui.portrait)
+}
+
+@Test @MainActor func workspaceReopensWithDisplayChoicesButNoPrivateDrafts() throws {
+    let suite = "WorkspaceTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let ui = UIState(defaults: defaults)
+    #expect(ui.guides && !ui.portrait && ui.prompter && ui.inspector && ui.section == .studio)
+    ui.guides = false
+    ui.portrait = true
+    ui.prompter = false
+    ui.show(.lights)
+    ui.inspector = false
+    ui.ask = "Private draft"
+    ui.wledAddress = "Unsent address"
+    ui.showLibrary = true
+    ui.dismissedNote = UUID()
+    let restored = UIState(defaults: try #require(UserDefaults(suiteName: suite)))
+    #expect(!restored.guides && restored.portrait && !restored.prompter)
+    #expect(!restored.inspector && restored.section == .lights)
+    #expect(restored.ask.isEmpty && restored.wledAddress.isEmpty)
+    #expect(!restored.showLibrary && restored.dismissedNote == nil)
+    restored.show(.output)
+    let reopened = UIState(defaults: defaults)
+    #expect(reopened.inspector && reopened.section == .output)
+}
+
+@Test @MainActor func workspaceDemosAndSnapshotsLeaveDisplayChoicesAlone() throws {
+    let suite = "WorkspaceTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let ui = UIState(defaults: defaults)
+    ui.show(.director)
+    ui.portrait = true
+    let demo = UIState(defaults: defaults, demo: true)
+    let snapshot = UIState(defaults: defaults, offline: true)
+    #expect(demo.section == .lights && snapshot.section == .studio)
+    #expect(!demo.portrait && !snapshot.portrait)
+    ui.setDemo(true)
+    for rehearsal in [demo, snapshot, ui] {
+        rehearsal.show(.output)
+        rehearsal.portrait = false
+        rehearsal.guides = false
+    }
+    ui.setDemo(false)
+    #expect(ui.section == .director && ui.portrait && ui.guides)
+    defaults.set("Unknown", forKey: "workspace.section")
+    let fallback = UIState(defaults: defaults)
+    #expect(fallback.section == .studio && fallback.portrait)
 }
 
 @Test @MainActor func offlineInspectorSharesDemoRigAndDoesNotDuplicateLamps() async throws {

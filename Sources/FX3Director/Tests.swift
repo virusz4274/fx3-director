@@ -551,6 +551,7 @@ import AVFoundation
     static func realLook() async -> Bool {
         let f = FrameStore(), cam = Camera(frames: f), d = Director(camera: cam, frames: f)
         let dir = URL(fileURLWithPath: CommandLine.arguments.last!)
+        d.persists = false
         d.speak = false; d.brief = "One person at this desk talking to camera, tonight, warm and cinematic, 24p or 25p"; d.script = nil
         cam.start()
         for _ in 0..<150 where !cam.isReady { try? await Task.sleep(for: .milliseconds(200)) }

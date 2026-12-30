@@ -63,6 +63,7 @@ For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujif
 - **Monitor** in the toolbar chooses the USB or HDMI preview. Choose **Guides** for a rule-of-thirds grid or a centred 9:16 guide. Both are preview overlays.
 - **Option-Command-I** shows or hides the inspector. Choose **Studio** for camera settings, colour and quick sets, **Lights** for lamps, **Director** for scripts and voice, or **Output** for OBS and video cleanup.
 - **Scenes** opens saved setups and equipment profiles. Review changes before applying a scene. Quick sets apply immediately.
+- See [what survives a restart](docs/SETUP.md#what-survives-a-restart) for saved lights, framing, script progress and output preferences.
 
 **Check Destination below the picture.** The X-S20 defaults to **Record to card**. Check the camera indicator and play back a test clip. With OBS connected, choose **Destination → OBS** for **Record in OBS**. With the FX3, connecting OBS automatically selects it as the destination. Verify the scene and inputs in OBS. See [X-S20 recording limits](docs/USB-CAMERA.md) and [setup and shortcuts](docs/SETUP.md).
 

@@ -1,0 +1,139 @@
+import Foundation
+import Testing
+@testable import FX3Director
+
+/// Avoid standard preferences, production archives, discovery and live connections.
+@MainActor private struct RestartFixture {
+    let suite = "RestartTests.\(UUID())"
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
+    var file: URL { directory.appendingPathComponent("script.json") }
+
+    func director(offline: Bool = false) -> Director {
+        let frames = FrameStore()
+        let camera = Camera(frames: frames, simulatedOnly: offline)
+        camera.wantsLiveView = false
+        return Director(camera: camera, frames: frames, defaults: defaults, directory: directory)
+    }
+
+    func clean() {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+@Test @MainActor func restartRestoresScriptProgressFormatAndPreferencesWithoutConnecting() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let legacy = Data(#"{"title":"Fixture","look":"","shots":[{"title":"A","line":"","framing":"","light":"","seconds":5},{"title":"B","line":"","framing":"","light":"","seconds":6}]}"#.utf8)
+    try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+    try legacy.write(to: f.file)
+    let a = f.director()
+    #expect(try Data(contentsOf: f.file) == legacy)
+    #expect(a.shot?.title == "A" && a.scriptProblem == nil)
+    a.shotIndex = 1
+    a.script?.shots[1].takes = 3
+    a.script?.shots[1].good = true
+    a.speak = false
+    a.watchLight = true
+    a.cleaner.auto = false
+    a.brief = "Unsent draft"
+    a.choose(.vertical)
+    await a.task?.value
+    let archive = try Data(contentsOf: f.file)
+    let b = f.director()
+    #expect(b.shotIndex == 1 && b.shot?.title == "B" && b.shot == a.shot)
+    #expect(b.shot?.takes == 3 && b.shot?.good == true && b.brief.isEmpty)
+    #expect(!b.speak && b.watchLight && !b.cleaner.auto)
+    #expect(b.obs.format == .vertical && b.obs.state == .off)
+    #expect(!b.listening && !b.isRecording && !b.preferOBS && !b.camera.isReady)
+    #expect(try Data(contentsOf: f.file) == archive)
+    b.shotIndex = 0
+    #expect(f.director().shot?.title == "A")
+}
+
+@Test @MainActor func restartProtectsUnreadableScriptAndAdvisorPreferences() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let bad = Data("unreadable".utf8)
+    try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+    try bad.write(to: f.file)
+    f.defaults.set(bad, forKey: "advisor.preferences.v1")
+    let d = f.director()
+    #expect(d.script == nil && d.scriptUnreadable && d.scriptProblem != nil)
+    d.script = Script(title: "Replacement", look: "", shots: [])
+    d.save()
+    #expect(try Data(contentsOf: f.file) == bad)
+    #expect(d.advisor.preferencesProblem != nil && d.advisor.providerID.isEmpty)
+    d.advisor.select(provider: "")
+    #expect(f.defaults.data(forKey: "advisor.preferences.v1") == bad)
+}
+
+@Test @MainActor func restartIsolatesDemoChangesAndRestoresColourForTheSameSource() async throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let d = f.director()
+    d.speak = false
+    d.cleaner.auto = false
+    try await d.setGrade(.film)
+    let adjustment = Adjust(contrast: 7)
+    d.keep(adjustment)
+    let simulated = f.director(offline: true)
+    #expect(!simulated.persists && simulated.frames.grade == .off)
+    simulated.cleaner.auto = true
+    simulated.watchLight = true
+    simulated.speak = true
+    simulated.script = Script(title: "Temporary", look: "", shots: [])
+    #expect(!FileManager.default.fileExists(atPath: f.file.path))
+    let monitor = HDMI(camera: simulated.camera)
+    d.camera.startDemo()
+    d.speak = true
+    d.cleaner.auto = true
+    d.watchLight = true
+    try await d.setGrade(.night)
+    d.keep(.none)
+    d.select(.sony, hdmi: monitor, connect: false)
+    await d.task?.value
+    #expect(!d.camera.demo && !d.camera.isReady && d.frames.grade == .film && d.frames.adjust == adjustment)
+    #expect(!d.speak && !d.watchLight && !d.cleaner.auto)
+    d.select(.fuji, hdmi: monitor, connect: false)
+    await d.task?.value
+    #expect(d.frames.grade == .off && d.frames.adjust == .none)
+    try await d.setGrade(.amber)
+    let reopened = f.director()
+    #expect(reopened.frames.grade == .film && reopened.frames.adjust == adjustment)
+    reopened.select(.fuji, hdmi: monitor, connect: false)
+    await reopened.task?.value
+    #expect(reopened.frames.grade == .amber && reopened.frames.adjust == .none)
+    #expect(!reopened.camera.isReady && !reopened.isRecording && !reopened.cleaner.auto)
+}
+
+@Test @MainActor func restartKeepsWhiteAndColourPresetsAndProtectsUnreadableEntries() throws {
+    let f = RestartFixture()
+    defer { f.clean() }
+    let a = LEDLYDPresets(defaults: f.defaults)
+    let white = try LEDLYDReport([1, 1, 46, 45, 0, 0, 100, 1, 0, 0])
+    let colour = try LEDLYDReport([2, 1, 45, 46, 24, 1, 80, 1, 0, 0])
+    a.name = "Softbox"
+    a.save(white)
+    a.name = "Background"
+    a.save(colour)
+    let b = LEDLYDPresets(defaults: f.defaults)
+    #expect(b.values == ["Softbox": white.setting, "Background": colour.setting])
+    b.remove("Background")
+    #expect(LEDLYDPresets(defaults: f.defaults).values == ["Softbox": white.setting])
+    let bad = Data(#"{"White":{"brightness":46,"kelvin":4500},"Broken":"unknown"}"#.utf8)
+    f.defaults.set(bad, forKey: "LEDLYD.presets")
+    let device = LEDLYDDevice(id: UUID(), name: "Test")
+    f.defaults.set([device.id.uuidString: "Key", "broken": 12] as [String: Any], forKey: "LEDLYD.lightNames")
+    let c = LEDLYDPresets(defaults: f.defaults)
+    #expect(c.presetsProblem != nil && c.namesProblem != nil)
+    #expect(c.values == ["White": white.setting] && c.name(for: device) == "Key")
+    c.nickname(for: device).wrappedValue = "Changed"
+    c.name = "White"
+    c.save(colour)
+    c.remove("White")
+    #expect(f.defaults.data(forKey: "LEDLYD.presets") == bad)
+    #expect(f.defaults.dictionary(forKey: "LEDLYD.lightNames")?["broken"] as? Int == 12)
+    #expect(c.name(for: device) == "Key" && c.values["White"] == white.setting)
+}

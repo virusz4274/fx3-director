@@ -222,7 +222,7 @@ extension Director {
             log(record)
             say(.director, review.note)
             review.fixes.forEach { say(.change, "Next take: \($0)") }
-            if review.keep, let id = record.shotID, shot?.id == id, let count = script?.shots.count {
+            if review.keep, !camera.demo || !persists, let id = record.shotID, shot?.id == id, let count = script?.shots.count {
                 script?.shots[shotIndex].good = true
                 if shotIndex + 1 < count { shotIndex += 1 }
             }

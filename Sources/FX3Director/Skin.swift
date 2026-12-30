@@ -138,7 +138,20 @@ final class SkinCleaner {
 
 /// Cleans finished videos one at a time in the background, and waits while OBS is recording or live.
 @MainActor final class CleanQueue: ObservableObject {
-    @Published var auto = UserDefaults.standard.object(forKey: "autoClean") as? Bool ?? true { didSet { UserDefaults.standard.set(auto, forKey: "autoClean") } }
+    private let defaults: UserDefaults?
+    var canSavePreference: () -> Bool = { true }
+    @Published var auto: Bool {
+        didSet { if canSavePreference() { defaults?.set(auto, forKey: "autoClean") } }
+    }
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        auto = defaults?.object(forKey: "autoClean") as? Bool ?? true
+    }
+
+    func restorePreference() {
+        auto = defaults?.object(forKey: "autoClean") as? Bool ?? true
+    }
     @Published var current: String?
     @Published var progress = 0.0
     @Published var waiting = 0

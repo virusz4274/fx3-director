@@ -139,7 +139,7 @@ struct DirectorApp: App {
                     store.director.listener.close()
                 }
                 .onDisappear {
-                    if store.camera.usesTether && store.director.busy == nil { store.camera.disconnect() }
+                    if store.camera.usesTether && !store.camera.demo && store.director.busy == nil { store.camera.disconnect() }
                 }
         }
         .defaultSize(width: 1280, height: 800)
@@ -148,7 +148,7 @@ struct DirectorApp: App {
             StudioCommands()
             RecordingCommands()
         }
-        LEDLYDWindow(lighting: store.director.lighting)
+        LEDLYDWindow(lighting: store.director.lighting, camera: store.camera)
     }
 }
 
@@ -157,18 +157,43 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// The main window owns drafts and selection, even while the inspector is closed.
+/// Remember display choices only. Drafts, dialogs and notes belong to this window.
 @MainActor final class UIState: ObservableObject {
-    @Published var guides = true
-    @Published var portrait = false
-    @Published var prompter = true
+    private enum Key {
+        static let guides = "workspace.guides", portrait = "workspace.portrait", prompter = "workspace.prompter"
+        static let inspector = "workspace.inspector", section = "workspace.section"
+    }
+    private let defaults: UserDefaults?
+    private var writable: UserDefaults?
+    @Published var guides = true { didSet { writable?.set(guides, forKey: Key.guides) } }
+    @Published var portrait = false { didSet { writable?.set(portrait, forKey: Key.portrait) } }
+    @Published var prompter = true { didSet { writable?.set(prompter, forKey: Key.prompter) } }
     @Published var ask = ""
     @Published var wledAddress = ""
     @Published var showLibrary = false
-    @Published var inspector = true
-    @Published var section: InspectorSection = CommandLine.arguments.contains("--demo") ? .lights : .studio
+    @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
+    @Published var section = InspectorSection.studio { didSet { writable?.set(section.rawValue, forKey: Key.section) } }
     @Published var notesRequest = 0
     @Published var dismissedNote: UUID?
+
+    init(defaults: UserDefaults? = nil, offline: Bool = StudioStorage.offline,
+         demo: Bool = CommandLine.arguments.contains("--demo")) {
+        self.defaults = offline || demo ? nil : defaults
+        if demo { section = .lights }
+        setDemo(demo)
+    }
+
+    /// The in-app rehearsal can change the monitor without replacing the real layout.
+    func setDemo(_ demo: Bool) {
+        writable = nil
+        guard !demo, let defaults else { return }
+        guides = defaults.object(forKey: Key.guides) as? Bool ?? true
+        portrait = defaults.object(forKey: Key.portrait) as? Bool ?? false
+        prompter = defaults.object(forKey: Key.prompter) as? Bool ?? true
+        inspector = defaults.object(forKey: Key.inspector) as? Bool ?? true
+        section = defaults.string(forKey: Key.section).flatMap(InspectorSection.init(rawValue:)) ?? .studio
+        writable = defaults
+    }
 
     func show(_ section: InspectorSection) {
         self.section = section
@@ -198,7 +223,7 @@ struct RootView: View {
     @ObservedObject var director: Director
     @ObservedObject var hdmi: HDMI
     @ObservedObject var obs: OBS
-    @StateObject private var ui = UIState()
+    @StateObject private var ui = UIState(defaults: .standard)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -214,6 +239,7 @@ struct RootView: View {
         }
         .frame(minWidth: 555, minHeight: 480)
         .focusedSceneObject(ui)
+        .onChange(of: camera.demo) { ui.setDemo(camera.demo) }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
             .receive(on: RunLoop.main)) { notification in
                 if let device = notification.object as? AVCaptureDevice {
@@ -282,12 +308,14 @@ struct RootView: View {
             }
             if !camera.simulatedOnly {
                 Divider()
-                if camera.isReady && !camera.recordingUnknown {
-                    Button("Disconnect") { camera.disconnect() }
-                } else {
-                    Button(camera.connectTitle) {
-                        camera.reconnect()
-                    }.disabled(camera.connecting)
+                if !camera.demo {
+                    if camera.isReady && !camera.recordingUnknown {
+                        Button("Disconnect") { camera.disconnect() }
+                    } else {
+                        Button(camera.connectTitle) {
+                            camera.reconnect()
+                        }.disabled(camera.connecting)
+                    }
                 }
                 if camera.supportsDemo {
                     Button(camera.demo ? "Leave demo" : "Try demo") {

@@ -93,7 +93,14 @@ private actor PhoneFixture: BlackmagicChannel {
         let jpeg = try #require(StudioJPEG.encode(fixtureImage, width: 160))
         let fixture = PhoneFixture(still: jpeg)
         let camera = Camera(frames: frames)
-        let director = Director(camera: camera, frames: frames)
+        let suite = "PhoneTests.\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            prefs.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let director = Director(camera: camera, frames: frames, defaults: prefs, directory: folder)
         await camera.select(.blackmagic, connect: false)
         #expect(camera.isPhone && !camera.isReady && !camera.showPhoneConnection)
         camera.reconnect()

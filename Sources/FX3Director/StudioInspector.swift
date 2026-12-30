@@ -35,8 +35,12 @@ struct StudioInspector: View {
             case .studio:
                 studio
             case .lights:
+                if camera.demo && !d.lighting.demo {
+                    Text("Leave the camera demo to manage saved lights.").font(.callout)
+                }
                 StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil,
                                 address: $ui.wledAddress)
+                    .disabled(camera.demo && !d.lighting.demo)
             case .director:
                 DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui)
             case .output:
@@ -137,6 +141,10 @@ private struct DirectionTools: View {
                 Spacer()
                 AdvisorMenu(advisor: advisor)
             }
+            if let problem = advisor.preferencesProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             if off {
                 Text("Choose an AI provider and sharing permissions for direction or script help. Timed takes work with AI off.")
                     .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
@@ -158,8 +166,14 @@ private struct DirectionTools: View {
         Divider()
         VStack(alignment: .leading, spacing: 8) {
             Text("Script").font(.headline)
+            if let problem = d.scriptProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             TextField("What are you making?", text: $d.brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
+                .help(camera.demo || !d.persists ? "Demo changes are temporary." :
+                    "The brief stays in this session. The generated script and your progress are saved on this Mac.")
             if let script = d.script {
                 writeScript
                 Text(script.title).font(.headline).padding(.top, 6)
@@ -213,7 +227,7 @@ private struct DirectionTools: View {
 
     private var writeScript: some View {
         action(d.script == nil ? "Write the script" : "Write a new script") { d.writeScript() }
-            .disabled(off || d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
+            .disabled(off || d.scriptUnreadable || d.brief.isEmpty || d.busy != nil || (camera.demo && d.persists))
     }
 
     private var runShot: some View {

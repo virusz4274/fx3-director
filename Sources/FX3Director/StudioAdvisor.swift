@@ -18,6 +18,7 @@ private struct AdvisorPreferences: Codable {
     let registry: AIProviderRegistry
     let offline: Bool
     private let defaults: UserDefaults
+    private(set) var preferencesProblem: String?
     @Published private var preferences: AdvisorPreferences
     @Published private(set) var catalog: AIModelCatalog?
     @Published private(set) var loading = false
@@ -36,7 +37,12 @@ private struct AdvisorPreferences: Codable {
         if !offline, let data = defaults.data(forKey: Self.key),
            let settings = try? JSONDecoder().decode(AdvisorPreferences.self, from: data) {
             preferences = settings
-        } else { preferences = AdvisorPreferences() }
+        } else {
+            preferences = AdvisorPreferences()
+            if !offline, defaults.object(forKey: Self.key) != nil {
+                preferencesProblem = "Couldn’t read saved AI choices. AI starts off and any new choices last only for this session."
+            }
+        }
     }
 
     var providerID: String { preferences.provider }
@@ -51,7 +57,9 @@ private struct AdvisorPreferences: Codable {
     var allowsBackground: Bool { !offline && permissions.allows(.drift, images: 1) }
 
     private func save() {
-        if !offline, let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: Self.key) }
+        if !offline, preferencesProblem == nil, let data = try? JSONEncoder().encode(preferences) {
+            defaults.set(data, forKey: Self.key)
+        }
     }
 
     func select(provider id: String) {

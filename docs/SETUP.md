@@ -126,6 +126,18 @@ With **Reduce Motion** enabled in macOS, scroll the prompter manually to follow 
 
 To keep a look, open the ellipsis menu beside a quick set and choose **Save current setup as** for that slot.
 
+### What survives a restart
+
+| On this Mac | When you reopen FX3 Director |
+| --- | --- |
+| Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Select **Reconnect** for current readings. amaran Desktop manages its own paired lights. |
+| Lighting and camera settings | Use **Save reading…** for a LEDLYD preset. Assign roles and save a [scene or Quick Set](SCENES.md) to capture a setup. Check for omissions. Reopening the app never sends the last slider values to hardware. |
+| Layout and colour | The inspector section and visibility, framing guides and prompter visibility return. Each camera source has its own saved monitor look and colour correction. |
+| Director | The generated script, selected shot, take counts and keep marks are in `script.json`. **Speak notes** and the lighting advice preference are remembered. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
+| Output | The selected OBS format and automatic cleanup preference return. Confirm the destination before each shoot. OBS setup, microphone listening and recording require a new action. |
+
+The full offline demo uses temporary settings. **Leave demo** in the camera menu brings back the saved display and colour choices. The standalone LEDLYD demo also keeps changes in memory. If a saved file fails to load, read the warning before making changes. Keep a backup of the original file before repairing it.
+
 ### Shortcuts
 
 - **Option-Command-I** shows or hides the inspector. **Option-Command-1** through **Option-Command-4** open **Studio**, **Lights**, **Director** and **Output**, respectively.

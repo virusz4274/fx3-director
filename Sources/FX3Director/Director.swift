@@ -18,7 +18,11 @@ struct Shot: Codable, Identifiable, Equatable {
     /// Long enough to actually say the line at a relaxed pace.
     var duration: Double { max(Double(seconds), Double(line.split(separator: " ").count) / 2.3, 3) }
 }
-struct Script: Codable { var title: String; var look: String; var shots: [Shot] }
+struct Script: Codable, Equatable {
+    var title: String, look: String
+    var shots: [Shot]
+    var selectedShotID: UUID?
+}
 struct Look: Decodable {
     struct Change: Decodable { var setting: Setting; var value: String; var why: String }
     var note: String, ready: Bool, grade: String, changes: [Change], lights: [ProposedLight], physical: [String]
@@ -31,20 +35,27 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
 @MainActor final class Director: ObservableObject {
     @Published var brief = ""
     @Published var script: Script? { didSet { save() } }
-    @Published var shotIndex = 0
+    @Published var shotIndex = 0 { didSet { if oldValue != shotIndex { save() } } }
+    @Published private(set) var scriptProblem: String?
+    private(set) var scriptUnreadable = false
+    private var savedShotID: UUID?
     @Published var notes: [Note] = []
     @Published var takeFeedback: (note: Note, route: RecordingRoute)?
     @Published var busy: String?
     @Published var countdown: Int?
-    @Published var speak = true
+    @Published var speak = true { didSet { if canSavePreferences { defaults.set(speak, forKey: "speakNotes") } } }
     private let liveAdvisor: StudioAdvisor
     private let demoAdvisor = StudioAdvisor(offline: true)
     var advisor: StudioAdvisor { camera.demo && persists ? demoAdvisor : liveAdvisor }
     let lighting: StudioLighting
     let sceneLibrary: SceneLibrary
     @Published var sceneRecovery: SceneRecovery?
-    let camera: Camera, frames: FrameStore, amaran: Amaran, obs = OBS(), sets: Sets, cleaner = CleanQueue()
-    let journal = TakeJournal()
+    let camera: Camera, frames: FrameStore, amaran: Amaran, obs = OBS(), sets: Sets, cleaner: CleanQueue
+    let journal: TakeJournal
+    private let defaults: UserDefaults
+    private let scriptURL: URL
+    private var restoring = false
+    private var canSavePreferences: Bool { persists && !camera.demo && !restoring }
     var manualTake: TakeCoordinator?
     var runningTake: TakeCoordinator?
     var takeMonitor: Task<Void, Never>?
@@ -52,14 +63,13 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     /// When the current take began, for the prompter. OBS keeps rolling between takes.
     @Published var takeSince: Date?
     /// Off means no picture is ever sent unless the person asks for something.
-    @Published var watchLight = UserDefaults.standard.object(forKey: "watchLight") as? Bool ?? false { didSet { if persists { UserDefaults.standard.set(watchLight, forKey: "watchLight") } } }
+    @Published var watchLight = false { didSet { if canSavePreferences { defaults.set(watchLight, forKey: "watchLight") } } }
     private var reference: FrameStats?, drift = 0, lastAdvice = Date.distantPast
     var isRecording: Bool { camera.recording || obs.active }
     private var gradeKey: String { "grade" + camera.source.preferenceSuffix }
     private var adjustKey: String { "adjust" + camera.source.preferenceSuffix }
 
     private func loadColour() {
-        let defaults = UserDefaults.standard
         frames.grade = Grade(rawValue: defaults.string(forKey: gradeKey) ?? "") ?? .off
         frames.adjust = defaults.data(forKey: adjustKey).flatMap { try? JSONDecoder().decode(Adjust.self, from: $0) } ?? .none
     }
@@ -85,9 +95,16 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         drift = 0
         preferOBS = false
         start("Selecting camera") { [self] in
-            let previous = camera.source
+            let previous = camera.source, wasDemo = camera.demo
             await camera.select(source, demo: demo, connect: connect)
-            if previous != camera.source && persists { loadColour() }
+            if persists && (previous != camera.source || (wasDemo && !camera.demo)) { loadColour() }
+            if persists && wasDemo && !camera.demo {
+                restoring = true
+                loadDirectionPreferences()
+                cleaner.restorePreference()
+                shotIndex = script?.shots.firstIndex { $0.id == savedShotID } ?? 0
+                restoring = false
+            }
             if camera.prefersOBS && obs.isReady { preferOBS = true }
             if obs.isReady && !camera.demo { try await obs.use(frames.grade, frames.adjust, colour: outputColour) }
         }
@@ -106,19 +123,23 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     @Published var ask: String?
     @Published var directing = false
     private var reply: String?
-    private var file: URL {
-        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FX3 Director")
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d.appendingPathComponent("script.json")
+    private func loadDirectionPreferences() {
+        speak = defaults.object(forKey: "speakNotes") as? Bool ?? true
+        watchLight = defaults.object(forKey: "watchLight") as? Bool ?? false
     }
 
-    init(camera: Camera, frames: FrameStore, amaran: Amaran? = nil, advisor: StudioAdvisor? = nil) {
+    init(camera: Camera, frames: FrameStore, amaran: Amaran? = nil, advisor: StudioAdvisor? = nil,
+         defaults: UserDefaults = .standard, directory: URL = StudioStorage.directory) {
         let offline = StudioStorage.offline || camera.simulatedOnly
-        self.liveAdvisor = advisor ?? StudioAdvisor(offline: offline)
-        sets = Sets(enabled: !offline)
-        sceneLibrary = SceneLibrary(enabled: !offline)
+        self.defaults = defaults
+        scriptURL = directory.appendingPathComponent("script.json")
+        journal = TakeJournal(directory: directory)
+        cleaner = CleanQueue(defaults: offline ? nil : defaults)
+        self.liveAdvisor = advisor ?? StudioAdvisor(offline: offline, defaults: defaults)
+        sets = Sets(directory: directory, enabled: !offline)
+        sceneLibrary = SceneLibrary(directory: directory, enabled: !offline)
         self.camera = camera; self.frames = frames; self.amaran = amaran ?? Amaran()
-        lighting = StudioLighting(amaran: self.amaran, demo: offline)
+        lighting = StudioLighting(amaran: self.amaran, demo: offline, defaults: defaults)
         lighting.profileBusy = { [weak self] in self?.busy != nil || self?.takeSince != nil }
         lighting.isLocked = { [weak self] in
             guard let self else { return true }
@@ -138,20 +159,41 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                 countdown != nil || (voice.isSpeaking && !Voice.onHeadphones)
         }
         cleaner.busyRecording = { [weak self] in self?.isRecording ?? false }
+        cleaner.canSavePreference = { [weak self] in self?.canSavePreferences == true }
         cleaner.report = { [weak self] ok, t in self?.say(ok ? .change : .problem, t) }
         obs.onLost = { [weak self] t in self?.say(.problem, t) }
-        persists = !offline
-        guard persists else { return }
+        guard !offline else { return }
+        // Loading must not trigger autosave, even if a file is unreadable.
+        defer { persists = true }
+        loadDirectionPreferences()
         loadColour()
-        if let data = try? Data(contentsOf: file) {
-            script = try? JSONDecoder().decode(Script.self, from: data)
+        if let raw = defaults.string(forKey: "studio.outputFormat"), let format = Format(rawValue: raw) {
+            obs.format = format
+        }
+        guard FileManager.default.fileExists(atPath: scriptURL.path) else { return }
+        do {
+            let stored = try JSONDecoder().decode(Script.self, from: Data(contentsOf: scriptURL))
+            script = stored
+            if let id = stored.selectedShotID { shotIndex = stored.shots.firstIndex { $0.id == id } ?? 0 }
+            savedShotID = shot?.id
+        } catch {
+            scriptUnreadable = true
+            scriptProblem = "Couldn’t open script.json. The file is unchanged. Check it in Application Support before saving a new script."
         }
     }
-    var persists = true
+    var persists = false
     func save() {
-        guard persists, !camera.demo, let script else { return }
-        do { try JSONEncoder().encode(script).write(to: file, options: .atomic) }
-        catch { say(.problem, "Could not save the script and take counts.") }
+        guard canSavePreferences, !scriptUnreadable, var copy = script else { return }
+        copy.selectedShotID = shot?.id
+        do {
+            try StudioStorage.save(copy, at: scriptURL)
+            savedShotID = copy.selectedShotID
+            scriptProblem = nil
+        } catch {
+            let message = "Couldn’t save the script, selected shot and take counts. Check disk space and permissions."
+            scriptProblem = message
+            say(.problem, message)
+        }
     }
 
     var shot: Shot? { script.flatMap { $0.shots.indices.contains(shotIndex) ? $0.shots[shotIndex] : nil } }
@@ -309,7 +351,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     }
 
     func writeScript() {
-        guard !camera.demo || !persists else { return }
+        guard !scriptUnreadable, !camera.demo || !persists else { return }
         start("Writing the script") { [self] in
             let s = try await advisor.ask(Script.self, task: .script, system: self.system, text: """
             \(today)
@@ -368,7 +410,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     func setGrade(_ g: Grade) async throws {
         guard !editsLocked else { throw CameraError("The look is locked during a take.") }
         frames.grade = g
-        if persists && !camera.demo { UserDefaults.standard.set(g.rawValue, forKey: gradeKey) }
+        if canSavePreferences { defaults.set(g.rawValue, forKey: gradeKey) }
         if !camera.demo { try await obs.use(g, frames.adjust, colour: outputColour) }
         say(.change, "Look: \(g.rawValue)\(obs.isReady || g == .off ? "" : " (preview only until OBS is connected)")")
     }
@@ -379,7 +421,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     private var sending: Task<Void, Never>?
     func keep(_ a: Adjust) {
         sending?.cancel(); frames.adjust = a
-        if persists, !camera.demo, let d = try? JSONEncoder().encode(a) { UserDefaults.standard.set(d, forKey: adjustKey) }
+        if canSavePreferences, let d = try? JSONEncoder().encode(a) { defaults.set(d, forKey: adjustKey) }
     }
     /// The preview changes at once. OBS follows when the slider rests.
     func correct(_ a: Adjust) {
@@ -414,7 +456,9 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             directing = true
             let recipe = slot.map { sets[$0] }
             if let recipe { try await apply(recipe); try await Task.sleep(for: .seconds(1)) }
-            let reference = recipe.flatMap { NSImage(contentsOf: $0.picture)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+            let reference = canSavePreferences ? recipe.flatMap {
+                NSImage(contentsOf: $0.picture)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            } : nil
             if speak { say(.change, "My voice is playing through \(Voice.output). Can't hear me? Click the sound icon in the menu bar and pick another speaker.") }
             say(.director, recipe.map { "Going to \($0.name). Check the changes above. Let me look at the room." } ?? "Right, I'm directing now. Sit where you'll be filming, and let me look at you.")
             var log: [String] = [], last: CGImage?
@@ -464,7 +508,9 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                 if s.ready {
                     self.reference = frames.live.flatMap(FrameStats.init); drift = 0
                     // First time in this set: keep the picture as its reference.
-                    if let recipe, reference == nil, let g = frames.graded { sets.savePicture(g, for: recipe) }
+                    if canSavePreferences, let recipe, reference == nil, let g = frames.graded {
+                        sets.savePicture(g, for: recipe)
+                    }
                     say(.director, obs.format == .live ? "You're set. Press Go live when you want to start." : "You're set. Press the red button and go.")
                     return
                 }
@@ -533,7 +579,13 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             say(.change, "OBS is connected. Check the recording scene and audio inputs.")
         }
     }
-    func choose(_ f: Format) { start("Changing format") { [self] in try await obs.use(f) } }
+    func choose(_ f: Format) {
+        guard canSavePreferences else { return }
+        start("Changing format") { [self] in
+            try await obs.use(f)
+            if obs.format == f { defaults.set(f.rawValue, forKey: "studio.outputFormat") }
+        }
+    }
 
     /// Watches brightness and colour on this Mac at no cost, and asks the selected advisor for help only when the light has really moved.
     func watchLoop() {

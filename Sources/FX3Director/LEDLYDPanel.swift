@@ -7,18 +7,37 @@ struct LEDLYDApp: App {
 
 struct LEDLYDWindow: Scene {
     var lighting: StudioLighting? = nil
+    var camera: Camera? = nil
     var body: some Scene {
         Window("LEDLYD Integration", id: "ledlyd") {
-            LEDLYDPanel(lighting: lighting)
-                .onAppear {
-                    if CommandLine.arguments.contains("--ledlyd") {
-                        NSApp.setActivationPolicy(.regular)
-                        NSApp.activate()
-                        Tests.snapshotIfAsked()
-                    }
+            if let camera, let lighting {
+                StudioLEDLYD(camera: camera, lighting: lighting)
+            } else {
+                LEDLYDPanel(lighting: nil).onAppear {
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate()
+                    Tests.snapshotIfAsked()
                 }
+            }
         }
         .windowResizability(.contentSize)
+    }
+}
+
+/// A camera rehearsal can run while real lamps remain connected in the studio.
+private struct StudioLEDLYD: View {
+    @ObservedObject var camera: Camera
+    let lighting: StudioLighting
+
+    var body: some View {
+        if camera.demo && !lighting.demo {
+            VStack(spacing: 12) {
+                Text("Leave the camera demo to manage saved lights.")
+                Button("Disconnect all LEDLYD lights") { lighting.ledlyd.disconnectAll() }
+            }.padding(22)
+        } else {
+            LEDLYDPanel(lighting: lighting)
+        }
     }
 }
 
@@ -46,7 +65,7 @@ struct LEDLYDWindow: Scene {
     private let ownsSession: Bool
 
     init(lighting: StudioLighting?) {
-        let demo = lighting?.demo ?? CommandLine.arguments.contains("--demo")
+        let demo = lighting?.demo ?? StudioStorage.offline
         demoOnly = demo
         ownsSession = lighting == nil
         _real = StateObject(wrappedValue: lighting?.ledlyd ?? LEDLYDRig(defaults: demo ? nil : .standard) {
@@ -284,6 +303,7 @@ extension LEDLYDSetting {
                     if let device = lamp.device {
                         TextField("Light name", text: library.nickname(for: device))
                             .textFieldStyle(.plain).font(.title2.bold())
+                            .disabled(library.namesProblem != nil)
                             .help("Give this light a name, such as Key or Backlight")
                     }
                     Spacer(minLength: 0)
@@ -313,6 +333,12 @@ extension LEDLYDSetting {
                 }
             }
             if let problem = rig.storageProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if let problem = library.namesProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if let problem = library.presetsProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if let reading = lamp.reading {
@@ -524,15 +550,38 @@ extension LEDLYDSetting {
     private let namesKey = "LEDLYD.lightNames"
     @Published private var nicknames: [String: String] = [:]
     @Published private(set) var values: [String: LEDLYDSetting] = [:]
+    private(set) var namesProblem: String?
+    @Published private(set) var presetsProblem: String?
     @Published var name = ""
     var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Recover readable presets without dropping a damaged or newer entry on the next save.
+    private struct Entry: Decodable {
+        let setting: LEDLYDSetting?
+        init(from decoder: Decoder) throws {
+            setting = try? LEDLYDSetting(from: decoder)
+        }
+    }
+
     init(defaults: UserDefaults?) {
         self.defaults = defaults
-        nicknames = defaults?.dictionary(forKey: namesKey) as? [String: String] ?? [:]
-        if let data = defaults?.data(forKey: key),
-           let saved = try? JSONDecoder().decode([String: LEDLYDSetting].self, from: data) {
-            values = saved.filter { $0.value.valid }
+        guard let defaults else { return }
+        if let raw = defaults.object(forKey: namesKey) {
+            let stored = raw as? [String: Any]
+            nicknames = stored?.compactMapValues { $0 as? String } ?? [:]
+            if stored?.count != nicknames.count {
+                namesProblem = "Some light names couldn’t be read. Renaming is disabled to protect the saved names."
+            }
+        }
+        if defaults.object(forKey: key) != nil {
+            let stored = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) }
+            values = stored?.compactMapValues { entry in
+                guard let setting = entry.setting, setting.valid else { return nil }
+                return setting
+            } ?? [:]
+            if stored?.count != values.count {
+                presetsProblem = "Some presets couldn’t be read. You can still use compatible presets. Editing is disabled to protect the originals."
+            }
         }
     }
 
@@ -545,6 +594,7 @@ extension LEDLYDSetting {
     func nickname(for device: LEDLYDDevice) -> Binding<String> {
         let key = device.id.uuidString
         return Binding(get: { self.nicknames[key] ?? device.name }, set: { value in
+            guard self.namesProblem == nil else { return }
             self.nicknames[key] = String(value.prefix(40))
             self.defaults?.set(self.nicknames, forKey: self.namesKey)
         })
@@ -552,17 +602,25 @@ extension LEDLYDSetting {
 
     func save(_ reading: LEDLYDReport) {
         guard !title.isEmpty else { return }
-        values[title] = reading.setting
-        persist()
+        update(title, setting: reading.setting)
     }
 
     func remove(_ name: String) {
-        values.removeValue(forKey: name)
-        persist()
+        update(name, setting: nil)
     }
 
-    private func persist() {
-        if let data = try? JSONEncoder().encode(values) { defaults?.set(data, forKey: key) }
+    private func update(_ name: String, setting: LEDLYDSetting?) {
+        guard presetsProblem == nil else { return }
+        var next = values
+        next[name] = setting
+        if let defaults {
+            guard let data = try? JSONEncoder().encode(next) else {
+                presetsProblem = "Couldn’t save presets. The original values are unchanged."
+                return
+            }
+            defaults.set(data, forKey: key)
+        }
+        values = next
     }
 }
 
@@ -586,9 +644,11 @@ extension LEDLYDSetting {
                     }
                 }
                 Divider()
-                Menu("Delete preset") {
-                    ForEach(names, id: \.self) { name in
-                        Button(name) { popover.removing = name }
+                if presets.presetsProblem == nil {
+                    Menu("Delete preset") {
+                        ForEach(names, id: \.self) { name in
+                            Button(name) { popover.removing = name }
+                        }
                     }
                 }
             }
@@ -600,12 +660,16 @@ extension LEDLYDSetting {
             }
             Spacer()
             Button("Save reading…") { presets.name = ""; popover.showingSave = true }
-                .disabled(lamp.phase != .ready)
+                .disabled(lamp.phase != .ready || presets.presetsProblem != nil)
                 .popover(isPresented: $popover.showingSave) {
                     if let report = lamp.reading {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Save \(report.setting.label)").font(.headline)
                             TextField("Preset name", text: $presets.name).textFieldStyle(.roundedBorder)
+                            if let prior = presets.values[presets.title] {
+                                Text("Replaces the saved \(prior.label) preset for all compatible lights.")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            }
                             HStack {
                                 Button("Cancel") { popover.showingSave = false }
                                 Spacer()
@@ -618,6 +682,10 @@ extension LEDLYDSetting {
                         }.padding().frame(width: 260)
                     }
                 }
+        }
+        if names.count < presets.values.count {
+            Text("Some saved presets are hidden because they don’t match this light’s current modes or limits.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
