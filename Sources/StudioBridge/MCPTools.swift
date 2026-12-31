@@ -78,7 +78,7 @@ public enum MCPTools {
                  ["snapshotRef": ref], optional: ["snapshotRef"]),
             Tool("compare_scene", "Compare the setup shared by the operator against current settings.",
                  ["sceneRef": ref]),
-            Tool("get_frame_stats", "Read local exposure measurements with permission. No image is returned."),
+            Tool("get_frame_stats", "Read brightness and clipping from the current preview without sharing an image."),
             Tool("get_preview_frame", "Request one fresh preview JPEG for this connection. Requires approval on the Mac."),
             Tool("propose_adjustments",
                  "Submit exact changes for review on the Mac. Use offered camera values and light handles. Brightness is a percentage. Use [] for unchanged groups and a unique requestId.",

@@ -22,7 +22,7 @@ private enum RequestID: Equatable {
 }
 
 /// The client can keep sending pings and cancellations while a tool waits for
-/// Mac approval. Protocol state and stdout are serialized by the lock. Only
+/// the studio. Protocol state and stdout are serialized by the lock. Only
 /// the worker makes (bounded) synchronous requests to the studio.
 final class MCPServer: @unchecked Sendable {
     static let version = "1.0.0"
@@ -31,7 +31,7 @@ final class MCPServer: @unchecked Sendable {
     private let info: [String: String]
     private static let capabilities: JSONObject = ["tools": JSONObject()]
     private let guidance: String
-    private static let instructions = "Start with get_studio_status. Match the approval code in FX3 Director. Never infer camera recording from OBS or playback. Changes require Mac review."
+    private static let instructions = "Read studio status, equipment and exposure directly. Start with get_studio_status for a snapshotRef. Never infer camera recording from OBS or playback. Stills and setups require sharing on the Mac. Changes require Mac review."
 
     private struct Call {
         let id: RequestID

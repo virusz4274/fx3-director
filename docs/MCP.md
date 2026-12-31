@@ -2,23 +2,22 @@
 
 Ask an existing Codex or Claude Code conversation “Which camera and lights are connected, and is anything recording?” FX3 Director can answer from the current studio even with **AI off** in Director. Keep FX3 Director open. The helper never opens equipment itself.
 
-## First connection
+## One-time setup
 
 1. In the main window, open **Studio → External assistants (MCP)**. You can also use the **View** menu. Turn on **Allow connections**. It starts off. The normal app remembers this switch.
 2. Click **Add to Codex…** or **Add to Claude Code…**. Confirm the user-wide entry for all projects. The app needs the installed client’s command-line tool. **Test connection** checks just the local link from the bundled helper.
-3. Restart the client or reload its MCP servers. Ask it to call `get_studio_status` and show you the request code. Open **External assistants** and match the six digits to the request you just made. Client labels are self-reported.
-4. Click **Allow status** and ask the client to try again. You can now inspect camera settings, light readings, recording and preview availability, and the active reader. Connect any missing equipment yourself in the app.
+3. Restart the client or reload its MCP servers. Ask “What’s connected in my studio?” The first request returns current readings directly. Connect any missing equipment in FX3 Director.
 
-Approval lasts for this connection. A client may share a connection across conversations or open a new one per thread. Closing the studio, locking the Mac, disconnecting or choosing **Revoke** ends access. **Disconnect all** clears all approvals. Turn off **Allow connections** to stop listening. Registration stays in place for next time.
+Next time, open the studio and ask your question. If you already added the client, leave its registration in place. **Disconnect** clears that connection’s shared setup, still permission and pending reviews. Clients can reconnect automatically. Locking the Mac pauses readings until you return. Turn off **Allow connections** to stop access.
 
-**Privacy** — The link between FX3 Director and the client is local. Your client can send any result it receives to its AI provider. Confirm the client and project before sharing a still. The [Director provider and sharing settings](AI.md) are independent. They never authorize an external client.
+**Privacy** — While enabled, any local client running the bundled helper under your Mac account can read status, settings and exposure without a pairing prompt. Client labels are self-reported. Your client can send results to its AI provider. Check the client and project before sharing a still. The [Director provider and sharing settings](AI.md) are independent.
 
 ## What to ask for
 
 | Task | Controls on the Mac |
 | --- | --- |
-| Check studio readiness | **Allow status** shares observed readings. Unknown recording state means check the device. OBS, camera, phone and prompter state are reported separately. |
-| Assess exposure without a picture | Enable **Exposure readings** for this connection. The client can request brightness and clipping statistics from the current graded preview. |
+| Check studio readiness | Ask directly about camera settings, lights or recording. OBS, camera, phone and prompter state are reported separately. Check the device if recording state is unknown. |
+| Assess exposure without a picture | Ask for brightness and clipping statistics from the current graded preview. The app returns numbers only. |
 | Check framing | With a fresh preview, choose **Share one still** and have the client request a frame within 30 seconds. The next request consumes the approval. No video stream or audio is shared. A paused USB preview remains paused. |
 | Compare with a previous shoot | Use **Share a setup** to choose a scene or the last saved setup. Only the camera and lighting comparison is available. Names, notes, photos, grade and OBS output stay private. |
 | Change an exposure setting or a light | Review the device, old value and new value in **External assistants**. Click **Apply** once or **Cancel request**. Each device must also allow [AI adjustments](AI.md#choose-what-the-director-can-adjust). Direct light requests cover brightness and supported white temperature. |
@@ -31,7 +30,7 @@ Use the Mac to record, stop, switch cameras, connect lights and control the prom
 - **Server listed, studio unavailable.** Discovery works with the app closed. Open the main window, turn on connections, and choose **Test connection**. Check for a second app copy. After moving or rebuilding the app, reopen it and restart the client. For a moved installation, use **Manage → Repair…** to update an entry previously added by this app.
 - **No request in Studio.** Ask the client to call the status tool. Discovery and the local connection test request no data. Check the client’s MCP list, settings scope and tool policies. The assistant menu in Director controls only in-app direction.
 - **Different or customised entry.** Setup leaves it alone. Inspect that entry in the client. Under **Manual setup and other clients** copy the command or JSON. Use another server name if needed.
-- **Request expired or stale.** Pairing requests and pending changes expire after 90 seconds. Read status again after any manual edit, reconnect or profile change. A new proposal needs a new request ID.
+- **Request expired or stale.** Pending changes expire after 90 seconds. Read status again after any manual edit, reconnect or profile change. A new proposal needs a new request ID.
 - **Partial or uncertain result.** Check the camera and lamp readings before another change. The app never retries an uncertain write. Use [Review restore](SCENES.md) for eligible confirmed changes. Changes to unassigned lights may have their own restore in Lights.
 - **Remove access.** Turn off connections and use **Manage → Remove…** for each client. Restart the client. If the CLI is unavailable, delete only the corresponding studio entry in that client’s MCP settings.
 
@@ -53,7 +52,7 @@ For a hardware-free rehearsal launch the packaged app from its containing direct
 | --- | --- |
 | `get_studio_status` | No arguments. Returns state, a temporary `snapshotRef` and, if shared, a `sceneRef`. |
 | `get_camera_settings`, `get_lights` | Pass an optional `snapshotRef` to read the same observation. Use the exact offered setting values and temporary light handles. |
-| `get_frame_stats`, `get_preview_frame` | No arguments. Return exposure measurements or one inline JPEG, subject to the separate sharing controls. |
+| `get_frame_stats`, `get_preview_frame` | No arguments. Exposure measurements are available directly. An inline JPEG requires **Share one still**. |
 | `compare_scene` | Pass `sceneRef`. Returns camera and light differences, omissions and blockers. |
 | `propose_adjustments` | Send `snapshotRef`, a unique `requestId`, and arrays `camera` and `lights`. Camera entries contain `setting` and `value`. Lights use `handle` and integer `brightness` in percent or `kelvin` in K, or both. Use an empty array for unchanged equipment. |
 | `propose_scene` | Send `snapshotRef`, `sceneRef` and `requestId`. The same device permissions and review apply. |
@@ -62,4 +61,4 @@ For a hardware-free rehearsal launch the packaged app from its containing direct
 
 ## Build checks
 
-`swift test` exercises schemas, signed local sockets, approval, redaction, readback and interrupted operations. After packaging with `zsh ./build.sh`, run `"./FX3 Director.app/Contents/MacOS/FX3Director" --mcptest` with the demo app closed. This check uses a temporary simulated studio and a child helper. It leaves user registrations alone. It does not verify a model account, a real camera or a lamp.
+`swift test` exercises schemas, signed local sockets, direct reads, sharing, redaction, readback and interrupted operations. After packaging with `zsh ./build.sh`, run `"./FX3 Director.app/Contents/MacOS/FX3Director" --mcptest` with the demo app closed. This check uses a temporary simulated studio and a child helper. It leaves user registrations alone. It does not verify a model account, a real camera or a lamp.

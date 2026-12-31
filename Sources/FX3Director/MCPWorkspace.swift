@@ -3,13 +3,10 @@ import CryptoKit
 import StudioBridge
 import StudioCore
 
-/// Approval belongs to this live socket, never to a self-reported client name.
+/// Shared stills, setups and reviews belong only to this live socket.
 @MainActor final class MCPConnection: Identifiable {
     let id: UUID
-    let code: String
     let label: String
-    var approved = false
-    var stats = false
     var still: (source: FrameStore.Source, expires: ContinuousClock.Instant)?
     var scene: NamedScene?
     var sceneRef = UUID()
@@ -18,7 +15,6 @@ import StudioCore
     var pending: Review?
     var outcomes: [String: AIJSON] = [:]
     var requests: [String: (digest: SHA256.Digest, id: String)] = [:]
-    let deadline = ContinuousClock.now + .seconds(90)
     var recent: [ContinuousClock.Instant] = []
 
     struct Review {
@@ -31,10 +27,9 @@ import StudioCore
         let expires: ContinuousClock.Instant
     }
 
-    init(_ id: UUID, label: String, code: String) {
+    init(_ id: UUID, label: String) {
         self.id = id
         self.label = label
-        self.code = code
     }
 }
 
@@ -67,6 +62,8 @@ struct MCPReply {
     private var timer: Task<Void, Never>?
     private var applying = false
     private var attempts: [ContinuousClock.Instant] = []
+    enum Pause { case screenLocked, inactiveSession, sleep }
+    private var pauses = Set<Pause>()
     private var generation = UUID()
     private let defaults: UserDefaults?
     private static let preference = "studio.externalAssistants.enabled"
@@ -80,8 +77,7 @@ struct MCPReply {
     }
 
     var modeAllowed: Bool { demo || !director.camera.demo }
-    var approvedCount: Int { clients.filter(\.approved).count }
-    var needsAttention: Bool { clients.contains { !$0.approved || $0.pending != nil } }
+    var needsAttention: Bool { clients.contains { $0.pending != nil } }
 
     func openWindow() {
         if defaults?.bool(forKey: Self.preference) == true && !running && modeAllowed { enable() }
@@ -131,25 +127,34 @@ struct MCPReply {
         lastOutcome = ""
     }
 
-    func revokeAll() {
-        for client in clients { revoke(client) }
+    // A helper can reconnect automatically. Keep reads paused until the Mac
+    // is both awake and unlocked, even when the notifications overlap.
+    func setPaused(_ reason: Pause, _ paused: Bool) {
+        if paused {
+            pauses.insert(reason)
+            disconnectAll()
+        } else {
+            pauses.remove(reason)
+        }
     }
 
-    func revoke(_ client: MCPConnection) {
+    func disconnectAll() {
+        for client in clients { disconnect(client) }
+    }
+
+    func disconnect(_ client: MCPConnection) {
         socket.disconnect(client.id)
         remove(client.id)
     }
 
     private func remove(_ id: UUID) {
         guard let index = clients.firstIndex(where: { $0.id == id }) else { return }
-        clients[index].approved = false
         clients[index].pending = nil
         clients.remove(at: index)
     }
 
     func expire(now: ContinuousClock.Instant = .now) {
         for client in clients {
-            if !client.approved && client.deadline <= now { revoke(client); continue }
             if let pending = client.pending, pending.expires <= now { cancel(client, id: pending.id, status: "expired") }
             if let still = client.still, still.expires <= now || still.source != previewSource {
                 client.still = nil
@@ -157,12 +162,6 @@ struct MCPReply {
             }
             if let scene = client.scene, !validScene(scene) { share(nil, with: client) }
         }
-    }
-
-    func approve(_ client: MCPConnection) {
-        guard clients.contains(where: { $0 === client }), client.deadline > .now else { return }
-        client.approved = true
-        objectWillChange.send()
     }
 
     func share(_ scene: NamedScene?, with client: MCPConnection) {
@@ -174,7 +173,7 @@ struct MCPReply {
     }
 
     func allowStill(_ client: MCPConnection) {
-        if let source = previewSource, client.approved {
+        if let source = previewSource, active(client) {
             client.still = (source, .now + .seconds(30))
         }
         objectWillChange.send()
@@ -185,7 +184,7 @@ struct MCPReply {
     }
 
     private func active(_ client: MCPConnection) -> Bool {
-        modeAllowed && client.approved && clients.contains { $0 === client }
+        modeAllowed && pauses.isEmpty && clients.contains { $0 === client }
     }
 
     func receive(_ id: UUID, data: Data) async -> Data {
@@ -198,6 +197,9 @@ struct MCPReply {
         }
         guard MCPTools.valid(tool, arguments: arguments) else {
             return MCPReply.failure("invalid_arguments", "Check the tool name and arguments.").encoded()
+        }
+        guard pauses.isEmpty else {
+            return MCPReply.failure("studio_unavailable", "Return to the unlocked studio on the Mac.").encoded()
         }
         let name = label == "codex" ? "Codex" : label == "claude" ? "Claude Code" : "Local client"
         let reply = await handle(id, label: name, tool: tool, arguments: arguments)
@@ -215,9 +217,7 @@ struct MCPReply {
             attempts.removeAll { $0 + .seconds(60) < now }
             guard clients.count < 8, attempts.count < 20 else { return .failure("busy", "Too many connections. Try again later.") }
             attempts.append(now)
-            var code: String
-            repeat { code = String(Int.random(in: 100000...999999)) } while clients.contains { $0.code == code }
-            client = MCPConnection(id, label: label, code: code)
+            client = MCPConnection(id, label: label)
             clients.append(client)
         }
         client.recent.removeAll { $0 + .seconds(1) < now }
@@ -226,9 +226,6 @@ struct MCPReply {
         if client.lastRequest != tool {
             client.lastRequest = tool
             objectWillChange.send()
-        }
-        guard client.approved else {
-            return .failure("approval_required", "Match code \(client.code) in FX3 Director → Studio → External assistants (MCP). Choose Allow status, then retry.")
         }
         do {
             switch tool {
@@ -316,7 +313,8 @@ struct MCPReply {
         var result: AIJSON = ["mode": mode, "camera": device, "obs": output, "prompter": prompter,
                               "destination": destination,
                               "preview": previewName, "lightCount": director.lighting.endpoints.count,
-                              "adjustmentsLocked": !canChange || client.snapshot?.readings.changesLocked != false, "reviewRequired": true, "statsAllowed": client.stats,
+                              "adjustmentsLocked": !canChange || client.snapshot?.readings.changesLocked != false,
+                              "reviewRequired": true, "statsAllowed": true,
                               "stillApproved": client.still != nil]
         result["snapshotRef"] = client.snapshot?.id
         if client.scene != nil { result["sceneRef"] = client.sceneRef.uuidString }
@@ -353,7 +351,6 @@ extension MCPWorkspace {
         guard let source = previewSource, let frame = director.frames.graded, let stamp = director.frames.stamp else { return unavailable }
         let name = previewName
         if stats {
-            guard client.stats else { return .failure("permission_denied", "Allow exposure readings for this connection in External assistants.") }
             guard let values = FrameStats(frame) else { return unavailable }
             return .init(result: ["mode": mode, "source": name, "graded": true, "meanLuma": values.mean,
                                   "medianLuma": values.p50, "clippedPercent": values.clipped, "crushedPercent": values.crushed])

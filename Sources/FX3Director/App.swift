@@ -286,13 +286,21 @@ struct RootView: View {
             else { assistants.openWindow() }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
-            assistants.revokeAll()
+            assistants.setPaused(.inactiveSession, true)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification)) { _ in
+            assistants.setPaused(.inactiveSession, false)
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-            assistants.revokeAll()
+            assistants.setPaused(.sleep, true)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            assistants.setPaused(.sleep, false)
         }
         .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked"))
-            .receive(on: RunLoop.main)) { _ in assistants.revokeAll() }
+            .receive(on: RunLoop.main)) { _ in assistants.setPaused(.screenLocked, true) }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsUnlocked"))
+            .receive(on: RunLoop.main)) { _ in assistants.setPaused(.screenLocked, false) }
         .onChange(of: director.shot) { prompter.syncShot() }
         .onChange(of: director.shotScrollStart) { prompter.syncShot() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)

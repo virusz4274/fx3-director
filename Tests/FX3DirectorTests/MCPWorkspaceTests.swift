@@ -28,16 +28,6 @@ import Testing
         return try #require(json["result"] as? AIJSON)
     }
 
-    private func approve(_ id: UUID) async throws -> MCPConnection {
-        let pending = try await call("get_studio_status", from: id)
-        let client = try #require(workspace.clients.first { $0.id == id })
-        #expect(pending["code"] as? String == "approval_required")
-        #expect((pending["message"] as? String)?.contains(client.code) == true)
-        #expect(pending["camera"] == nil && pending["snapshotRef"] == nil)
-        workspace.approve(client)
-        return client
-    }
-
     @Test func healthAndUnknownRequestsCannotReadTheStudio() async throws {
         #expect(!workspace.running)
         let health = try await call("_health")
@@ -49,14 +39,15 @@ import Testing
         #expect(workspace.clients.isEmpty && !workspace.reader.active)
     }
 
-    @Test func statusAndRevocationStayOnOneConnection() async throws {
-        let client = try await approve(first)
+    @Test func firstStatusIsImmediateAndSnapshotsStayOnOneConnection() async throws {
         let d = workspace.director
         d.obs.state = .ready
         d.obs.recording = true
         workspace.reader.draft = "private-dialogue"
         d.brief = "private-project"
         let status = try await call("get_studio_status")
+        let client = try #require(workspace.clients.first)
+        #expect(status["code"] == nil && !workspace.needsAttention)
         #expect(status["mode"] as? String == "simulated")
         #expect(status["destination"] as? String == "obs")
         #expect((status["obs"] as? AIJSON)?["recording"] as? String == "recording")
@@ -66,26 +57,59 @@ import Testing
         let snapshot = try #require(status["snapshotRef"] as? String)
         let labelChanged = try await call("get_camera_settings", label: "claude")
         #expect(labelChanged["code"] as? String == "permission_denied")
-        let other = try await approve(second)
+        let settings = try await call("get_camera_settings", from: second)
+        #expect(settings["settings"] is [AIJSON])
         let result = try await call("get_lights", ["snapshotRef": snapshot], from: second)
         #expect(result["code"] as? String == "stale_snapshot")
-        #expect(client.code != other.code && workspace.approvedCount == 2)
-        workspace.revoke(client)
-        #expect(workspace.approvedCount == 1 && other.approved && !client.approved)
-        let retry = try await call("get_lights")
-        #expect(retry["code"] as? String == "approval_required")
+        #expect(workspace.clients.count == 2)
+        workspace.disconnect(client)
+        #expect(workspace.clients.count == 1 && workspace.clients.first?.id == second)
+        let reconnected = try await call("get_lights", from: UUID(), label: "claude")
+        #expect(reconnected["lights"] is [AIJSON])
+        let fresh = try #require(reconnected["snapshotRef"] as? String)
+        #expect(fresh != snapshot)
         workspace.expire(now: .now + .seconds(100))
-        #expect(workspace.clients.count == 1)
-        workspace.revokeAll()
+        #expect(workspace.clients.count == 2 && !workspace.needsAttention)
+        workspace.disconnectAll()
         #expect(workspace.clients.isEmpty)
     }
 
+    @Test func reconnectReadsImmediatelyWithoutInheritingReviews() async throws {
+        let pending = try await call("stage_prompter_draft", ["requestId": "draft", "text": "A line"])
+        let id = try #require(pending["id"] as? String)
+        let client = try #require(workspace.clients.first)
+        #expect(workspace.needsAttention && workspace.reader.draft.isEmpty)
+        workspace.disconnect(client)
+        let status = try await call("get_studio_status", from: second)
+        #expect(status["snapshotRef"] != nil && !workspace.needsAttention)
+        await workspace.accept(client, id: id)
+        #expect(workspace.reader.draft.isEmpty)
+        let old = try await call("get_operation_status", ["id": id], from: second)
+        #expect(old["code"] as? String == "unknown_operation")
+    }
+
+    @Test func wakingWhileLockedKeepsReadsPausedUntilUnlock() async throws {
+        let initial = try await call("get_studio_status")
+        let snapshot = try #require(initial["snapshotRef"] as? String)
+        workspace.setPaused(.screenLocked, true)
+        #expect(workspace.clients.isEmpty)
+        workspace.setPaused(.sleep, true)
+        workspace.setPaused(.sleep, false)
+        let blocked = try await call("get_studio_status", from: second)
+        #expect(blocked["code"] as? String == "studio_unavailable")
+        #expect(blocked["snapshotRef"] == nil && workspace.clients.isEmpty)
+        workspace.setPaused(.screenLocked, false)
+        let resumed = try await call("get_studio_status", from: second)
+        let fresh = try #require(resumed["snapshotRef"] as? String)
+        #expect(fresh != snapshot && workspace.clients.count == 1)
+    }
+
     @Test func draftRequiresReviewAndCannotOverwriteLaterEdits() async throws {
-        let client = try await approve(first)
         let reader = workspace.reader
         reader.draft = "Saved locally"
         let args: AIJSON = ["requestId": "draft-1", "text": "A new line"]
         let result = try await call("stage_prompter_draft", args)
+        let client = try #require(workspace.clients.first)
         let id = try #require(result["id"] as? String)
         #expect(reader.draft == "Saved locally")
         let duplicate = try await call("stage_prompter_draft", args)
@@ -104,7 +128,6 @@ import Testing
         await workspace.accept(client, id: nextID)
         #expect(reader.draft == "Next draft" && reader.useDraft == true)
         #expect(!reader.active && !reader.speech.active && workspace.director.script == nil)
-        _ = try await approve(second)
         let foreign = try await call("get_operation_status", ["id": nextID], from: second)
         #expect(foreign["code"] as? String == "unknown_operation")
         reader.choose(.window)
@@ -115,8 +138,8 @@ import Testing
     }
 
     @Test func snapshotAndPendingActionsExpire() async throws {
-        let client = try await approve(first)
         let status = try await call("get_studio_status")
+        let client = try #require(workspace.clients.first)
         let snapshot = try #require(status["snapshotRef"] as? String)
         workspace.director.countdown = 3
         let stale = try await call("get_camera_settings", ["snapshotRef": snapshot])
@@ -134,14 +157,16 @@ import Testing
     }
 
     @Test func sceneSharingIsExplicitAndInvalidatedOnEdit() async throws {
-        let client = try await approve(first)
         let d = workspace.director
         let scene = try d.sceneLibrary.save(recipe: d.currentRecipe(name: "Confidential setup"), includesGrade: true)
         let before = try await call("get_studio_status")
+        let client = try #require(workspace.clients.first)
         #expect(before["sceneRef"] == nil)
         workspace.share(scene, with: client)
         let shared = try await call("get_studio_status")
         let ref = try #require(shared["sceneRef"] as? String)
+        let foreign = try await call("compare_scene", ["sceneRef": ref], from: second)
+        #expect(foreign["code"] as? String == "permission_denied")
         let diff = try await call("compare_scene", ["sceneRef": ref])
         #expect(diff["differences"] != nil && !String(describing: diff).contains("Confidential"))
         _ = try d.sceneLibrary.save(id: scene.id, recipe: d.currentRecipe(name: "Updated"), includesGrade: true)
@@ -149,22 +174,21 @@ import Testing
         #expect(after["code"] as? String == "permission_denied" && client.scene == nil)
     }
 
-    @Test func oneImagePerApprovalAndNoReuseAcrossSources() async throws {
-        let client = try await approve(first)
+    @Test func directExposureReadingsButOneImagePerApprovalAndSource() async throws {
         let frames = workspace.director.frames
         let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
                                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let frame = try #require(context.makeImage())
         frames.push(frame)
-        let blocked = try await call("get_preview_frame")
-        #expect(blocked["code"] as? String == "approval_required")
-        let denied = try await call("get_frame_stats")
-        #expect(denied["code"] as? String == "permission_denied")
-        client.stats = true
         let stats = try await call("get_frame_stats")
         #expect(stats["meanLuma"] != nil)
+        let client = try #require(workspace.clients.first)
+        let blocked = try await call("get_preview_frame")
+        #expect(blocked["code"] as? String == "approval_required")
         workspace.allowStill(client)
+        let foreign = try await call("get_preview_frame", from: second)
+        #expect(foreign["code"] as? String == "approval_required")
         _ = try await call("get_preview_frame", image: true)
         let repeated = try await call("get_preview_frame")
         #expect(repeated["code"] as? String == "approval_required")

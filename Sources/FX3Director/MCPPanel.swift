@@ -11,7 +11,7 @@ struct MCPIndicator: View {
                 Spacer()
                 if workspace.needsAttention { Text("Review").bold() }
                 else if workspace.running {
-                    Text(workspace.approvedCount == 0 ? "Ready" : "\(workspace.approvedCount) connected")
+                    Text(workspace.clients.isEmpty ? "Ready" : "\(workspace.clients.count) connected")
                 } else { Text("Off").foregroundStyle(.secondary) }
             }.contentShape(Rectangle())
         }.buttonStyle(.link).font(.callout).padding(.top, 3)
@@ -50,7 +50,7 @@ struct MCPPanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Approve each connection to share equipment readings and recording status. The chat may send results to its AI provider. Images and changes require separate approval here.")
+                    Text("When enabled, any local client using the helper can read studio status, settings and exposure. Your chat may send results to its AI provider. You choose what to share and review changes here.")
                         .foregroundStyle(.secondary)
                     if !workspace.modeAllowed {
                         Label("Leave camera demo to use the studio, or launch the app with --demo for a full rehearsal.", systemImage: "info.circle")
@@ -63,9 +63,13 @@ struct MCPPanel: View {
                             HStack {
                                 Text("Connections").font(.headline)
                                 Spacer()
-                                Button("Disconnect all") { workspace.revokeAll() }
+                                if workspace.clients.count > 1 {
+                                    Button("Disconnect all") { workspace.disconnectAll() }
+                                }
                             }
                             ForEach(workspace.clients) { client in connection(client) }
+                            Text("Clients can reconnect. Turn off Allow connections to stop access.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if !workspace.lastOutcome.isEmpty { Text(workspace.lastOutcome).font(.callout) }
                         if !workspace.clients.isEmpty { Divider() }
@@ -120,7 +124,7 @@ struct MCPPanel: View {
                     }
                 }.fixedSize()
             }.disabled(dialog.working)
-            Text("Allow connections, then restart the client and ask “What’s connected in my studio?” Match the six-digit code here. Client names are self-reported.")
+            Text("Turn on Allow connections and add your client once. Restart it and ask “What’s connected in my studio?”")
                 .font(.callout).foregroundStyle(.secondary)
             if !dialog.message.isEmpty { Text(dialog.message).font(.callout).textSelection(.enabled) }
             DisclosureGroup("Manual setup and other clients", isExpanded: $dialog.expanded) {
@@ -150,7 +154,7 @@ struct MCPPanel: View {
     }
 
     private func configure(_ selected: MCPSetup.Action, for client: MCPSetup.Client) {
-        if selected != .add { workspace.revokeAll() }
+        if selected != .add { workspace.disconnectAll() }
         dialog.working = true
         Task {
             dialog.message = await setup.perform(selected, client: client)
@@ -163,31 +167,19 @@ struct MCPPanel: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text(client.label).bold()
-                    Text(client.code).monospacedDigit().textSelection(.enabled)
                     Spacer()
-                    if !client.approved {
-                        Button("Allow status") { workspace.approve(client) }.buttonStyle(.borderedProminent)
-                    }
-                    Button(client.approved ? "Revoke" : "Deny") { workspace.revoke(client) }
+                    Button("Disconnect") { workspace.disconnect(client) }
                 }
                 if !client.lastRequest.isEmpty {
                     Text("Last request · \(client.lastRequest)").font(.caption).foregroundStyle(.secondary)
                 }
-                if client.approved {
-                    HStack {
-                        Toggle("Exposure readings", isOn: Binding(get: { client.stats }, set: {
-                            client.stats = $0
-                            workspace.objectWillChange.send()
-                        }))
-                        Spacer()
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Button(client.still == nil ? "Share one still" : "Cancel still sharing") {
-                                if client.still == nil { workspace.allowStill(client) }
-                                else { client.still = nil; workspace.objectWillChange.send() }
-                            }.disabled(client.still == nil && workspace.previewSource == nil)
-                        }
+                HStack {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Button(client.still == nil ? "Share one still" : "Cancel still sharing") {
+                            if client.still == nil { workspace.allowStill(client) }
+                            else { client.still = nil; workspace.objectWillChange.send() }
+                        }.disabled(client.still == nil && workspace.previewSource == nil)
                     }
-                    if client.still != nil { Text("The next preview request within 30 seconds receives one JPEG.").font(.caption) }
                     if !library.scenes.isEmpty {
                         Menu(client.scene.map { "Shared setup · " + $0.recipe.name } ?? "Share a setup") {
                             Button("Stop sharing") { workspace.share(nil, with: client) }
@@ -199,10 +191,13 @@ struct MCPPanel: View {
                                 Button(scene.recipe.name) { workspace.share(scene, with: client) }
                             }
                         }
-                        Text("Only camera and light settings are shared. Names, pictures and notes stay private.").font(.caption)
                     }
-                    if let review = client.pending { reviewRow(client, review) }
                 }
+                if client.still != nil { Text("The next preview request within 30 seconds receives one JPEG.").font(.caption) }
+                if client.scene != nil {
+                    Text("Only camera and light settings are shared. Names, pictures and notes stay private.").font(.caption)
+                }
+                if let review = client.pending { reviewRow(client, review) }
             }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
