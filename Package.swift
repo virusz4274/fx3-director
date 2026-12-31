@@ -6,8 +6,12 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "StudioCore"),
-        .executableTarget(name: "FX3Director", dependencies: ["StudioCore"]),
+        .target(name: "StudioBridge"),
+        .executableTarget(name: "StudioMCP", dependencies: ["StudioBridge"]),
+        .executableTarget(name: "FX3Director", dependencies: ["StudioCore", "StudioBridge"]),
+        .testTarget(name: "StudioBridgeTests", dependencies: ["StudioBridge"]),
+        .testTarget(name: "StudioMCPTests", dependencies: ["StudioMCP", "StudioBridge"]),
         .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"]),
-        .testTarget(name: "FX3DirectorTests", dependencies: ["FX3Director", "StudioCore"])
+        .testTarget(name: "FX3DirectorTests", dependencies: ["FX3Director", "StudioCore", "StudioBridge"])
     ]
 )

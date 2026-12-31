@@ -33,7 +33,12 @@ if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
 else
     rm -f "$APP/Contents/Helpers/StudioGPhoto"
 fi
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
+# Preserve an already running client's executable while replacing the bundle.
+cp .build/release/StudioMCP "$APP/Contents/Helpers/StudioMCP.new"
+codesign --force -s - "$APP/Contents/Helpers/StudioMCP.new"
+mv -f "$APP/Contents/Helpers/StudioMCP.new" "$APP/Contents/Helpers/StudioMCP"
+"$APP/Contents/Helpers/StudioMCP" --version
 cp Credits.html LICENSE ACKNOWLEDGEMENTS.md "$APP/Contents/Resources/"
 # Include the installed library's own notice when supplied by its package.
 notice="$APP/Contents/Resources/libgphoto2-COPYING"
