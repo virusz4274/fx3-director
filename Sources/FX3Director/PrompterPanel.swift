@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 
 private final class PrompterDialog: ObservableObject {
+    @Published var showLayout = false
     @Published var showMarkers = false
     @Published var selectedPreset = ""
     @Published var newPreset = false
@@ -25,11 +26,6 @@ struct PrompterPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if session.setup != nil && !session.active {
-                    Button { session.choose(nil) } label: {
-                        Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
-                    }.help("Back to prompter options")
-                }
                 Text("Prompter").font(.title2.bold())
                 Spacer()
                 Button("Studio") { close() }.help("Return to the studio inspector")
@@ -37,69 +33,59 @@ struct PrompterPanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let destination = session.destination, let frame = session.frame {
-                        Label(destination.rawValue, systemImage: icon(destination))
-                            .font(.headline).foregroundStyle(.secondary)
-                        if destination == .browser {
-                            BrowserAddress(web: session.web)
-                        }
-                        PrompterTransport(session: session, web: session.web, frame: frame)
-                        Divider()
-                        appearance
-                        PrompterAudio(session: session, speech: session.speech)
-                        if destination == .window {
-                            Text("In the reader window use Space to pause or play, ↑ and ↓ for words, and ← and → for sections.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    } else if let setup = session.setup {
-                        if setup == .browser {
-                            Label("Browser", systemImage: icon(setup)).font(.headline)
-                            Text("Anyone on your local network can open the reader while it’s available. Use trusted Wi-Fi.")
-                                .font(.callout).foregroundStyle(.secondary)
+                    if let frame = session.frame {
+                        Label(displayName, systemImage: icon(session.display)).font(.headline)
+                        if session.followsShots { shotPicker }
+                        if session.destination == .browser { BrowserAddress(web: session.web) }
+                        if frame.kind == "silent" {
+                            Text("No lines for this shot.").foregroundStyle(Color.primary.opacity(0.76))
                         } else {
-                            Picker("Mac view", selection: Binding(get: { setup }, set: { session.choose($0) })) {
-                                Text("Window").tag(PrompterDestination.window)
-                                Text("Camera overlay").tag(PrompterDestination.overlay)
-                            }.pickerStyle(.segmented).labelsHidden()
+                            PrompterTransport(session: session, web: session.web, frame: frame)
                         }
-                        editor
-                        Divider()
-                        appearance
-                        PrompterAudio(session: session, speech: session.speech)
                     } else {
-                        automaticShots
-                        Divider()
-                        Text("Read a separate script").font(.headline)
-                        choice(.window, name: "Mac", note: "Reader window or camera overlay")
-                        choice(.browser, name: "Browser", note: "Phone or tablet on the same Wi-Fi")
-                            .disabled(session.localOnly)
-                        Text(session.localOnly ? "Leave demo to use a microphone or share on the network." :
-                            "Paste text or copy shot lines. Press Play or use Follow my voice.")
+                        displayPicker
+                        Picker("Read", selection: Binding(get: { readsDraft }, set: { session.useDraft = $0 })) {
+                            Text("Director shots").tag(false)
+                            Text("My script").tag(true)
+                        }.pickerStyle(.segmented).labelsHidden()
+                        if readsDraft { editor } else { automaticShots }
+                        if session.display == .browser {
+                            Label("Use trusted Wi-Fi. Anyone on this network with the link can open the reader.",
+                                  systemImage: "wifi").font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                        }
+                    }
+                    Divider()
+                    PrompterAudio(session: session, speech: session.speech)
+                    Divider()
+                    DisclosureGroup("Text and layout", isExpanded: $dialog.showLayout) {
+                        appearance.padding(.top, 10)
+                    }
+                    if session.destination == .window {
+                        Text("In the reader window, Space pauses or plays. Use ↑ and ↓ for words and ← and → for sections.")
                             .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                     }
                     if let message = session.settingsProblem { warning(message) }
                 }
                 .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            }.id(session.destination?.rawValue ?? (session.setup == nil ? "choose" : "setup"))
-            if session.setup != nil {
-                Divider()
-                VStack(spacing: 10) {
-                    if let problem = session.problem { warning(problem) }
-                    if session.active {
-                        Button { session.end() } label: {
-                            Text("End Prompter").frame(maxWidth: .infinity)
-                        }.controlSize(.large).help("Stop prompting and return to setup. Recording is unaffected.")
-                    } else {
-                        Button {
-                            editing = false
-                            session.start()
-                        } label: {
-                            Text("Start Prompter").frame(maxWidth: .infinity)
-                        }.controlSize(.large).buttonStyle(.borderedProminent)
-                            .disabled(session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }.padding(14)
-            }
+            }.id(session.destination?.rawValue ?? "setup")
+            Divider()
+            VStack(spacing: 8) {
+                if let problem = session.problem { warning(problem) }
+                if session.active {
+                    Button { session.end() } label: {
+                        Text("End Prompter").frame(maxWidth: .infinity)
+                    }.controlSize(.large).help("Stop prompting and return to setup. Recording is unaffected.")
+                } else {
+                    Button {
+                        editing = false
+                        if readsDraft { session.start() } else { session.startShots() }
+                    } label: {
+                        Text(startTitle).frame(maxWidth: .infinity)
+                    }.controlSize(.large).buttonStyle(.borderedProminent)
+                        .disabled(readsDraft ? session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty :
+                            director.shot == nil)
+                }
+            }.padding(14)
         }
         .onDisappear { session.stopTest() }
         .alert("Save Preset", isPresented: $dialog.newPreset) {
@@ -113,30 +99,63 @@ struct PrompterPanel: View {
         }
     }
 
+    private var readsDraft: Bool { session.useDraft ?? (director.shot == nil || !session.draft.isEmpty) }
+
+    private var displayName: String {
+        switch session.display {
+        case .browser: "Phone or tablet"
+        case .window: "Mac window"
+        case .overlay: "Camera overlay"
+        }
+    }
+
+    private var startTitle: String {
+        if session.display == .browser { return "Connect phone or tablet" }
+        if readsDraft { return "Start Prompter" }
+        if session.display == .window { return "Open shot reader" }
+        return session.followsVoice ? "Start voice prompter" : "Open shot controls"
+    }
+
+    private var displayPicker: some View {
+        Picker("Display", selection: Binding(get: { session.display }, set: { session.choose($0) })) {
+            Text("Camera overlay").tag(PrompterDestination.overlay)
+            Text("Mac window").tag(PrompterDestination.window)
+            Text("Phone or tablet").tag(PrompterDestination.browser).disabled(session.localOnly)
+        }.pickerStyle(.menu)
+    }
+
+    @ViewBuilder private var shotPicker: some View {
+        if let script = director.script, !script.shots.isEmpty {
+            Picker("Shot", selection: $director.shotIndex) {
+                ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
+                    Text("\(index + 1). \(shot.title)").tag(index)
+                }
+            }.lineLimit(1).disabled(director.busy != nil)
+        }
+    }
+
     private var automaticShots: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Automatic shot lines", isOn: $showShotLines)
-                .font(.headline).toggleStyle(.switch)
-            if let script = director.script, !script.shots.isEmpty {
-                Picker("Shot", selection: $director.shotIndex) {
-                    ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
-                        Text("\(index + 1). \(shot.title)").tag(index)
-                    }
-                }.lineLimit(1).disabled(director.busy != nil)
+            shotPicker
+            if session.display == .overlay {
+                Toggle("Automatic shot lines", isOn: $showShotLines)
+                    .help("Show the shot over the preview when no separate reader is running.")
             }
             Group {
-                if !showShotLines {
-                    Text("Turn on to show the selected shot’s lines over the preview.")
-                } else if director.shot == nil {
-                    Text("When you have a script in Director, choose a shot and record. Its lines appear over the preview.")
+                if director.shot == nil {
+                    Text("Choose a shot in Director, or use My script to paste your own lines.")
                 } else if director.shot?.hasLines != true {
-                    Text("This shot has no lines. Choose a shot with dialogue.")
-                } else if !hasPreview {
-                    Text("Connect a camera or choose an HDMI input to see your lines.")
+                    Text("No lines for this shot. The next shot with dialogue will appear automatically.")
+                } else if session.display == .browser {
+                    Text("Scan the QR code once for this session. Each shot appears on the same screen.")
+                } else if session.display == .window || session.followsVoice {
+                    Text("Start once for this shoot. Each take starts at the first line.")
+                } else if !showShotLines || !hasPreview {
+                    Text("Open shot controls to read or rehearse over the preview.")
                 } else if reduceMotion {
-                    Text("Reduce Motion is on. Scroll the lines over the preview by hand.")
+                    Text("Reduce Motion is on. Scroll the preview lines by hand.")
                 } else {
-                    Text("Your lines scroll when recording starts.")
+                    Text("Ready to record. Lines scroll with the take. Open shot controls to rehearse.")
                 }
             }.font(.callout).foregroundStyle(Color.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
         }
@@ -153,24 +172,6 @@ struct PrompterPanel: View {
         case .overlay: "rectangle.on.rectangle"
         case .browser: "iphone.gen3"
         }
-    }
-
-    private func choice(_ mode: PrompterDestination, name: String, note: String) -> some View {
-        Button { session.choose(mode) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon(mode)).font(.title).foregroundStyle(Color.accentColor).frame(width: 32)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(name).font(.headline)
-                    Text(note).font(.callout).foregroundStyle(Color.primary.opacity(0.76))
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-            }
-            .padding(14).frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain)
     }
 
     private var editor: some View {
@@ -254,17 +255,15 @@ private struct BrowserAddress: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let url = web.url {
-                if !web.connected, let qr = web.qrCode {
+            if !web.connected, let url = web.url {
+                if let qr = web.qrCode {
                     Image(nsImage: qr).interpolation(.none).resizable().scaledToFit()
                         .frame(width: 174, height: 174).accessibilityLabel("Scan to open the prompter")
                 }
                 Text(url.absoluteString).font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.78)
-                if !web.connected {
-                    Text("Scan on the same Wi-Fi. Check the phone’s screen timeout before mounting it.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
+                Text("Scan on the same Wi-Fi. Keep the page visible during the take.")
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
             }
             Label(web.status, systemImage: web.connected ? "checkmark.circle.fill" : "wifi")
                 .font(.callout).foregroundStyle(web.connected ? Color.green : Color.secondary)
@@ -282,7 +281,11 @@ private struct PrompterTransport: View {
             HStack {
                 Text(sectionTitle).font(.headline)
                 Spacer()
-                Text("\(session.section) of \(session.count)").foregroundStyle(.secondary).monospacedDigit()
+                if session.followsShots {
+                    Text("Follows takes").font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                } else {
+                    Text("\(session.section) of \(session.count)").foregroundStyle(.secondary).monospacedDigit()
+                }
             }
             if frame.kind == "script" && frame.words.count > 1 {
                 HStack(spacing: 8) {
@@ -299,9 +302,11 @@ private struct PrompterTransport: View {
                 }.labelStyle(.iconOnly)
             }
             HStack(spacing: 10) {
-                Button { session.previous() } label: {
-                    Label("Previous section", systemImage: "backward.end.fill").labelStyle(.iconOnly)
-                }.help("Previous section")
+                if !session.followsShots {
+                    Button { session.previous() } label: {
+                        Label("Previous section", systemImage: "backward.end.fill").labelStyle(.iconOnly)
+                    }.help("Previous section")
+                }
                 Button {
                     if frame.paused { session.play() } else { session.pause() }
                 } label: {
@@ -309,12 +314,16 @@ private struct PrompterTransport: View {
                           systemImage: frame.paused ? "play.fill" : "pause.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(frame.kind == "end" || (session.destination == .browser && !web.connected))
-                Button { session.next() } label: {
-                    Label("Next section", systemImage: "forward.end.fill").labelStyle(.iconOnly)
-                }.help("Next section").disabled(frame.kind == "pause" || frame.kind == "end")
+                .disabled(frame.kind == "end" || session.needsMicChoice || (session.destination == .browser && !web.connected))
+                if session.followsShots {
+                    Button("Restart") { session.restart() }
+                } else {
+                    Button { session.next() } label: {
+                        Label("Next section", systemImage: "forward.end.fill").labelStyle(.iconOnly)
+                    }.help("Next section").disabled(frame.kind == "pause" || frame.kind == "end")
+                }
             }.controlSize(.large)
-            Button("Restart") { session.restart() }.buttonStyle(.link)
+            if !session.followsShots { Button("Restart") { session.restart() }.buttonStyle(.link) }
         }
     }
 
@@ -334,51 +343,60 @@ private struct PrompterAudio: View {
     @ObservedObject var speech: PrompterSpeech
     @StateObject private var devices = PrompterMicrophones()
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider()
-            Toggle("Follow my voice", isOn: Binding(get: { session.followsVoice }, set: session.followVoice))
-                .toggleStyle(.switch)
-                .disabled(session.localOnly || session.frame?.paused == false)
-            if session.followsVoice {
-                microphone
-                if speech.active {
-                    ProgressView(value: speech.level, total: 1).progressViewStyle(.linear)
-                        .accessibilityLabel("Microphone level")
-                    Text(speech.status).font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Text("English on this Mac. The first use may need a language download.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            } else {
-                Text(session.localOnly ? "Voice tracking is unavailable in demo." :
-                    "Play scrolls at a steady pace. Use the arrows or slider to move by hand.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
+    private var playing: Bool { session.frame?.paused == false }
+    private var missing: Bool {
+        !session.microphoneID.isEmpty && !devices.inputs.contains { $0.uniqueID == session.microphoneID }
     }
 
-    private var microphone: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Toggle("Follow my voice", isOn: Binding(get: { session.followsVoice }, set: session.followVoice))
+                    .toggleStyle(.switch).disabled(session.localOnly || playing)
+                Spacer()
+                Button(session.testing ? "Stop test" : "Test mic") {
+                    if session.testing { session.stopTest() } else { session.testMic() }
+                }.disabled(session.localOnly || playing || (missing && !session.testing))
+            }
             HStack {
                 Picker("Microphone", selection: $session.microphoneID) {
                     Text("System input").tag("")
-                    if !session.microphoneID.isEmpty && !devices.inputs.contains(where: { $0.uniqueID == session.microphoneID }) {
-                        Text("Saved mic unavailable").tag(session.microphoneID)
-                    }
+                    if missing { Text("Saved mic unavailable").tag(session.microphoneID) }
                     ForEach(devices.inputs, id: \.uniqueID) { input in Text(input.localizedName).tag(input.uniqueID) }
-                }.labelsHidden().disabled(speech.active)
+                }.lineLimit(1)
                 Button { refresh() } label: {
                     Label("Refresh inputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                }.disabled(speech.active).help("Refresh microphone list")
+                }.help("Refresh microphone list")
             }
-            if session.testing || !speech.active {
-                Button(session.testing ? "Stop Test" : "Test Microphone") {
-                    if session.testing { session.stopTest() } else { session.testMic() }
+            .disabled(session.localOnly || playing || speech.active)
+            if speech.active {
+                ProgressView(value: speech.level, total: 1).progressViewStyle(.linear)
+                    .accessibilityLabel("Microphone level")
+            }
+            Group {
+                if session.localOnly {
+                    Text("Microphone and phone display are off in demo.")
+                } else if speech.active {
+                    Text(speech.status)
+                } else if session.needsMicChoice || missing {
+                    Text("Reconnect the mic or select another input.")
+                    HStack {
+                        if session.needsMicChoice && !missing {
+                            Button("Retry voice") { session.followVoice(true) }
+                        }
+                        if session.needsMicChoice || session.followsVoice {
+                            Button("Use timer") { session.followVoice(false) }.disabled(playing)
+                        }
+                    }
+                } else if playing {
+                    Text("Pause to change the microphone.")
+                } else if session.followsVoice {
+                    Text("Follows English speech on this Mac. First use may need a language download.")
                 }
-            }
+            }.font(.callout).foregroundStyle(Color.primary.opacity(0.76))
         }
         .onAppear { refresh() }
+        .onChange(of: session.localOnly) { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
             .receive(on: RunLoop.main)) { _ in refresh() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)

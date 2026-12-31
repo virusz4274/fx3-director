@@ -34,6 +34,15 @@ public struct PrompterPlayback: Sendable {
         speechHints = Passage.hints(in: passages)
     }
 
+    /// Director dialogue is one passage. Only pasted scripts use the marker language.
+    public init?(shotLine: String) {
+        var passage = Passage(kind: .script)
+        passage.append(shotLine)
+        guard !passage.words.isEmpty else { return nil }
+        passages = [passage]
+        speechHints = Passage.hints(in: passages)
+    }
+
     public mutating func play() {
         guard paused, !finished else { return }
         paused = false

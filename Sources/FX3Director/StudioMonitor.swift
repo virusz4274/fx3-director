@@ -122,7 +122,7 @@ struct StudioMonitor: View {
     }
 
     private func monitor(height: CGFloat) -> some View {
-        let frame = prompter.destination == .overlay ? prompter.frame : nil
+        let frame = prompter.destination == .overlay && prompter.frame?.kind != "silent" ? prompter.frame : nil
         let shot = ui.previewShot(director, reader: prompter, hasHDMI: hdmi.activeID != nil)
         let readerHeight = min(frame == nil ? 140 : 178, height * 0.40)
         let inset = frame == nil && shot == nil ? 0 : readerHeight + 12
@@ -139,7 +139,8 @@ struct StudioMonitor: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
             } else if let shot {
-                Prompter(shot: shot, since: director.shotScrollStart, height: readerHeight)
+                Prompter(shot: shot, since: director.shotScrollStart, height: readerHeight,
+                         layout: prompter.layout(for: .overlay))
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
@@ -284,13 +285,16 @@ struct Prompter: View {
     let shot: Shot
     let since: Date?
     let height: CGFloat
+    let layout: PrompterLayout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var lines: some View {
-        Text(shot.line).font(.system(size: 30, weight: .medium)).lineSpacing(6).multilineTextAlignment(.center)
+        Text(shot.line).font(.system(size: min(layout.size, max(1, (height - 20) / 1.4)), weight: .medium))
+            .lineSpacing(6).multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 720)
+            .scaleEffect(x: layout.mirrored ? -1 : 1, y: 1)
     }
 
     var body: some View {

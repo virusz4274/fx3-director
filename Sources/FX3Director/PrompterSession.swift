@@ -16,7 +16,7 @@ struct PrompterFrame: Codable, Equatable, Sendable {
     var scrollDuration: Double? = nil
 }
 
-enum PrompterDestination: String {
+enum PrompterDestination: String, Codable {
     case window = "Reader window"
     case overlay = "Camera overlay"
     case browser = "Browser"
@@ -31,6 +31,9 @@ private struct PrompterSettings: Codable, Equatable {
     var layouts: [String: PrompterLayout] = [:]
     var presets: [String: PrompterLayout] = [:]
     var microphoneID = ""
+    // Optional so earlier archives keep their layouts, input and presets.
+    var display: PrompterDestination?
+    var followsVoice: Bool?
 
     static func validPresetName(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 60 && !name.contains(where: \.isNewline)
@@ -44,14 +47,16 @@ private struct PrompterSettings: Codable, Equatable {
     }
 }
 
-/// The session is independent of shots, take durations and the active recorder.
-/// Only start() and end() may change its destination. A lost input never redirects output.
+/// A reader follows either a separate draft or the selected shot. Both share
+/// one destination for the entire session. Neither controls the recorder.
 @MainActor final class PrompterSession: ObservableObject {
     private weak var director: Director?
     private let directory: URL?
     private var file: StudioStorage.ArchiveFile?
     private var settings = PrompterSettings()
     private var playback: PrompterPlayback?
+    private var currentShot: Shot?
+    private var takeStart: Date?
     private var instance = UUID()
     private var pacing: Task<Void, Never>?
     private let waitForWord: @MainActor () async throws -> Void
@@ -61,6 +66,9 @@ private struct PrompterSettings: Codable, Equatable {
 
     let speech: PrompterSpeech
     let web: PrompterWeb
+    // A window can leave Prompter and come back to the same editor. Never
+    // persist its text or infer permission to open a mic or browser on launch.
+    @Published var useDraft: Bool?
     @Published var draft = "" { didSet { problem = nil } }
     @Published private(set) var setup: PrompterDestination?
     @Published private(set) var destination: PrompterDestination?
@@ -69,9 +77,12 @@ private struct PrompterSettings: Codable, Equatable {
     @Published private(set) var settingsProblem: String?
     @Published private(set) var testing = false
     @Published private(set) var followsVoice = false
+    @Published private(set) var followsShots = false
+    @Published private(set) var needsMicChoice = false
 
     var active: Bool { destination != nil }
     var localOnly: Bool { demo || StudioStorage.offline }
+    var display: PrompterDestination { destination ?? setup ?? settings.display ?? .overlay }
     var section: Int { (playback?.section ?? 0) + 1 }
     var count: Int { playback?.sectionCount ?? 0 }
     var presetNames: [String] { settings.presets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
@@ -97,12 +108,15 @@ private struct PrompterSettings: Codable, Equatable {
         settings = PrompterSettings()
         file = nil
         settingsProblem = nil
+        followsVoice = false
+        needsMicChoice = false
         guard !demo, let directory else { return }
         let archive = StudioStorage.ArchiveFile(directory.appendingPathComponent("prompter.v1.json"))
         do {
             if let stored = try archive.load(PrompterSettings.self) {
                 guard stored.valid else { throw CameraError("Invalid prompter settings.") }
                 settings = stored
+                followsVoice = !localOnly && stored.followsVoice == true
             }
             file = archive
         } catch {
@@ -124,19 +138,19 @@ private struct PrompterSettings: Codable, Equatable {
         guard demo != enabled else { return }
         end(resumeDirector: !enabled)
         demo = enabled
-        if enabled { followsVoice = false }
         restore()
         objectWillChange.send()
     }
 
+    func layout(for display: PrompterDestination) -> PrompterLayout {
+        settings.layouts[display.rawValue] ?? PrompterLayout(size: display == .overlay ? 30 : 38)
+    }
+
     var layout: PrompterLayout {
-        get {
-            guard let setup else { return PrompterLayout() }
-            return settings.layouts[setup.rawValue] ?? PrompterLayout(size: setup == .overlay ? 30 : 38)
-        }
+        get { layout(for: display) }
         set {
-            guard let setup, newValue != layout, (24...64).contains(newValue.size) else { return }
-            settings.layouts[setup.rawValue] = newValue
+            guard newValue != layout, (24...64).contains(newValue.size) else { return }
+            settings.layouts[display.rawValue] = newValue
             save()
             publish()
         }
@@ -147,6 +161,10 @@ private struct PrompterSettings: Codable, Equatable {
         set {
             guard newValue != microphoneID, !testing, playback?.paused != false else { return }
             settings.microphoneID = newValue
+            if needsMicChoice {
+                needsMicChoice = false
+                followsVoice = settings.followsVoice == true && !localOnly
+            }
             problem = nil
             save()
         }
@@ -181,27 +199,60 @@ private struct PrompterSettings: Codable, Equatable {
         stopTest()
         setup = choice
         problem = nil
+        if let choice, settings.display != choice, !(localOnly && choice == .browser) {
+            settings.display = choice
+            save()
+        }
     }
 
-    func start() {
-        guard !active, let setup else { return }
-        guard setup != .browser || !localOnly else {
+    func start() { begin(shots: false) }
+    func startShots() { begin(shots: true) }
+
+    private func begin(shots: Bool) {
+        guard !active else { return }
+        let target = display
+        guard target != .browser || !localOnly else {
             problem = "Leave demo to open a page on your local network."
             return
         }
-        stopTest()
-        do {
-            playback = try PrompterPlayback(text: draft)
-        } catch {
-            problem = error.localizedDescription
-            return
+        if shots {
+            guard director?.shot != nil else {
+                problem = "Select a shot in Director or paste a separate script."
+                return
+            }
+        } else {
+            do { playback = try PrompterPlayback(text: draft) }
+            catch { problem = error.localizedDescription; return }
         }
+        stopTest()
         instance = UUID()
         problem = nil
-        destination = setup
+        setup = target
+        destination = target
+        followsShots = shots
         director?.setPrompting(true)
-        if setup == .browser { web.start() }
+        if target == .browser { web.start() }
+        if shots { syncShot() } else { publish() }
+    }
+
+    /// Called from the root window even when the inspector is hidden. Take
+    /// counts and review badges alone must not rewind a rehearsal.
+    func syncShot() {
+        guard followsShots, active, let director else { return }
+        let shot = director.shot
+        let start = director.shotScrollStart
+        let changed = shot?.id != currentShot?.id || shot?.line != currentShot?.line ||
+            shot?.seconds != currentShot?.seconds
+        guard changed || start != takeStart else { return }
+        let starting = start != nil && start != takeStart
+        stopFollowing()
+        currentShot = shot
+        takeStart = start
+        hasPlayed = false
+        instance = UUID()
+        playback = shot.flatMap { PrompterPlayback(shotLine: $0.line) }
         publish()
+        if starting, playback != nil, !needsMicChoice { play() }
     }
 
     func end(resumeDirector: Bool = true) {
@@ -212,6 +263,9 @@ private struct PrompterSettings: Codable, Equatable {
         speech.stop()
         testing = false
         hasPlayed = false
+        currentShot = nil
+        takeStart = nil
+        followsShots = false
         playback = nil
         frame = nil
         destination = nil
@@ -224,12 +278,18 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     private func publish() {
-        guard let p = playback else { return }
-        let value = PrompterFrame(id: instance.uuidString + "-\(p.section)-\(p.kind)", words: p.words,
-                                  index: p.index, kind: p.kind, next: p.nextText,
-                                  size: layout.size, mirrored: layout.mirrored, paused: p.paused,
-                                  guideIndex: p.guideIndex == p.index ? nil : p.guideIndex,
-                                  scrollDuration: p.scrollDuration)
+        guard active else { return }
+        let value: PrompterFrame
+        if let p = playback {
+            value = PrompterFrame(id: instance.uuidString + "-\(p.section)-\(p.kind)", words: p.words,
+                                 index: p.index, kind: p.kind, next: p.nextText,
+                                 size: layout.size, mirrored: layout.mirrored, paused: p.paused,
+                                 guideIndex: p.guideIndex == p.index ? nil : p.guideIndex,
+                                 scrollDuration: p.scrollDuration)
+        } else {
+            value = PrompterFrame(id: instance.uuidString, words: [], index: 0, kind: "silent",
+                                  next: "", size: layout.size, mirrored: layout.mirrored, paused: true)
+        }
         if frame == value { return }
         frame = value
         if destination == .browser { web.publish(value) }
@@ -239,7 +299,12 @@ private struct PrompterSettings: Codable, Equatable {
         guard playback?.paused != false, !enabled || !localOnly else { return }
         stopTest()
         followsVoice = enabled
+        needsMicChoice = false
         problem = nil
+        if settings.followsVoice != enabled {
+            settings.followsVoice = enabled
+            save()
+        }
     }
 
     func testMic() {
@@ -259,13 +324,14 @@ private struct PrompterSettings: Codable, Equatable {
 
     private func micFailure(_ message: String) {
         if testing { stopTest() } else if active { pause() }
+        needsMicChoice = needsMicChoice || followsVoice
         followsVoice = false
         problem = message
     }
 
     func play() {
         guard playback?.paused == true, playback?.kind != "end",
-              destination != .browser || web.connected else { return }
+              !needsMicChoice, destination != .browser || web.connected else { return }
         stopTest()
         problem = nil
         playback?.play()
@@ -284,6 +350,24 @@ private struct PrompterSettings: Codable, Equatable {
         pacing?.cancel()
         pacing = nil
         guard playback?.kind == "script" else { return }
+        if let currentShot, let p = playback {
+            // Space the words over the shot, excluding the recorder's tail.
+            // Deadlines prevent accumulated drift. Keep the last word visible.
+            let perWord = currentShot.duration / Double(p.words.count)
+            let remaining = p.words.count - p.index
+            let origin = ContinuousClock.now
+            pacing = Task { [weak self] in
+                for offset in 1...remaining {
+                    do { try await Task.sleep(until: origin.advanced(by: .seconds(perWord * Double(offset))),
+                                              clock: .continuous) }
+                    catch { return }
+                    guard !Task.isCancelled, let self, playback?.paused == false else { return }
+                    if offset == remaining { pause() }
+                    else { move { $0.step(1) } }
+                }
+            }
+            return
+        }
         pacing = Task { [weak self, waitForWord] in
             while !Task.isCancelled, self?.playback?.kind == "script" {
                 do { try await waitForWord() } catch { return }

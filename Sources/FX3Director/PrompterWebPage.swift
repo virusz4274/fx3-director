@@ -28,6 +28,8 @@ enum PrompterWebPage {
           #notice:not([hidden]) { display:grid }
           #card { height:100%; text-align:center; overflow-wrap:anywhere; align-content:safe center; overflow-y:auto;
                   padding:28px 2% 8px; font-size:var(--size); line-height:1.28; font-weight:600 }
+          #card.silent { padding:8px 2%; color:#c2c8d0; font-weight:500 }
+          #card.silent #cue { font-size:.68em }
           #next { color:var(--accent); display:block; font-size:.67em; margin-top:.8em }
           #next:empty { display:none }
           @media (prefers-reduced-motion:no-preference) { #text.moving { transition:transform var(--scroll-duration) ease-out } }
@@ -92,9 +94,11 @@ enum PrompterWebPage {
           notice.hidden = true;
           main.classList.toggle('mirror', frame.mirrored);
           const reading = frame.kind === 'script';
+          const silent = frame.kind === 'silent';
           text.hidden = guide.hidden = !reading;
           card.hidden = reading;
-          state.textContent = frame.kind === 'pause' || frame.kind === 'end' ? '' :
+          card.classList.toggle('silent', silent);
+          state.textContent = silent || frame.kind === 'pause' || frame.kind === 'end' ? '' :
             frame.paused ? 'Paused' : frame.kind === 'cue' ? 'Cue' : '';
           state.hidden = !state.textContent;
           if (changed) {
@@ -109,6 +113,8 @@ enum PrompterWebPage {
                 fragment.append(span, ' ');
               }
               text.append(fragment);
+            } else if (silent) {
+              byID('cue').textContent = 'No lines for this shot';
             } else {
               byID('cue').textContent = frame.kind === 'end' ? 'End' :
                 frame.kind === 'pause' ? 'Paused' : frame.words.join(' ');

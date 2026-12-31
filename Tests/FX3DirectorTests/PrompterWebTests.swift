@@ -102,6 +102,21 @@ private func exerciseReader(_ scenario: String) throws {
     """)
 }
 
+@Test func prompterBrowserClearsDialogueForSilentShotsOnTheSameDisplay() throws {
+    try exerciseReader("""
+    const display = sources[0];
+    display.cue('Opening');
+    display.onmessage({data: JSON.stringify({id: 'cutaway', kind: 'silent', size: 32,
+      words: [], next: '', index: 0, paused: true, mirrored: true})});
+    expect(!main.hidden && main.classList.mirror && !card.hidden && card.classList.silent, 'silent card missing');
+    expect(text.hidden && !text.children.length && guide.hidden && state.hidden, 'stale text, guide or pause badge');
+    expect(nodes.cue.textContent === 'No lines for this shot' && !nodes.next.textContent, 'previous cue retained');
+    display.cue('Closing');
+    expect(!card.classList.silent && nodes.cue.textContent === 'Closing', 'new dialogue did not replace silent card');
+    expect(sources.length === 1 && !display.closed, 'display connection changed between shots');
+    """)
+}
+
 @Test func prompterBrowserSuspendsUntilVisibleAndIgnoresOldCallbacks() throws {
     try exerciseReader("""
     const old = sources[0];

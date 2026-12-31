@@ -19,6 +19,8 @@ extension Director {
             return take.record.started
         }
         // A take started on the camera body also drives the preview.
+        // Wait for arm() to confirm app-started takes before running the reader.
+        guard !recorderBusy else { return nil }
         return observed(.card)?.since
     }
 

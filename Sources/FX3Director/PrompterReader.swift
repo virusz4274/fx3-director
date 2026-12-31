@@ -53,7 +53,14 @@ struct PrompterReader: View {
             let width = max(40, min(area.width - 68, size * 22))
             let row = size * 1.35
             ZStack {
-                if frame.kind == "cue" {
+                if frame.kind == "silent" {
+                    if !overlay {
+                        Text("No lines for this shot")
+                            .font(.system(size: size * 0.68, weight: .medium))
+                            .foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.78))
+                            .multilineTextAlignment(.center).frame(width: width)
+                    }
+                } else if frame.kind == "cue" {
                     // Reserve space for the return line. A talking point stays still until Next.
                     VStack(spacing: 5) {
                         Text(frame.words.joined(separator: " "))

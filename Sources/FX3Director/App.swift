@@ -269,6 +269,8 @@ struct RootView: View {
             ui.setDemo(camera.demo)
             prompter.setDemo(camera.demo)
         }
+        .onChange(of: director.shot) { prompter.syncShot() }
+        .onChange(of: director.shotScrollStart) { prompter.syncShot() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
             .receive(on: RunLoop.main)) { notification in
                 if let device = notification.object as? AVCaptureDevice {
@@ -302,9 +304,15 @@ struct RootView: View {
                     ui.showingPrompter = true
                     ui.inspector = true
                 } label: {
-                    Label("Prompter", systemImage: prompter.active ? "text.viewfinder" : "text.alignleft")
-                        .labelStyle(.titleAndIcon)
-                }.help(prompter.active ? "Show prompter controls" : "Show shot lines or read a separate script")
+                    if prompter.active, let problem = prompter.problem {
+                        Label("Prompter", systemImage: "exclamationmark.triangle")
+                            .labelStyle(.titleAndIcon).help(problem).accessibilityHint(problem)
+                    } else {
+                        Label("Prompter", systemImage: prompter.active ? "text.viewfinder" : "text.alignleft")
+                            .labelStyle(.titleAndIcon)
+                            .help(prompter.active ? "Show prompter controls" : "Show shot lines or read a separate script")
+                    }
+                }
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { ui.openLibrary() } label: {
