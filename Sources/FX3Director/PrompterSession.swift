@@ -34,6 +34,7 @@ private struct PrompterSettings: Codable, Equatable {
     // Optional so earlier archives keep their layouts, input and presets.
     var display: PrompterDestination?
     var followsVoice: Bool?
+    var intelligence: String?
 
     static func validPresetName(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 60 && !name.contains(where: \.isNewline)
@@ -61,11 +62,14 @@ private struct PrompterSettings: Codable, Equatable {
     private var pacing: Task<Void, Never>?
     private let waitForWord: @MainActor () async throws -> Void
     private var lastConnection: AnyCancellable?
+    private var installation: AnyCancellable?
     private var demo = false
     private(set) var hasPlayed = false
 
     let speech: PrompterSpeech
     let web: PrompterWeb
+    let models: PrompterModels
+    let hybrid: PrompterHybrid
     // A window can leave Prompter and come back to the same editor. Never
     // persist its text or infer permission to open a mic or browser on launch.
     @Published var useDraft: Bool?
@@ -85,16 +89,32 @@ private struct PrompterSettings: Codable, Equatable {
     var display: PrompterDestination { destination ?? setup ?? settings.display ?? .overlay }
     var section: Int { (playback?.section ?? 0) + 1 }
     var count: Int { playback?.sectionCount ?? 0 }
+    var intelligence: PrompterIntelligence {
+        settings.intelligence.flatMap(PrompterIntelligence.init(rawValue:)) ?? .regular
+    }
+    var canChangeIntelligence: Bool { !localOnly && playback?.paused != false && !testing }
     var presetNames: [String] { settings.presets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
     init(director: Director, directory: URL?, speech: PrompterSpeech? = nil, web: PrompterWeb? = nil,
+         hybrid: PrompterHybrid? = nil,
          waitForWord: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(460)) }) {
         self.director = director
         self.waitForWord = waitForWord
         self.directory = directory
         self.speech = speech ?? PrompterSpeech()
         self.web = web ?? PrompterWeb()
+        models = PrompterModels(directory: directory)
+        self.hybrid = hybrid ?? PrompterHybrid()
         restore()
+        self.hybrid.onChoice = { [weak self] answer, request in
+            guard let self, followsVoice, playback?.paused == false, !testing else { return }
+            move { _ = $0.applyHybrid(answer, for: request) }
+        }
+        installation = models.$downloading.dropFirst().sink { [weak self] model in
+            guard let self, model == nil, canChangeIntelligence, intelligence.isGemma,
+                  models.installedURL(for: intelligence) != nil else { return }
+            prepareHybrid()
+        }
         self.speech.onTranscript = { [weak self] text in self?.transcript(text) }
         self.speech.onFailure = { [weak self] message in self?.micFailure(message) }
         lastConnection = self.web.$connected.removeDuplicates().sink { [weak self] connected in
@@ -137,9 +157,34 @@ private struct PrompterSettings: Codable, Equatable {
     func setDemo(_ enabled: Bool) {
         guard demo != enabled else { return }
         end(resumeDirector: !enabled)
+        if enabled { models.cancel() }
         demo = enabled
         restore()
         objectWillChange.send()
+    }
+
+    func chooseIntelligence(_ choice: PrompterIntelligence) {
+        guard canChangeIntelligence, intelligence != choice else { return }
+        playback?.resetHybrid()
+        hybrid.stop()
+        settings.intelligence = choice.rawValue
+        save()
+        prepareHybrid()
+    }
+
+    func deleteModel(_ choice: PrompterIntelligence) {
+        guard canChangeIntelligence, choice.isGemma, models.downloading == nil,
+              models.hasFile(for: choice) else { return }
+        if intelligence == choice { chooseIntelligence(.regular) }
+        models.delete(choice)
+    }
+
+    private func prepareHybrid() {
+        guard active, followsVoice, !localOnly, intelligence != .regular else {
+            hybrid.stop()
+            return
+        }
+        hybrid.prepare(intelligence, models: models)
     }
 
     func layout(for display: PrompterDestination) -> PrompterLayout {
@@ -230,6 +275,7 @@ private struct PrompterSettings: Codable, Equatable {
         setup = target
         destination = target
         followsShots = shots
+        prepareHybrid()
         director?.setPrompting(true)
         if target == .browser { web.start() }
         if shots { syncShot() } else { publish() }
@@ -257,6 +303,7 @@ private struct PrompterSettings: Codable, Equatable {
 
     func end(resumeDirector: Bool = true) {
         let hadMic = active || testing
+        hybrid.stop()
         pacing?.cancel()
         pacing = nil
         if destination == .browser { web.stop() }
@@ -305,6 +352,7 @@ private struct PrompterSettings: Codable, Equatable {
             settings.followsVoice = enabled
             save()
         }
+        prepareHybrid()
     }
 
     func testMic() {
@@ -326,6 +374,7 @@ private struct PrompterSettings: Codable, Equatable {
         if testing { stopTest() } else if active { pause() }
         needsMicChoice = needsMicChoice || followsVoice
         followsVoice = false
+        hybrid.stop()
         problem = message
     }
 
@@ -339,6 +388,7 @@ private struct PrompterSettings: Codable, Equatable {
         publish()
         guard playback?.paused == false else { return }
         if followsVoice && !localOnly {
+            prepareHybrid()
             speech.start(deviceID: microphoneID, testing: false, hints: playback?.speechHints ?? [])
         } else {
             startPacing()
@@ -386,16 +436,34 @@ private struct PrompterSettings: Codable, Equatable {
     private func stopFollowing() {
         pacing?.cancel()
         pacing = nil
+        hybrid.reset()
+        playback?.resetHybrid()
         if !testing { speech.stop() }
     }
 
-    private func transcript(_ text: String) {
+    private func transcript(_ result: PrompterTranscript) {
         guard followsVoice, !testing, playback?.paused == false else { return }
-        move { $0.hear(text) }
+        if result == .interrupted {
+            hybrid.reset()
+            move { $0.hear(""); $0.resetHybrid() }
+        } else if hybrid.state == .ready {
+            var request: PrompterMatchRequest?
+            move { request = $0.hearHybrid(result.text, isFinal: result.isFinal) }
+            if let request, playback?.paused == false { hybrid.submit(request) }
+        } else {
+            move {
+                $0.hear(result.text)
+                if result.isFinal && !result.text.isEmpty { $0.hear("") }
+            }
+        }
     }
 
     private func move(manual: Bool = false, _ change: (inout PrompterPlayback) -> Void) {
         guard var state = playback else { return }
+        if manual {
+            hybrid.reset()
+            state.resetHybrid()
+        }
         change(&state)
         let moved = state.section != playback?.section || state.index != playback?.index
         playback = state

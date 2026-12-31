@@ -8,8 +8,7 @@ import Foundation
     @Published private(set) var status = "Microphone off"
     @Published private(set) var active = false
 
-    /// A revised snapshot of this utterance. An empty string commits it before the next one.
-    var onTranscript: ((String) -> Void)?
+    var onTranscript: PrompterRecognition.Transcript?
     var onFailure: ((String) -> Void)?
 
     typealias Open = @MainActor (String, Bool, @escaping @MainActor (String) -> Void) async throws -> any PrompterSpeechSession
@@ -75,8 +74,7 @@ import Foundation
             do {
                 try await input.recognize(hints: hints) { [weak self] text in
                     guard self?.turn == current else { return }
-                    let words = text.split(whereSeparator: \.isWhitespace)
-                    self?.onTranscript?(words.suffix(64).joined(separator: " "))
+                    self?.onTranscript?(text)
                 }
                 throw PrompterSpeechError("Voice tracking ended. Use manual controls or try again.")
             } catch {
@@ -122,7 +120,7 @@ struct PrompterSpeechError: Error {
 protocol PrompterSpeechSession: AnyObject, Sendable {
     var name: String { get }
     var level: Double? { get }
-    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws
+    @MainActor func recognize(hints: [String], _ send: @escaping PrompterRecognition.Transcript) async throws
     func close()
 }
 
@@ -198,7 +196,7 @@ private final class PrompterSpeechInput: NSObject, PrompterSpeechSession, AVCapt
         }
     }
 
-    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws {
+    @MainActor func recognize(hints: [String], _ send: @escaping PrompterRecognition.Transcript) async throws {
         guard let recognizer else { return }
         defer { lock.withLock { receive = nil } }
         try await recognizer.listen({ [weak self] consumer in

@@ -358,6 +358,9 @@ private struct PrompterAudio: View {
                     if session.testing { session.stopTest() } else { session.testMic() }
                 }.disabled(session.localOnly || playing || (missing && !session.testing))
             }
+            if !session.localOnly && (session.followsVoice || session.models.downloading != nil) {
+                PrompterIntelligencePicker(session: session, models: session.models, hybrid: session.hybrid)
+            }
             HStack {
                 Picker("Microphone", selection: $session.microphoneID) {
                     Text("System input").tag("")

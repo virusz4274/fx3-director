@@ -112,7 +112,7 @@ import Testing
         s.followVoice(true)
         s.startShots()
         s.play()
-        speech.onTranscript?("Welcome to the")
+        speech.onTranscript?(.init("Welcome to the"))
         s.microphoneID = "Second"
         #expect(s.microphoneID == "First" && s.frame?.index == 2)
         s.pause()
@@ -134,7 +134,7 @@ import Testing
         s.startShots()
         try await d.camera.startRecording()
         s.syncShot()
-        speech.onTranscript?("Welcome to")
+        speech.onTranscript?(.init("Welcome to"))
         for _ in 0..<100 where speech.active { try await Task.sleep(for: .milliseconds(10)) }
         #expect(s.needsMicChoice && s.frame?.paused == true && s.frame?.index == 1)
         s.testMic()

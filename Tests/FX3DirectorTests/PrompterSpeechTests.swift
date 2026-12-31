@@ -5,7 +5,7 @@ import Testing
 /// A simulated microphone. It can deliver a result or a late callback after cancellation.
 private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendable {
     let name = "Simulated input"
-    @MainActor var reports: [@MainActor (String) -> Void] = []
+    @MainActor var reports: [PrompterRecognition.Transcript] = []
     @MainActor var vocabulary: [[String]] = []
     private let lock = NSLock()
     private var stopped = false
@@ -14,7 +14,7 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
     var closed: Bool { lock.withLock { stopped } }
     func disconnect() { lock.withLock { missing = true } }
     func close() { lock.withLock { stopped = true } }
-    @MainActor func recognize(hints: [String], _ send: @escaping @MainActor (String) -> Void) async throws {
+    @MainActor func recognize(hints: [String], _ send: @escaping PrompterRecognition.Transcript) async throws {
         vocabulary.append(hints)
         reports.append(send)
         try await Task.sleep(for: .seconds(10))
@@ -55,22 +55,22 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
     @Test func manualMoveAndStopDiscardEarlierSpeech() async throws {
         let input = TestPrompterInput()
         let speech = PrompterSpeech { _, _, _ in input }
-        var text: [String] = []
+        var text: [PrompterTranscript] = []
         speech.onTranscript = { text.append($0) }
         speech.start(deviceID: "", testing: false, hints: ["Fujifilm"])
         try await waitFor { input.reports.count == 1 }
-        input.reports[0]("First")
-        input.reports[0]("First  line")
-        input.reports[0]("")
+        input.reports[0](.init("First"))
+        input.reports[0](.init("First  line", isFinal: true))
+        input.reports[0](.interrupted)
         speech.resetTranscript()
-        input.reports[0]("stale")
+        input.reports[0](.init("stale"))
         try await waitFor { input.reports.count == 2 }
         #expect(input.vocabulary == [["Fujifilm"], ["Fujifilm"]])
         #expect(!input.closed)
-        input.reports[1]("Next")
+        input.reports[1](.init("Next"))
         speech.stop()
-        input.reports[1]("late")
-        #expect(text == ["First", "First line", "", "Next"])
+        input.reports[1](.init("late"))
+        #expect(text == [.init("First"), .init("First line", isFinal: true), .interrupted, .init("Next")])
         #expect(input.closed)
         #expect(!speech.active)
     }
@@ -83,16 +83,16 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
         var delivered: [String] = []
         let backup = PrompterRecognition(engine: .transcription, format: format) { _, _, send in
             attempts += 1
-            send("Fallback")
+            send(.init("Fallback"))
         }
         let unavailable = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in throw Failure.unavailable }
-        try await unavailable.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0) }
+        try await unavailable.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0.text) }
         let empty = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in }
-        try await empty.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0) }
+        try await empty.fallingBack(to: backup).listen({ _ in }, []) { delivered.append($0.text) }
         #expect(attempts == 2 && delivered == ["Fallback", "Fallback"])
 
         let running = PrompterRecognition(engine: .dictation, format: format) { _, hints, send in
-            send(hints[0])
+            send(.init(hints[0]))
             throw Failure.unavailable
         }
         let cancelled = PrompterRecognition(engine: .dictation, format: format) { _, _, _ in throw CancellationError() }
@@ -102,7 +102,7 @@ private final class TestPrompterInput: PrompterSpeechSession, @unchecked Sendabl
         let incompatible = PrompterRecognition(engine: .dictation, format: other, listen: unavailable.listen)
         for primary in [running, cancelled, micError, incompatible] {
             do {
-                try await primary.fallingBack(to: backup).listen({ _ in }, ["Fujifilm"]) { delivered.append($0) }
+                try await primary.fallingBack(to: backup).listen({ _ in }, ["Fujifilm"]) { delivered.append($0.text) }
                 Issue.record("Unexpected restart")
             } catch { /* Pass the failure to the session. */ }
         }

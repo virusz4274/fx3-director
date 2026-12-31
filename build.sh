@@ -2,6 +2,10 @@
 # Builds "FX3 Director.app" in this folder. Run: zsh build.sh
 set -e
 cd "${0:A:h}"
+if [[ -n "${STUDIO_GEMMA_MODELS:-}" && "$STUDIO_GEMMA_MODELS" != /* ]]; then
+    echo "Set STUDIO_GEMMA_MODELS to an absolute model directory." >&2
+    exit 1
+fi
 # Opt in with a local virtual environment. Never install packages at build time.
 if [[ -n "${BLACKMAGIC_PYTHON:-}" ]]; then
     if [[ "$BLACKMAGIC_PYTHON" != /* || ! -x "$BLACKMAGIC_PYTHON" ]]; then
@@ -26,6 +30,15 @@ if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
     swift build --package-path Helpers/GPhoto -c release
     HELPER="$(swift build --package-path Helpers/GPhoto -c release --show-bin-path)/StudioGPhoto"
     "$HELPER" --version
+fi
+# This optional local build uses the reviewed ARM64 llama.cpp installation.
+# The model files are downloaded on request and always live outside the app.
+if [[ "${WITH_GEMMA:-0}" == 1 ]]; then
+    /usr/bin/python3 -B Helpers/Gemma/package.py "$APP"
+elif [[ -f "$APP/Contents/Helpers/StudioGemma" ]]; then
+    /usr/bin/python3 -B Helpers/Gemma/package.py --remove "$APP"
+fi
+if [[ "${WITH_GPHOTO:-0}" == 1 ]]; then
     mkdir -p "$APP/Contents/Helpers"
     cp "$HELPER" "$APP/Contents/Helpers/StudioGPhoto.new"
     codesign --force -s - "$APP/Contents/Helpers/StudioGPhoto.new"
@@ -74,6 +87,9 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
+if [[ -n "${STUDIO_GEMMA_MODELS:-}" ]]; then
+    plutil -insert StudioGemmaModels -string "$STUDIO_GEMMA_MODELS" "$APP/Contents/Info.plist"
+fi
 # Start with a clean resource directory when switching variants or versions.
 phone="$APP/Contents/Resources/Blackmagic"
 rm -rf "$phone"

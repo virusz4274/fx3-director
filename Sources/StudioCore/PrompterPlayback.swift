@@ -1,10 +1,26 @@
 import Foundation
 
+/// Choices are numbered from one in display order. Zero always means hold.
+/// Identity also distinguishes repeated readings of exactly the same text.
+public struct PrompterMatchRequest: Equatable, Sendable {
+    public let transcript: String
+    public let candidates: [String]
+    /// A positive vote from the immediately preceding snapshot, when usable.
+    public fileprivate(set) var confirmation: Int?
+    fileprivate let id = UUID()
+
+    public init(transcript: String, candidates: [String]) {
+        self.transcript = transcript
+        self.candidates = candidates
+    }
+}
+
 /// A reading position belongs to a passage, independent of line wrapping and recording.
 public struct PrompterPlayback: Sendable {
     private let passages: [Passage]
     private var finished = false
     private var voice = SpeechCursor()
+    private var hybrid = HybridCursor()
     private var resumedAt: ContinuousClock.Instant?
 
     public private(set) var paused = true
@@ -51,6 +67,7 @@ public struct PrompterPlayback: Sendable {
 
     public mutating func pause() {
         paused = true
+        resetHybrid()
         voice.reset(at: voice.expected)
         resumedAt = nil
     }
@@ -79,12 +96,14 @@ public struct PrompterPlayback: Sendable {
         guard !finished, !words.isEmpty, delta != 0, delta > 0 || index > 0 else { return }
         let last = words.count - 1
         if delta > 0, index == last { next(); return }
+        resetHybrid()
         index += max(-index, min(last - index, delta))
         voice.reset(at: current.offsets.firstIndex { $0 >= index } ?? current.keys.count)
         resumedAt = nil
     }
 
     private mutating func move(to destination: Int) {
+        resetHybrid()
         finished = destination >= passages.count
         section = min(destination, passages.count - 1)
         index = 0
@@ -97,8 +116,45 @@ public struct PrompterPlayback: Sendable {
     public mutating func hear(_ transcript: String) { hear(transcript, at: .now) }
 
     mutating func hear(_ transcript: String, at time: ContinuousClock.Instant) {
+        if !hybrid.unmatched.isEmpty { resetHybrid() }
+        track(transcript, at: time, assisting: false)
+    }
+
+    /// Track exact words synchronously even when the model is busy. A final
+    /// snapshot seals its text but does not count as another vote for it.
+    public mutating func hearHybrid(_ transcript: String, isFinal: Bool) -> PrompterMatchRequest? {
+        guard !paused, !finished else { return nil }
+        track(transcript, at: .now, assisting: true)
+        if isFinal {
+            _ = voice.update("")
+            hybrid.sealed = true
+        }
+        guard !paused, kind == "script" else { return nil }
+        return hybrid.request(in: current, at: index)
+    }
+
+    public mutating func resetHybrid() {
+        hybrid = HybridCursor()
+    }
+
+    /// Consume the prediction once, only while its spoken evidence and
+    /// reading position still apply. A model never completes a section.
+    @discardableResult
+    public mutating func applyHybrid(_ answer: Int, for request: PrompterMatchRequest) -> Bool {
+        guard !paused, kind == "script",
+              let target = hybrid.confirm(answer, for: request, in: current, at: index) else { return false }
+        let utterance = voice.utterance
+        voice.reset(at: target)
+        voice.utterance = utterance
+        index = current.offsets[target]
+        resetHybrid()
+        return true
+    }
+
+    private mutating func track(_ transcript: String, at time: ContinuousClock.Instant, assisting: Bool) {
         guard !paused, !finished else { return }
-        let updates = voice.update(transcript)
+        let (updates, revised) = voice.update(transcript)
+        if assisting { hybrid.prepare(revised: revised, newWords: !updates.isEmpty) }
         var matched = false
         for word in updates {
             voice.append(word)
@@ -111,10 +167,14 @@ public struct PrompterPlayback: Sendable {
                 voice.enterScript(after: count)
                 index = following.offsets[count - 1]
             } else {
-                guard voice.match(current) else { continue }
+                guard voice.match(current, context: assisting ? hybrid.unmatched : []) else {
+                    if assisting { hybrid.miss(word) }
+                    continue
+                }
                 index = current.offsets[voice.expected - 1]
             }
 
+            if assisting { resetHybrid() }
             matched = true
             if voice.expected == current.keys.count {
                 let utterance = voice.utterance
@@ -129,6 +189,97 @@ public struct PrompterPlayback: Sendable {
             }
         }
         if matched { voice.pace.record(index, at: time) }
+    }
+}
+
+/// Holds only the recent, unmatched part of one utterance. The current
+/// sentence can explain what we heard without authorizing a scroll.
+private struct HybridCursor: Sendable {
+    private(set) var unmatched: [String] = []
+    private var added = 0
+    private var pending: UUID?
+    private var previous: Int?
+    var sealed = false
+
+    mutating func prepare(revised: Int, newWords: Bool) {
+        if sealed && newWords {
+            self = HybridCursor()
+        } else if revised > 0 {
+            unmatched.removeLast(min(revised, unmatched.count))
+            pending = nil
+            previous = nil
+            added = 0
+        }
+    }
+
+    mutating func miss(_ word: String) {
+        unmatched.append(word)
+        if unmatched.count > 32 { unmatched.removeFirst() }
+        added += 1
+    }
+
+    mutating func request(in passage: Passage, at index: Int) -> PrompterMatchRequest? {
+        guard unmatched.count >= 4, added >= 2 else { return nil }
+        let line = passage.line(at: index)
+        guard line + 1 < passage.lines.count else { return nil }
+        let nearby = passage.nearby(line)
+        let candidates = nearby.map { passage.text(of: $0) }
+        var request = PrompterMatchRequest(transcript: unmatched.joined(separator: " "), candidates: candidates)
+        // A skipped lookup breaks the chain of consecutive votes.
+        if pending != nil { previous = nil }
+        if let previous, nearby.contains(previous) {
+            request.confirmation = previous - nearby.lowerBound + 1
+        }
+        pending = request.id
+        added = 0
+        return request
+    }
+
+    mutating func confirm(_ answer: Int, for request: PrompterMatchRequest,
+                          in passage: Passage, at index: Int) -> Int? {
+        guard pending == request.id else { return nil }
+        pending = nil
+        let last = previous
+        previous = nil
+        let line = passage.line(at: index)
+        let nearby = passage.nearby(line)
+        guard answer > 0, answer <= nearby.count else { return nil }
+        let proposed = nearby.lowerBound + (answer - 1)
+        guard proposed > line else { return nil }
+        let keys = passage.keys[passage.lines[proposed]]
+        guard !Self.conflicts(unmatched, with: keys),
+              !nearby.contains(where: { $0 != proposed && passage.keys[passage.lines[$0]].elementsEqual(keys) })
+        else { return nil }
+        previous = proposed
+        guard last == proposed else { return nil }
+        if proposed > line + 1 {
+            // A distant jump also needs a distinctive phrase from the recent
+            // speech. Reject phrases shared by any other choice.
+            let recent = unmatched.suffix(12)
+            let anchored = recent.indices.dropLast(2).contains { offset in
+                let phrase = recent[offset...].prefix(3)
+                guard Set(phrase).count == 3, phrase.contains(where: { $0.count >= 4 }) else { return false }
+                let matches = nearby.filter { choice in
+                    let lineKeys = passage.keys[passage.lines[choice]]
+                    return lineKeys.indices.dropLast(2).contains { lineKeys[$0...].starts(with: phrase) }
+                }
+                return matches == [proposed]
+            }
+            guard anchored else { return nil }
+        }
+        return passage.lines[proposed].lowerBound
+    }
+
+    // A model may match nearly identical sentences with opposite meanings.
+    // Prefer a missed recovery to skipping ahead on an explicit contradiction.
+    private static let negative: Set<String> = [
+        "no", "not", "never", "without", "cannot", "cant", "wont", "dont", "doesnt",
+        "didnt", "isnt", "arent", "wasnt", "werent", "shouldnt", "couldnt", "wouldnt"
+    ]
+
+    static func conflicts(_ heard: [String], with script: ArraySlice<String>) -> Bool {
+        heard.contains(where: negative.contains) != script.contains(where: negative.contains)
+            || (heard.contains("only") && !script.contains("only"))
     }
 }
 
@@ -167,7 +318,31 @@ private struct Passage: Sendable {
     var keys: [String] = []
     var offsets: [Int] = []
     var starts: Set<Int> = []
+    // Ordered spoken-key ranges. Line breaks and sentence ends are natural
+    // locations to resume. Also bound the size of unpunctuated paragraphs.
+    var lines: [Range<Int>] = []
     var preview = ""
+
+    func line(at word: Int) -> Int {
+        var lower = 0, upper = lines.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if offsets[lines[mid].lowerBound] <= word { lower = mid + 1 }
+            else { upper = mid }
+        }
+        return max(0, lower - 1)
+    }
+
+    func nearby(_ line: Int) -> Range<Int> {
+        let first = max(0, line - 1)
+        return first..<min(first + 5, lines.count)
+    }
+
+    func text(of line: Int) -> String {
+        let range = lines[line]
+        let display = words[offsets[range.lowerBound]...offsets[range.upperBound - 1]]
+        return String(display.joined(separator: " ").prefix(240))
+    }
 
     struct InvalidScript: LocalizedError {
         let errorDescription: String?
@@ -238,8 +413,16 @@ private struct Passage: Sendable {
     mutating func append(_ line: String) {
         if words.isEmpty { preview = String(line.prefix(160)) }
         var start = true
+        var beginning = keys.count
+        var previousEnd = line.startIndex
         for raw in line.split(whereSeparator: \.isWhitespace) {
             if kind == .script {
+                let newline = line[previousEnd..<raw.startIndex].contains(where: \.isNewline)
+                previousEnd = raw.endIndex
+                if beginning < keys.count && (start || newline || keys.count - beginning >= 40) {
+                    lines.append(beginning..<keys.count)
+                    beginning = keys.count
+                }
                 for key in Self.spoken(raw) {
                     if start { starts.insert(keys.count); start = false }
                     offsets.append(words.count)
@@ -250,6 +433,7 @@ private struct Passage: Sendable {
             }
             words.append(String(raw))
         }
+        if beginning < keys.count { lines.append(beginning..<keys.count) }
     }
 
     /// Keep original typography for display, separate from punctuation-free speech.
@@ -287,12 +471,12 @@ private struct SpeechCursor: Sendable {
         fresh = min(fresh + 1, recent.count)
     }
 
-    mutating func update(_ transcript: String) -> ArraySlice<String> {
+    mutating func update(_ transcript: String) -> (ArraySlice<String>, revised: Int) {
         let incoming = transcript.split(whereSeparator: \.isWhitespace).suffix(64).flatMap(Passage.spoken)
         defer { utterance = incoming }
         guard !incoming.isEmpty else {
             fresh = max(0, fresh)
-            return []
+            return ([], 0)
         }
         var shared = zip(utterance, incoming).prefix(while: ==).count
         var revised = utterance.count - shared
@@ -303,7 +487,7 @@ private struct SpeechCursor: Sendable {
             for count in stride(from: maxLength, through: max(2, shared + 1), by: -1) {
                 if count <= shared { break }
                 let overlap = zip(utterance.suffix(count), incoming).prefix(while: ==).count
-                if overlap == count { return incoming.dropFirst(count) }
+                if overlap == count { return (incoming.dropFirst(count), 0) }
                 if overlap >= 8 && overlap > shared {
                     shared = overlap
                     revised = count - overlap
@@ -315,10 +499,10 @@ private struct SpeechCursor: Sendable {
             // The replacement words first fill the retracted part of the hypothesis.
             fresh = min(0, fresh) - revised
         }
-        return incoming.dropFirst(shared)
+        return (incoming.dropFirst(shared), revised)
     }
 
-    mutating func match(_ passage: Passage) -> Bool {
+    mutating func match(_ passage: Passage, context: [String]) -> Bool {
         let keys = passage.keys
         guard expected < keys.count, let word = recent.last else { return false }
         let matchesNext = word == keys[expected]
@@ -348,6 +532,17 @@ private struct SpeechCursor: Sendable {
         let pair = recent.suffix(2)
         let anchors = (expected..<limit).filter { keys[$0...].starts(with: pair) }
         guard anchors.count == 1, let anchor = anchors.first else { return false }
+        if !context.isEmpty {
+            let line = passage.line(at: passage.offsets[anchor])
+            if HybridCursor.conflicts(context, with: keys[passage.lines[line]]) { return false }
+            // A shared pair such as “the hotel” can occur on a tangent.
+            // After a gap, require a longer phrase to skip into another
+            // sentence. Literal reading and recovery within a sentence
+            // keep their usual timing.
+            if anchor > expected, anchor + 1 >= passage.lines[passage.line(at: passage.offsets[expected])].upperBound {
+                guard recent.count >= 3, keys[(anchor - 1)...].starts(with: recent.suffix(3)) else { return false }
+            }
+        }
         // A later phrase can share the first two words of a retake. Wait for
         // the distinguishing word before jumping forward to that phrase.
         for start in max(0, expected - 80)..<expected where passage.starts.contains(start) {

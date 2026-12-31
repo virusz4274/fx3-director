@@ -1,15 +1,30 @@
 import AVFoundation
 import Speech
 
+/// Each snapshot replaces the last hypothesis. A recognizer restart discards
+/// the unfinished utterance and must never turn it into a confirmed match.
+struct PrompterTranscript: Equatable, Sendable {
+    let text: String
+    let isFinal: Bool
+
+    init(_ text: String, isFinal: Bool = false) {
+        self.text = text.split(whereSeparator: \.isWhitespace).suffix(64).joined(separator: " ")
+        self.isFinal = isFinal
+    }
+
+    static let interrupted = Self("")
+}
+
 /// The selected input converts audio to the recognizer's PCM format before delivery.
 /// All paths require on-device recognition. None writes audio to disk.
 struct PrompterRecognition {
     typealias Attach = ((@Sendable (CMSampleBuffer) -> Void)?) -> Void
     typealias Report = @MainActor (String) -> Void
+    typealias Transcript = @MainActor (PrompterTranscript) -> Void
     enum Engine { case dictation, transcription, legacy }
     let engine: Engine   // First choice. A compatible backup can take over during startup.
     let format: AVAudioFormat
-    let listen: @MainActor (@escaping Attach, [String], @escaping Report) async throws -> Void
+    let listen: @MainActor (@escaping Attach, [String], @escaping Transcript) async throws -> Void
 
     static func english(in locales: [Locale], preferred: [String] = Locale.preferredLanguages) -> Locale? {
         let english = locales.filter { $0.language.languageCode?.identifier == "en" }
@@ -89,7 +104,7 @@ struct PrompterRecognition {
             var started = false
             do {
                 try await listen(attach, hints) { words in
-                    if !words.isEmpty { started = true }
+                    if !words.text.isEmpty { started = true }
                     send(words)
                 }
             } catch {
@@ -128,7 +143,7 @@ struct PrompterRecognition {
     @available(macOS 26, *)
     @MainActor private static func analyze<M: SpeechModule>(
         _ model: M, text: (M.Result) -> AttributedString, format: AVAudioFormat,
-        attach: Attach, hints: [String], send: Report
+        attach: Attach, hints: [String], send: Transcript
     ) async throws {
         let analyzer = SpeechAnalyzer(modules: [model])
         let (audio, writer) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingNewest(64))
@@ -155,8 +170,7 @@ struct PrompterRecognition {
             for try await result in model.results {
                 try Task.checkCancellation()
                 let words = String(text(result).characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !words.isEmpty { send(words) }
-                if result.isFinal { send("") }
+                if !words.isEmpty || result.isFinal { send(.init(words, isFinal: result.isFinal)) }
             }
         } onCancel: {
             writer.finish()
@@ -181,7 +195,7 @@ struct PrompterRecognition {
 
     /// Older macOS versions can end a recognition task after a pause or a long utterance.
     /// Continue with a new local request, but stop if the service repeatedly fails on startup.
-    @MainActor private static func dictate(_ local: SFSpeechRecognizer, attach: Attach, hints: [String], send: Report) async throws {
+    @MainActor private static func dictate(_ local: SFSpeechRecognizer, attach: Attach, hints: [String], send: Transcript) async throws {
         var failures = 0
         while !Task.isCancelled {
             guard local.supportsOnDeviceRecognition, local.isAvailable else {
@@ -192,26 +206,29 @@ struct PrompterRecognition {
             request.shouldReportPartialResults = true
             request.taskHint = .dictation
             request.contextualStrings = hints
-            let (results, writer) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(8))
+            let (results, writer) = AsyncStream<PrompterTranscript>.makeStream(bufferingPolicy: .bufferingNewest(8))
             let started = ContinuousClock.now
             let task = local.recognitionTask(with: request) { @Sendable result, error in
-                if let words = result?.bestTranscription.formattedString, !words.isEmpty { writer.yield(words) }
+                if let result, error == nil {
+                    writer.yield(.init(result.bestTranscription.formattedString, isFinal: result.isFinal))
+                }
                 if result?.isFinal == true || error != nil { writer.finish() }
             }
             // The capture lock serializes append with detach, before endAudio below.
             nonisolated(unsafe) let audio = request
             attach { audio.appendAudioSampleBuffer($0) }
-            var heard = false
+            var heard = false, finalized = false
             for await words in results {
                 guard !Task.isCancelled else { break }
-                heard = true
+                heard = heard || !words.text.isEmpty
+                finalized = words.isFinal
                 send(words)
             }
             attach(nil)
             request.endAudio()
             task.cancel()
             try Task.checkCancellation()
-            if heard { send("") }
+            if heard && !finalized { send(.interrupted) }
             failures = heard || started.duration(to: .now) >= .seconds(2) ? 0 : failures + 1
             if failures >= 3 { throw PrompterSpeechError("Local dictation stopped. Check your microphone and Dictation settings.") }
             if failures > 0 { try await Task.sleep(for: .milliseconds(300)) }

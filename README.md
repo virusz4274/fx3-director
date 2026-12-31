@@ -46,6 +46,8 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 
 **To use the studio from an existing chat**, open **Studio → External assistants (MCP)**. [Connect Codex, Claude Code or another local MCP client](docs/MCP.md) to check readings, share one preview or review proposed changes on the Mac. External access starts off and works independently of in-app direction.
 
+**To follow a script in your own words**, choose **Prompter → Follow my voice → Hybrid intelligence**. [Local voice tracking and optional models](docs/PROMPTER.md#follow-paraphrases) cover Apple Intelligence and the Gemma-enabled build. Ordinary voice tracking remains the default.
+
 ## Install
 
 Download or clone this version of the project. Build and open the app from its root folder.

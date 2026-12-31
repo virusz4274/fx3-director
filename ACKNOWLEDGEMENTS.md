@@ -7,3 +7,5 @@
 - **[OBS Studio](https://obsproject.com)** and its websocket, which do the recording. OBS is not included.
 - **[Claude](https://claude.com)** by Anthropic, an optional provider for directing, scripting and review. Claude Code also helped write the original app.
 - **[Codex](https://developers.openai.com/codex/cli/)** by OpenAI, an optional provider for directing, scripting and review.
+- **[Gemma 4](https://ai.google.dev/gemma)** by Google. The optional hybrid prompter downloads the selected [E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) or [E4B](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf) weights separately.
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp/tree/v1.2.0)** and **[ggml](https://github.com/ggml-org/ggml/tree/v1.3.0)** by the ggml authors (MIT), **[LLVM OpenMP](https://openmp.llvm.org/)** (Apache 2.0 with LLVM exceptions) and **[OpenSSL](https://www.openssl.org/)** (Apache 2.0). Gemma-enabled builds include copies relocated for the app bundle and their license notices in `Contents/Resources/Gemma`.

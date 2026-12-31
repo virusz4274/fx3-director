@@ -39,6 +39,31 @@ With **Follow my voice** on, press **Play** or start a linked take and wait for 
 
 English recognition runs on the Mac. On macOS 26 or later, **Listening with Dictation** means the reader is using Apple’s live dictation model. Names, model numbers and longer terms from scripted passages help it recognise your vocabulary. Cue notes are excluded. The reader can use Apple’s Speech Transcriber if Dictation is unavailable. Older systems use local speech recognition. First use may require a language download. The prompter does not save microphone audio or send it to the phone.
 
+## Follow paraphrases
+
+In **Prompter**, turn on **Follow my voice** and choose **Hybrid intelligence** before starting the reader or while paused. This works with **My script** and **Director shots** on all three displays. The Mac remembers your choice. The microphone only starts when you test it or begin voice playback.
+
+| Choice | When to use it |
+| --- | --- |
+| Regular voice tracking | Default. Follow the written words using the Mac’s on-device speech recognition. |
+| Apple Intelligence | Use the on-device Apple language model when macOS makes it available. |
+| Gemma 4 E2B | Use the smaller local model. The optional download is 3.35 GB. |
+| Gemma 4 E4B | Recommended for paraphrases. The optional download is 5.15 GB. |
+
+Give each thought its own sentence or line. Read as usual, say a point in your own words or take a detour. The Mac keeps tracking exact words while it checks the meaning of recent speech against nearby lines. Two matching predictions on fresh speech can return you to the next idea. For a larger jump, say a distinctive phrase from that line. If the reader holds, repeat the opening words or use the Mac controls. A match never skips a cue, releases a marked pause or changes recording.
+
+For a rehearsal, start the reader and wait for **Ready to follow paraphrases** before pressing **Play**. Regular tracking continues while the selected model loads or if it becomes unavailable. Pause to switch models. **End Prompter** releases the local model. A model can miss a return or choose the wrong line, especially in repetitive scripts. Rehearse with your own microphone before a take.
+
+### Gemma files
+
+The app checks for the exact 4-bit model on this Mac. **Found on this Mac** means it can use a shared file in place. Hover over the label for its location. It checks the configured shared folder, `~/Models` and known llama.cpp, LM Studio, Hugging Face and Ollama cache paths. Only the pinned Google GGUF files with matching size and SHA-256 digest can load. Other formats and quantizations need a separate download.
+
+If needed, choose **Download** to get the selected weights from Google on Hugging Face. You can cancel and retry. The app stores verified downloads in `~/Library/Application Support/FX3 Director/Models`. **Delete** removes only the selected app-managed copy. Shared files remain untouched. The app uses one model at a time. Speech, recent transcripts and script excerpts stay on this Mac during matching. No assistant account or MCP connection is required.
+
+### Optional Gemma build
+
+The regular build supports the existing speech engines and Apple Intelligence where available. For Gemma on Apple silicon with macOS 27 or later, use `WITH_GEMMA=1 zsh build.sh` with the reviewed local Homebrew packages in `/opt/homebrew/opt`. The packager checks llama.cpp 1.2.0 (build 13368), ggml 1.3.0, libomp 23.1.8 and openssl@4 4.1.1. It bundles and signs the helper, libraries, Metal plugins and notices. Model weights stay outside the app. Set `STUDIO_GEMMA_MODELS` at build time to add an absolute shared directory for a local installation. Omit personal directory settings from distributed builds.
+
 ## Markers and manual controls
 
 In **My script**, put each optional marker on its own line. Director shots display dialogue literally.
