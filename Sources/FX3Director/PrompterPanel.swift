@@ -18,18 +18,12 @@ struct PrompterPanel: View {
     @ObservedObject var director: Director
     @Binding var showShotLines: Bool
     let hasPreview: Bool
-    let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var dialog = PrompterDialog()
     @FocusState private var editing: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Prompter").font(.title2.bold())
-                Spacer()
-                Button("Studio") { close() }.help("Return to the studio inspector")
-            }.padding(.horizontal, 16).frame(height: 56)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {

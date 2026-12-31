@@ -95,6 +95,27 @@ import Testing
     #expect(ui.ask == "unsent" && ui.portrait)
 }
 
+@Test @MainActor func prompterReturnsToTheLastSettingsTab() throws {
+    let suite = "WorkspaceTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let ui = UIState(defaults: defaults)
+    ui.show(.lights)
+    ui.togglePrompter()
+    #expect(ui.isShowingPrompter)
+    #expect(UIState(defaults: defaults).section == .lights)
+    ui.inspector = false
+    ui.togglePrompter()
+    #expect(ui.isShowingPrompter)
+    ui.togglePrompter()
+    #expect(ui.inspector && ui.section == .lights)
+    ui.show(.prompter)
+    ui.show(.director)
+    ui.togglePrompter()
+    ui.togglePrompter()
+    #expect(ui.section == .director)
+}
+
 @Test @MainActor func workspaceReopensWithDisplayChoicesButNoPrivateDrafts() throws {
     let suite = "WorkspaceTests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))

@@ -24,7 +24,7 @@ import Testing
         func preview() -> Shot? { ui.previewShot(d, reader: reader, hasHDMI: true) }
         #expect(ui.previewShot(d, reader: reader, hasHDMI: false) == nil)
         #expect(preview()?.line == "Welcome back" && reader.draft.isEmpty)
-        ui.showingPrompter = true
+        ui.show(.prompter)
         reader.choose(.window)
         reader.draft = "A separate rehearsal"
         #expect(preview()?.line == "Welcome back")

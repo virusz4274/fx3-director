@@ -5,6 +5,8 @@ struct StudioInspector: View {
     @ObservedObject var camera: Camera
     @ObservedObject var obs: OBS
     @ObservedObject var ui: UIState
+    let prompter: PrompterSession
+    let hasPreview: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -17,38 +19,40 @@ struct StudioInspector: View {
             }
             .labelsHidden().pickerStyle(.segmented).controlSize(.large)
             .padding(.horizontal, 16).padding(.vertical, 14)
-            ScrollViewReader { scroll in
-                ScrollView {
-                    content
-                }.id(ui.section)
-                .onChange(of: ui.notesRequest) {
-                    scroll.scrollTo("notes", anchor: .top)
+            switch ui.section {
+            case .studio:
+                settingsPane { studio }
+            case .lights:
+                settingsPane {
+                    if camera.demo && !d.lighting.demo {
+                        Text("Leave the camera demo to manage saved lights.").font(.callout)
+                    }
+                    StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil,
+                                    address: $ui.wledAddress)
+                        .disabled(camera.demo && !d.lighting.demo)
                 }
+            case .director:
+                settingsPane { DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui) }
+            case .output:
+                settingsPane { output }
+            case .prompter:
+                PrompterPanel(session: prompter, director: d, showShotLines: $ui.prompter, hasPreview: hasPreview)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency || contrast == .increased ? 1 : 0.78))
     }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            switch ui.section {
-            case .studio:
-                studio
-            case .lights:
-                if camera.demo && !d.lighting.demo {
-                    Text("Leave the camera demo to manage saved lights.").font(.callout)
-                }
-                StudioLightsRow(lighting: d.lighting, locked: d.editsLocked || d.busy != nil,
-                                address: $ui.wledAddress)
-                    .disabled(camera.demo && !d.lighting.demo)
-            case .director:
-                DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui)
-            case .output:
-                output
+    private func settingsPane<Content: View>(@ViewBuilder content: @escaping () -> Content) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
+            }
+            .onChange(of: ui.notesRequest) {
+                scroll.scrollTo("notes", anchor: .top)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
     }
 
     @ViewBuilder private var studio: some View {

@@ -170,7 +170,7 @@ struct DirectorApp: App {
 }
 
 enum InspectorSection: String, CaseIterable, Identifiable {
-    case studio = "Studio", lights = "Lights", director = "Director", output = "Output"
+    case studio = "Studio", lights = "Lights", director = "Director", output = "Output", prompter = "Prompter"
     var id: Self { self }
 }
 
@@ -182,6 +182,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
     private let defaults: UserDefaults?
     private var writable: UserDefaults?
+    private var previousSettingsSection = InspectorSection.studio
     @Published var guides = true { didSet { writable?.set(guides, forKey: Key.guides) } }
     @Published var portrait = false { didSet { writable?.set(portrait, forKey: Key.portrait) } }
     @Published var prompter = true { didSet { writable?.set(prompter, forKey: Key.prompter) } }
@@ -194,14 +195,22 @@ enum InspectorSection: String, CaseIterable, Identifiable {
         libraryAction = action
         showLibrary = true
     }
-    @Published var showingPrompter = false
     @Published var showAssistants = false
     @Published var colourReplacement: CameraSource?
     @Published var replacingScript: Script?
     @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
-    @Published var section = InspectorSection.studio { didSet { writable?.set(section.rawValue, forKey: Key.section) } }
+    @Published var section = InspectorSection.studio {
+        didSet {
+            if section == .prompter {
+                if oldValue != .prompter { previousSettingsSection = oldValue }
+            } else {
+                writable?.set(section.rawValue, forKey: Key.section)
+            }
+        }
+    }
     @Published var notesRequest = 0
     @Published var dismissedNote: UUID?
+    var isShowingPrompter: Bool { inspector && section == .prompter }
 
     init(defaults: UserDefaults? = nil, offline: Bool = StudioStorage.offline,
          demo: Bool = CommandLine.arguments.contains("--demo")) {
@@ -220,14 +229,18 @@ enum InspectorSection: String, CaseIterable, Identifiable {
         portrait = defaults.object(forKey: Key.portrait) as? Bool ?? false
         prompter = defaults.object(forKey: Key.prompter) as? Bool ?? true
         inspector = defaults.object(forKey: Key.inspector) as? Bool ?? true
-        section = defaults.string(forKey: Key.section).flatMap(InspectorSection.init(rawValue:)) ?? .studio
+        let saved = defaults.string(forKey: Key.section).flatMap(InspectorSection.init(rawValue:)) ?? .studio
+        section = saved == .prompter ? .studio : saved
         writable = defaults
     }
 
     func show(_ section: InspectorSection) {
-        showingPrompter = false
         self.section = section
         inspector = true
+    }
+
+    func togglePrompter() {
+        show(isShowingPrompter ? previousSettingsSection : .prompter)
     }
 }
 
@@ -310,14 +323,9 @@ struct RootView: View {
                 }
             }
         .inspector(isPresented: $ui.inspector) {
-            Group {
-                if ui.showingPrompter {
-                    PrompterPanel(session: prompter, director: director, showShotLines: $ui.prompter,
-                                  hasPreview: camera.isReady || hdmi.activeID != nil) { ui.showingPrompter = false }
-                } else {
-                    StudioInspector(d: director, camera: camera, obs: obs, ui: ui)
-                }
-            }.inspectorColumnWidth(min: 340, ideal: 368, max: 400)
+            StudioInspector(d: director, camera: camera, obs: obs, ui: ui, prompter: prompter,
+                            hasPreview: camera.isReady || hdmi.activeID != nil)
+                .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) { cameraMenu }
@@ -333,17 +341,12 @@ struct RootView: View {
                         .labelStyle(.titleAndIcon)
                 }.help("Framing guides only change the monitor")
                 Button {
-                    ui.showingPrompter = true
-                    ui.inspector = true
+                    ui.togglePrompter()
                 } label: {
-                    if prompter.active, let problem = prompter.problem {
-                        Label("Prompter", systemImage: "exclamationmark.triangle")
-                            .labelStyle(.titleAndIcon).help(problem).accessibilityHint(problem)
-                    } else {
-                        Label("Prompter", systemImage: prompter.active ? "text.viewfinder" : "text.alignleft")
-                            .labelStyle(.titleAndIcon)
-                            .help(prompter.active ? "Show prompter controls" : "Show shot lines or read a separate script")
-                    }
+                    Label(ui.isShowingPrompter ? "Close Prompter" : "Prompter", systemImage: prompterIcon)
+                        .labelStyle(.titleAndIcon)
+                        .help(prompterHelp)
+                        .accessibilityHint(prompterHelp)
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
@@ -368,6 +371,17 @@ struct RootView: View {
         .sheet(isPresented: $ui.showAssistants) {
             MCPPanel(workspace: assistants, library: director.sceneLibrary)
         }
+    }
+
+    private var prompterIcon: String {
+        if prompter.active && prompter.problem != nil { return "exclamationmark.triangle" }
+        return prompter.active ? "text.viewfinder" : "text.alignleft"
+    }
+
+    private var prompterHelp: String {
+        if ui.isShowingPrompter { return "Return to the previous settings tab" }
+        if prompter.active { return prompter.problem ?? "Show prompter controls" }
+        return "Show shot lines or read a separate script"
     }
 
     private var cameraMenu: some View {
