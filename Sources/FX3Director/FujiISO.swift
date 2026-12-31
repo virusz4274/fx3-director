@@ -58,7 +58,7 @@ import Foundation
         try await settings().choices.map(Self.label)
     }
 
-    func set(_ requested: String, expecting expected: String) async throws -> String {
+    func set(_ requested: String, expecting expected: String, onSend: CameraWriteCheck? = nil) async throws -> String {
         try Task.checkCancellation()
         try await FujiCamera.checkStandby(usb)
         let (value, choices) = try await settings()
@@ -73,6 +73,7 @@ import Foundation
         let bytes = withUnsafeBytes(of: target.littleEndian) { Data($0) }
         // An error can arrive after the camera accepted the command. Send it
         // exactly once, then use only fresh reads to decide what happened.
+        try onSend?()
         _ = try? await usb.send(0x1016, [Self.property], out: bytes)
         for _ in 0..<5 {
             try await Task.sleep(for: settleDelay)

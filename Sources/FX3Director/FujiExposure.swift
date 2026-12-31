@@ -114,7 +114,7 @@ import Foundation
         try await menu(property(id), expecting: current).map(\.label)
     }
 
-    func set(_ field: CameraReadout, to requested: String) async throws -> String {
+    func set(_ field: CameraReadout, to requested: String, onSend: CameraWriteCheck? = nil) async throws -> String {
         try Task.checkCancellation()
         let key = try property(field.id)
         guard field.choices.contains(requested) else { throw TetherError("Choose a listed value.") }
@@ -126,6 +126,7 @@ import Foundation
         if target.label == field.value { return field.value }
         try Task.checkCancellation()
         // A lost acknowledgement can still mean the change took effect. Retry reads only.
+        try onSend?()
         _ = try? await usb.send(0x1016, [UInt32(key.rawValue)], out: target.bytes)
         for _ in 0..<5 {
             try await Task.sleep(for: settleDelay)

@@ -304,7 +304,8 @@ struct CameraError: LocalizedError {
         if recording { if recordingSince == nil { recordingSince = Date() } } else { recordingSince = nil }
     }
 
-    private func send(_ op: UInt16, _ params: [UInt32], out: Data? = nil) async throws -> Data {
+    private func send(_ op: UInt16, _ params: [UInt32], out: Data? = nil,
+                      onSend: CameraWriteCheck? = nil) async throws -> Data {
         try Task.checkCancellation()
         let ticket = session
         // A main actor can re-enter across await. Never interleave a poll with a
@@ -318,6 +319,7 @@ struct CameraError: LocalizedError {
         try checkSession(ticket)
         guard enabled, !timedOut, let device else { throw CameraError("The camera is not connected.") }
         if op == Op.setProp, recording || recordingUnknown { throw CameraError("Check recording on the camera.") }
+        try onSend?()
         tid &+= 1
         let cmd = PTP.command(op, params, tid: tid)
         let result: Data = try await withCheckedThrowingContinuation { c in
@@ -348,12 +350,13 @@ struct CameraError: LocalizedError {
     // MARK: Control
 
     /// Changes one setting and waits for the camera to report it back. Returns the value it really took.
-    func set(_ s: Setting, to wanted: String, exact: Bool = false) async throws -> String {
+    func set(_ s: Setting, to wanted: String, exact: Bool = false,
+             onSend: CameraWriteCheck? = nil) async throws -> String {
         let ticket = session
         if recording || recordingUnknown { throw CameraError("Check recording before changing settings.") }
         if s == .kelvin, value(.wb) != "Kelvin" {
             guard !exact else { throw CameraError("Choose Kelvin white balance before temperature.") }
-            _ = try await set(.wb, to: "Kelvin")
+            _ = try await set(.wb, to: "Kelvin", onSend: onSend)
         }
         if s == .kelvin { // The kelvin control unlocks a moment after white balance switches.
             for _ in 0..<10 where props[s.code]?.writable != true {
@@ -368,11 +371,12 @@ struct CameraError: LocalizedError {
         if v == p.current { return s.label(v) }
         guard p.writable else { throw CameraError("\(s.title) is locked by the camera's current mode or lens.") }
         if demo {
+            try onSend?()
             props[s.code]?.current = v
             if s == .wb { props[Setting.kelvin.code]?.writable = s.label(v) == "Kelvin" }
             return s.label(v)
         }
-        _ = try await send(Op.setProp, [UInt32(s.code)], out: p.encode(v))
+        _ = try await send(Op.setProp, [UInt32(s.code)], out: p.encode(v), onSend: onSend)
         for _ in 0..<14 {
             try await Task.sleep(for: .milliseconds(150))
             try checkSession(ticket)

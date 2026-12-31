@@ -79,10 +79,17 @@ extension Director {
     }
 
     func execute(_ values: [String: String], plan: LightPlan?, grade: Grade, adjust: Adjust,
-                 includesGrade: Bool = true, tracking: SceneRecovery? = nil, automated: Bool = false) async throws {
+                 includesGrade: Bool = true, tracking: SceneRecovery? = nil, automated: Bool = false,
+                 onCameraSend: (@MainActor (String) throws -> Void)? = nil,
+                 lightPermission: @escaping @MainActor () -> Bool = { true },
+                 separateLightRestore: Bool = false) async throws {
         let session = camera.sessionID
         let source = camera.source.id
         let profile = lighting.activeProfile.id
+        func dispatchCheck(_ field: String) -> CameraWriteCheck? {
+            guard let onCameraSend else { return nil }
+            return { try onCameraSend(field) }
+        }
         func check() throws {
             try Task.checkCancellation()
             if !values.isEmpty {
@@ -121,7 +128,7 @@ extension Director {
             guard let value = ordered[key.rawValue], camera.value(key) != value else { continue }
             try check()
             let before = camera.value(key)
-            let result = try await camera.setExact(key, to: value, beforeWrite: check)
+            let result = try await camera.setExact(key, to: value, onSend: dispatchCheck(key.rawValue), beforeWrite: check)
             tracking?.confirmedCamera[key.rawValue] = result
             say(.change, "\(key.title) \(before) → \(result)")
         }
@@ -129,14 +136,15 @@ extension Director {
             try check()
             guard let field = camera.row("compensation"), field.choices.contains(target) else { throw CameraCommandError.stale }
             if field.value != target {
-                let result = try await camera.set(field, to: target)
+                let result = try await camera.set(field, to: target, onSend: dispatchCheck("compensation"))
                 tracking?.confirmedCamera["compensation"] = result
                 say(.change, "Compensation \(field.value) → \(result)")
             }
         }
         try check()
         if let plan {
-            let report = await lighting.apply(plan, rememberLights: tracking == nil)
+            let report = await lighting.apply(plan, rememberLights: tracking == nil || separateLightRestore,
+                                              permitted: lightPermission)
             tracking?.lights = report
             for message in report.messages { say(.change, message) }
             try report.requireSuccess()

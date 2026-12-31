@@ -176,20 +176,24 @@ extension TetherModel {
     }
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {
+        try await set(field, to: requested, onSend: nil)
+    }
+
+    func set(_ field: CameraReadout, to requested: String, onSend: CameraWriteCheck?) async throws -> String {
         guard preview?.active != true, let body, body.canWrite, field.choices.contains(requested) else {
             throw TetherError("That setting is read-only.")
         }
         if field.id == "focus" || field.id == "filmSimulation" {
             return try await FujiStatus(usb: usb, properties: body.properties, canWrite: body.canWrite)
-                .set(field, to: requested)
+                .set(field, to: requested, onSend: onSend)
         }
         guard let key = FujiField.allCases.first(where: { String(describing: $0) == field.id }),
               body.properties.contains(key.rawValue),
               key != .kelvin || body.properties.contains(FujiField.whiteBalance.rawValue) else {
             throw TetherError("The camera did not advertise that property.")
         }
-        if key == .iso { return try await FujiISO(usb: usb).set(requested, expecting: field.value) }
-        return try await FujiExposure(usb: usb).set(field, to: requested)
+        if key == .iso { return try await FujiISO(usb: usb).set(requested, expecting: field.value, onSend: onSend) }
+        return try await FujiExposure(usb: usb).set(field, to: requested, onSend: onSend)
     }
 
     func close() async throws {

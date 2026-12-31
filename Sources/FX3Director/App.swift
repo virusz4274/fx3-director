@@ -5,6 +5,7 @@ import AVFoundation
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
     let prompter: PrompterSession
+    let assistants: MCPWorkspace
     init() {
         let offline = StudioStorage.offline
         camera = Camera(frames: frames, simulatedOnly: offline,
@@ -12,12 +13,17 @@ import AVFoundation
         hdmi = HDMI(camera: camera)
         director = Director(camera: camera, frames: frames, amaran: amaran)
         prompter = PrompterSession(director: director, directory: offline ? nil : StudioStorage.directory)
+        assistants = MCPWorkspace(director: director, reader: prompter, preferences: .standard)
     }
 }
 
 @main struct Main {
     @MainActor static func main() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        if CommandLine.arguments.contains("--mcptest") {
+            Task { exit(await Tests.mcp() ? 0 : 1) }
+            RunLoop.main.run()
+        }
         if CommandLine.arguments.contains("--selftest") {
             let a = Tests.offline()
             Task {
@@ -118,9 +124,11 @@ struct DirectorApp: App {
         Window("FX3 Director", id: "main") {
             RootView(camera: store.camera, director: store.director, hdmi: store.hdmi, obs: store.director.obs)
                 .environmentObject(store.prompter)
+                .environmentObject(store.assistants)
                 .frame(minWidth: 960, minHeight: 610)
                 .onAppear {
                     NSApp.setActivationPolicy(.regular); NSApp.activate()
+                    store.assistants.openWindow()
                     guard tether.camera == nil else { return }
                     tether.camera = store.camera
                     let demo = StudioStorage.offline
@@ -140,11 +148,13 @@ struct DirectorApp: App {
                     if !fuji || demo { Tests.snapshotIfAsked() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    store.assistants.stop()
                     store.prompter.end(resumeDirector: false)
                     store.director.lighting.shutdown()
                     store.director.listening = false
                 }
                 .onDisappear {
+                    store.assistants.stop()
                     store.prompter.end(resumeDirector: false)
                     if store.camera.usesTether && !store.camera.demo && store.director.busy == nil { store.camera.disconnect() }
                 }
@@ -185,6 +195,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
         showLibrary = true
     }
     @Published var showingPrompter = false
+    @Published var showAssistants = false
     @Published var colourReplacement: CameraSource?
     @Published var replacingScript: Script?
     @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
@@ -233,11 +244,14 @@ struct StudioCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
                     .disabled(workspace == nil)
             }
+            Button("External assistants (MCP)…") { workspace?.showAssistants = true }
+                .disabled(workspace == nil)
         }
     }
 }
 
 struct RootView: View {
+    @EnvironmentObject private var assistants: MCPWorkspace
     @EnvironmentObject private var prompter: PrompterSession
     @StateObject private var reader = PrompterWindow()
     @ObservedObject var camera: Camera
@@ -254,7 +268,7 @@ struct RootView: View {
                 ExposureStrip(camera: camera, director: director, obs: obs, ui: ui)
                 Divider()
             }
-            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary && !camera.showPhoneConnection) {
+            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary && !camera.showPhoneConnection && !ui.showAssistants) {
                 ui.show(.output)
             }
         }
@@ -268,7 +282,17 @@ struct RootView: View {
         .onChange(of: camera.demo, initial: true) {
             ui.setDemo(camera.demo)
             prompter.setDemo(camera.demo)
+            if !assistants.modeAllowed { assistants.stop() }
+            else { assistants.openWindow() }
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            assistants.revokeAll()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            assistants.revokeAll()
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked"))
+            .receive(on: RunLoop.main)) { _ in assistants.revokeAll() }
         .onChange(of: director.shot) { prompter.syncShot() }
         .onChange(of: director.shotScrollStart) { prompter.syncShot() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
@@ -332,6 +356,9 @@ struct RootView: View {
         .sheet(isPresented: $ui.showLibrary) {
             StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting,
                               camera: camera, obs: obs, action: ui.libraryAction)
+        }
+        .sheet(isPresented: $ui.showAssistants) {
+            MCPPanel(workspace: assistants, library: director.sceneLibrary)
         }
     }
 

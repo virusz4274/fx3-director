@@ -2,6 +2,10 @@ import Foundation
 import CoreGraphics
 import StudioCore
 
+/// A queued edit can lose its approval during preview shutdown or descriptor reads.
+/// Keep this check with the request until the driver sends its first mutating command.
+typealias CameraWriteCheck = @MainActor () throws -> Void
+
 /// A driver supplies only settings available in the current camera mode.
 struct CameraReadout: Identifiable, Equatable {
     let id: String
@@ -44,6 +48,7 @@ extension CameraMovieObserver {
     func open() async throws
     func readings() async throws -> [CameraReadout]
     func set(_ field: CameraReadout, to requested: String) async throws -> String
+    func set(_ field: CameraReadout, to requested: String, onSend: CameraWriteCheck?) async throws -> String
     func close() async throws
 }
 
@@ -56,6 +61,12 @@ extension TetherCamera {
 
     func set(_ field: CameraReadout, to requested: String) async throws -> String {
         throw TetherError("This setting is read-only.")
+    }
+
+    // Drivers that wait for further preflight reads must override this overload.
+    func set(_ field: CameraReadout, to requested: String, onSend: CameraWriteCheck?) async throws -> String {
+        try onSend?()
+        return try await set(field, to: requested)
     }
 }
 

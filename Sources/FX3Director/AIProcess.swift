@@ -70,7 +70,7 @@ enum AIRuntime {
         return version.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func run<T: Sendable>(_ binary: URL, _ arguments: [String], seconds: Int,
+    static func run<T: Sendable>(_ binary: URL, _ arguments: [String], seconds: Int, mergeDiagnostics: Bool = false,
                                  _ work: @escaping @Sendable (AIPipe) throws -> T) async throws -> T {
         let cancellation = AICancellation()
         return try await withTaskCancellationHandler {
@@ -78,7 +78,8 @@ enum AIRuntime {
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         let value: T = try {
-                            let pipe = try AIPipe(binary, arguments, seconds: seconds, cancellation: cancellation)
+                            let pipe = try AIPipe(binary, arguments, seconds: seconds, cancellation: cancellation,
+                                                  mergeDiagnostics: mergeDiagnostics)
                             defer { pipe.close() }
                             let result = try work(pipe)
                             try pipe.check()
@@ -115,7 +116,8 @@ final class AIPipe: AIStream {
     private var reader: Int32 { output.fileHandleForReading.fileDescriptor }
     private var writer: Int32 { input.fileHandleForWriting.fileDescriptor }
 
-    fileprivate init(_ binary: URL, _ arguments: [String], seconds: Int, cancellation: AICancellation) throws {
+    fileprivate init(_ binary: URL, _ arguments: [String], seconds: Int, cancellation: AICancellation,
+                     mergeDiagnostics: Bool) throws {
         self.cancellation = cancellation
         deadline = .now + .seconds(seconds)
         try check()
@@ -132,7 +134,8 @@ final class AIPipe: AIStream {
         process.environment = env
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        if mergeDiagnostics { process.standardError = output }
+        else { process.standardError = FileHandle.nullDevice }
         do {
             guard fcntl(writer, F_SETNOSIGPIPE, 1) != -1,
                   fcntl(writer, F_SETFL, O_NONBLOCK) != -1, fcntl(reader, F_SETFL, O_NONBLOCK) != -1
@@ -215,6 +218,12 @@ final class AIPipe: AIStream {
         endInput()
         while try fill() {}
         return pending
+    }
+
+    func readExit() throws -> (Int32, Data) {
+        let bytes = try readAll()
+        while process.isRunning { try check(); usleep(5_000) }
+        return (process.terminationStatus, bytes)
     }
 
     func endInput() {

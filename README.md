@@ -44,6 +44,8 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 
 **For optional AI direction, scripts and review**, choose [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference) with your own account. Provider usage limits and charges may apply. See [AI setup and testing limits](docs/AI.md), including the optional Claude model catalogue bridge. Manual controls, saved looks, colour correction and recording work locally.
 
+**To use the studio from an existing chat**, open **Studio → External assistants (MCP)**. [Connect Codex, Claude Code or another local MCP client](docs/MCP.md) to check readings, share one preview or review proposed changes on the Mac. External access starts off and works independently of in-app direction.
+
 ## Install
 
 Download or clone this version of the project. Build and open the app from its root folder.

@@ -140,6 +140,11 @@ import StudioCore
         pendingScenes == 0 && !connecting && !ledlyd.lamps.contains { $0.phase == .updating }
     }
 
+    var manualEditInProgress: Bool {
+        !active.isEmpty || connecting || reconnectingSavedLights ||
+        ledlyd.lamps.contains { $0.phase == .updating && $0.sceneAllowed == nil }
+    }
+
     func changeProfile(_ change: EquipmentChange) throws {
         guard canEditProfiles else { throw LightingError(profileFreshnessProblem ?? "Equipment profiles are locked.") }
         var next = equipment
@@ -282,10 +287,11 @@ import StudioCore
         return owners.count == 1 ? owners[0] : nil
     }
 
-    func apply(_ plan: LightPlan, rememberLights: Bool = true) async -> LightReport {
+    func apply(_ plan: LightPlan, rememberLights: Bool = true,
+               permitted: @escaping @MainActor () -> Bool = { true }) async -> LightReport {
         pendingScenes += 1
         defer { pendingScenes -= 1 }
-        let result = await plan.apply(current: { self.aiBaseline }, locked: { self.isLocked() || self.closed },
+        let result = await plan.apply(current: { self.aiBaseline }, locked: { self.isLocked() || self.closed || !permitted() },
                                       sessionFor: session)
         // Named scenes own a combined camera, lighting and look recovery.
         if !result.isUnchanged { previousScene = rememberLights ? result : nil }

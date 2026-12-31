@@ -1,5 +1,7 @@
 # AI providers
 
+To let an existing chat ask the running Mac app for studio readings or propose changes, use [External assistants (MCP)](MCP.md). This page covers requests started inside Director.
+
 AI starts **off**. Preview, manual camera and light controls, saved looks and timed takes work locally. Choose a provider only when you want help with a script, a look, live direction, take review or lighting advice.
 
 ## Choose a model

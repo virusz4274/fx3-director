@@ -117,7 +117,7 @@ import StudioCore
             return try await task.value
         }
     }
-    private enum Request { case setting(CameraReadout, String), start(StartRequest), stop }
+    private enum Request { case setting(CameraReadout, String, CameraWriteCheck?), start(StartRequest), stop }
     private var pending: Request?
     private var result: CheckedContinuation<Void, Error>?
 
@@ -139,11 +139,11 @@ import StudioCore
         if !wanted { frames.clear() }
     }
 
-    func set(_ field: CameraReadout, to target: String) async throws -> String {
+    func set(_ field: CameraReadout, to target: String, onSend: CameraWriteCheck? = nil) async throws -> String {
         guard !recordingUnknown, recordingSince == nil, values.contains(field), field.choices.contains(target) else {
             throw TetherError("The camera changed or locked this setting.")
         }
-        try await submit(.setting(field, target))
+        try await submit(.setting(field, target, onSend))
         return target
     }
 
@@ -221,9 +221,9 @@ import StudioCore
         guard !recordingUnknown, camera.preview?.active != true || !pausePreview(for: request, model: model)
         else { throw TetherError("Check recording and stop USB preview first.") }
         switch request {
-        case .setting(let field, let target):
+        case .setting(let field, let target, let onSend):
             guard recordingSince == nil, values.contains(field) else { throw TetherError("Check the current setting.") }
-            let observed = try await camera.set(field, to: target)
+            let observed = try await camera.set(field, to: target, onSend: onSend)
             values = try await camera.readings()
             guard observed == target, values.contains(where: { $0.id == field.id && $0.value == target }) else {
                 throw TetherError("The camera did not confirm the new setting.")

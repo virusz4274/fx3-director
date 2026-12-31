@@ -2,7 +2,7 @@ import Foundation
 import StudioCore
 
 enum StudioStorage {
-    static let offline = CommandLine.arguments.contains { ["--demo", "--selftest", "--directortest", "--shottest", "--snapshot"].contains($0) }
+    static let offline = CommandLine.arguments.contains { ["--demo", "--mcptest", "--selftest", "--directortest", "--shottest", "--snapshot"].contains($0) }
     static let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("FX3 Director", isDirectory: true)
 

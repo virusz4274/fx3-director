@@ -56,6 +56,7 @@ struct StudioInspector: View {
             Text("Studio").font(.title2.bold()).frame(minHeight: 24)
             StudioProfile(lighting: d.lighting, library: d.sceneLibrary, ui: ui)
                 .disabled(d.libraryLocked)
+            MCPIndicator { ui.showAssistants = true }
         }
         Divider()
         VStack(alignment: .leading, spacing: 6) {

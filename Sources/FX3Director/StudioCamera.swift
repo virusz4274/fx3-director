@@ -136,6 +136,10 @@ import StudioCore
     func options(_ setting: Setting) -> [String] { field(setting)?.choices ?? [] }
 
     @discardableResult func apply(_ edit: CameraEdit) async throws -> CameraOption {
+        try await apply(edit, onSend: nil)
+    }
+
+    private func apply(_ edit: CameraEdit, onSend: CameraWriteCheck?) async throws -> CameraOption {
         try Task.checkCancellation()
         try cameraSnapshot.validate(edit)
         guard let field = driver.controlRows.first(where: { $0.key == edit.key }) else {
@@ -144,7 +148,7 @@ import StudioCore
         let active = sessionID
         writing = true
         defer { writing = false }
-        let observed = try await driver.write(field, to: edit.target.token)
+        let observed = try await driver.write(field, to: edit.target.token, onSend: onSend)
         guard active == sessionID, isReady else { throw CameraCommandError.stale }
         guard observed == edit.target.token,
               driver.controlRows.first(where: { $0.key == edit.key })?.value == observed
@@ -152,13 +156,13 @@ import StudioCore
         return edit.target
     }
 
-    func set(_ field: CameraReadout, to target: String) async throws -> String {
+    func set(_ field: CameraReadout, to target: String, onSend: CameraWriteCheck? = nil) async throws -> String {
         guard !controlsLocked, isReady, settings.contains(field), field.choices.contains(target),
               let option = field.option(target) else {
             throw CameraError("The setting changed or is unavailable. Choose again.")
         }
         let edit = try cameraSnapshot.request(key: field.key, value: option.value)
-        return try await apply(edit).token
+        return try await apply(edit, onSend: onSend).token
     }
 
     func exactTarget(_ setting: Setting, value: String) -> String? {
@@ -171,6 +175,7 @@ import StudioCore
     }
 
     @discardableResult func setExact(_ setting: Setting, to wanted: String,
+                                     onSend: CameraWriteCheck? = nil,
                                      beforeWrite: @MainActor () throws -> Void = {}) async throws -> String {
         if !usesTether, setting == .kelvin, value(.wb) == "Kelvin" {
             // On the FX3 the white-balance change can be visible one property
@@ -188,7 +193,7 @@ import StudioCore
         if target == current.value { return target }
         // The active profile or AI permission could change during the descriptor wait.
         try beforeWrite()
-        return try await set(current, to: target)
+        return try await set(current, to: target, onSend: onSend)
     }
 
     /// Compatibility for original Sony recipes that specify temperature without

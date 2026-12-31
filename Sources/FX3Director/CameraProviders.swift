@@ -126,7 +126,7 @@ extension CameraReadout {
     var battery: Int? { get }
     var minutesLeft: Int? { get }
     func requestPreview(_ wanted: Bool)
-    func write(_ field: CameraReadout, to target: String) async throws -> String
+    func write(_ field: CameraReadout, to target: String, onSend: CameraWriteCheck?) async throws -> String
     func beginTake() async throws
     func endTake() async throws
     func disconnect()
@@ -144,9 +144,9 @@ extension SonyCamera: StudioCameraAdapter {
         }
     }
     func requestPreview(_ wanted: Bool) { wantsLiveView = wanted }
-    func write(_ field: CameraReadout, to target: String) async throws -> String {
+    func write(_ field: CameraReadout, to target: String, onSend: CameraWriteCheck?) async throws -> String {
         guard let key = Setting(rawValue: field.id) else { throw CameraCommandError.unsupportedChoice }
-        return try await set(key, to: target, exact: true)
+        return try await set(key, to: target, exact: true, onSend: onSend)
     }
     func beginTake() async throws { try await startRecording() }
     func endTake() async throws { try await stopRecording() }
@@ -175,8 +175,8 @@ extension TetherController: StudioCameraAdapter {
               (0...59).contains(parts[2]) else { return nil }
         return parts[0] * 60 + parts[1]
     }
-    func write(_ field: CameraReadout, to target: String) async throws -> String {
-        try await set(field, to: target)
+    func write(_ field: CameraReadout, to target: String, onSend: CameraWriteCheck?) async throws -> String {
+        try await set(field, to: target, onSend: onSend)
     }
     func beginTake() async throws { try await record(true) }
     func endTake() async throws { try await record(false) }

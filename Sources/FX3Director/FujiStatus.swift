@@ -118,7 +118,7 @@ import Foundation
         return rows
     }
 
-    func set(_ field: CameraReadout, to requested: String) async throws -> String {
+    func set(_ field: CameraReadout, to requested: String, onSend: CameraWriteCheck? = nil) async throws -> String {
         guard canWrite, let setting = Field.allCases.first(where: { $0.id == field.id }),
               setting == .focus || setting == .filmSimulation, properties.contains(setting.rawValue),
               field.choices.contains(requested) else { throw TetherError("That setting is read-only.") }
@@ -134,6 +134,7 @@ import Foundation
         try Task.checkCancellation()
         let data = withUnsafeBytes(of: target.code.littleEndian) { Data($0) }
         // A missing acknowledgement is ambiguous. Read back without repeating the write.
+        try onSend?()
         _ = try? await usb.send(0x1016, [UInt32(setting.rawValue)], out: data)
         for _ in 0..<5 {
             try await Task.sleep(for: settleDelay)
