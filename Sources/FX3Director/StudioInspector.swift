@@ -13,7 +13,8 @@ struct StudioInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Inspector", selection: $ui.section) {
-                ForEach(InspectorSection.allCases) { section in
+                // Keep the tab order independent of the keyboard shortcuts in the View menu.
+                ForEach([InspectorSection.studio, .lights, .director, .prompter, .output]) { section in
                     Text(section.rawValue).tag(section)
                 }
             }

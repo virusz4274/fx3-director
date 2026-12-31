@@ -182,7 +182,7 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
     private let defaults: UserDefaults?
     private var writable: UserDefaults?
-    private var previousSettingsSection = InspectorSection.studio
+    private(set) var previousSettingsSection = InspectorSection.studio
     @Published var guides = true { didSet { writable?.set(guides, forKey: Key.guides) } }
     @Published var portrait = false { didSet { writable?.set(portrait, forKey: Key.portrait) } }
     @Published var prompter = true { didSet { writable?.set(prompter, forKey: Key.prompter) } }
@@ -343,7 +343,8 @@ struct RootView: View {
                 Button {
                     ui.togglePrompter()
                 } label: {
-                    Label(ui.isShowingPrompter ? "Close Prompter" : "Prompter", systemImage: prompterIcon)
+                    Label(ui.isShowingPrompter ? "Back to \(ui.previousSettingsSection.rawValue)" : "Prompter",
+                          systemImage: prompterIcon)
                         .labelStyle(.titleAndIcon)
                         .help(prompterHelp)
                         .accessibilityHint(prompterHelp)
@@ -379,7 +380,9 @@ struct RootView: View {
     }
 
     private var prompterHelp: String {
-        if ui.isShowingPrompter { return "Return to the previous settings tab" }
+        if ui.isShowingPrompter {
+            return prompter.active ? "Return to the previous tab and keep the reader running" : "Return to the previous tab"
+        }
         if prompter.active { return prompter.problem ?? "Show prompter controls" }
         return "Show shot lines or read a separate script"
     }

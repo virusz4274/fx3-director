@@ -60,6 +60,8 @@ private final class Client {
         try client.send("notifications/initialized", id: nil)
         try client.send("tools/list")
         let result = try client.result()
+        #expect(result["ttlMs"] == nil)
+        #expect(result["cacheScope"] == nil)
         let tools = try #require(result["tools"] as? [JSONObject])
         #expect(tools.compactMap { $0["name"] as? String } == [
             "get_studio_status", "get_camera_settings", "get_lights", "compare_scene", "get_frame_stats",
@@ -76,14 +78,16 @@ private final class Client {
     }
 }
 
-@Test func modernDiscoveryRequiresVersionAndCapabilitiesPerRequest() throws {
+@Test func modernToolRequestsRequireMetadataAfterDiscovery() throws {
     let client = Client(demo: true)
-    try client.send("server/discover", params: ["_meta": metadata])
+    try client.send("server/discover")
     let discovery = try client.result()
     let info = (discovery["_meta"] as? JSONObject)?["io.modelcontextprotocol/serverInfo"] as? JSONObject
     #expect(info?["name"] as? String == "fx3-studio-demo")
     #expect(discovery["resultType"] as? String == "complete")
     #expect((discovery["supportedVersions"] as? [String])?.first == "2026-07-28")
+    #expect(discovery["ttlMs"] as? Int == 0)
+    #expect(discovery["cacheScope"] as? String == "private")
     try client.send("tools/list")
     #expect(try client.errorCode() == -32602)
     var meta = metadata
@@ -91,7 +95,10 @@ private final class Client {
     try client.send("tools/list", params: ["_meta": meta])
     #expect(try client.errorCode() == -32022)
     try client.send("tools/list", params: ["_meta": metadata, "cursor": NSNull()])
-    #expect(try client.result()["resultType"] as? String == "complete")
+    let listing = try client.result()
+    #expect(listing["resultType"] as? String == "complete")
+    #expect(listing["ttlMs"] as? Int == 0)
+    #expect(listing["cacheScope"] as? String == "private")
     try client.send("tools/call", params: ["_meta": metadata, "name": "get_lights", "arguments": ["extra": true]])
     #expect(try client.result()["isError"] as? Bool == true)
 }

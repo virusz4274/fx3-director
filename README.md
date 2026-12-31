@@ -1,10 +1,8 @@
 # FX3 Director
 
-**An AI director for people who film themselves.**
+**A macOS studio app for people who film themselves.**
 
-It looks at your shot, adjusts your Sony FX3 or Fujifilm X-S20 and your amaran light, and tells you out loud what to fix. *"Turn on the lamp on your left." "Move your chair a little."*
-
-Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trainer who films alone and doesn't know much about cameras. Built with [Claude Code](https://claude.com/claude-code). Free and open source.
+Preview your shot, control cameras and lights, save repeatable setups, and follow a script while recording. Optional AI direction can review your preview, suggest adjustments out loud and apply changes you allow.
 
 ![FX3 Director running with its built-in demo camera](docs/screenshot.png)
 
@@ -17,7 +15,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **Directs you out loud** | Looks at the live picture, asks for one thing at a time, checks whether you did it, then moves on. |
 | **Listens to you** | Say "Director, make it warmer" or "I can't move the chair". It answers and works around it. |
 | **[Fujifilm X-S20](docs/USB-CAMERA.md)** | Preview the shot, change movie settings and start or stop recording to the camera card over USB. Requires firmware 3.30. USB preview pauses during camera recording. |
-| **[Blackmagic Camera on a phone](docs/BLACKMAGIC.md)** | Wi-Fi preview, camera readings, ISO, recording on the phone and one-click reconnect for saved phones. Experimental Mac build with a local Python environment. |
+| **[Blackmagic Camera on a phone](docs/BLACKMAGIC.md)** | Wi-Fi preview, camera readings, ISO, recording on the phone and one-click reconnect for saved phones. Requires the optional phone-enabled build. |
 | **[Experimental USB provider](docs/GPHOTO.md)** | An optional libgphoto2 helper reads recognised settings on additional cameras. No movie or write support. |
 | **Sets the FX3** | ISO, shutter, iris, white balance, picture profile and focus mode, over one USB cable. |
 | **[Lighting](docs/LIGHTS.md)** | Assign roles to amaran, LEDLYD and WLED lights. Recall mixed scenes and verify changes per light. |
@@ -27,7 +25,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 | **Colour** | 7 colour looks, correction sliders, and "match this picture" for a reference you like. |
 | **Records through OBS** | Landscape, vertical, sales call and live. Your mic and the other person are saved on separate tracks. |
 | **Writes the script** | Tell it what you're making. It plans the shots and shows your lines on a teleprompter. |
-| **[Teleprompter](docs/PROMPTER.md)** | Choose a shot and record. Its lines scroll automatically over the preview. Keep a Mac window, overlay or phone connected across shots and retakes, or paste your own script. Follow English speech or use timed scrolling. |
+| **[Teleprompter](docs/PROMPTER.md)** | Show the selected shot’s lines over the preview while you record. Keep a Mac window, overlay or phone connected across shots and retakes, or paste your own script. Follow English speech or use timed scrolling. |
 | **Reviews the take** | With permission, the selected AI provider reviews up to three stills from a directed take. An X-S20 card take with USB alone skips this step. |
 | **Cleans up skin** | Softens spots on a copy of a local video. Automatic cleanup applies to OBS video and reel files. |
 
@@ -35,7 +33,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 
 **For the base app**
 - A Mac with macOS 14 or newer
-- Apple's free developer tools (`xcode-select --install`)
+- Apple’s developer tools with a recent Swift 6 toolchain. Check with `swift --version`.
 
 **For your real setup** (each one is optional)
 - Sony FX3 or Fujifilm X-S20 (firmware 3.30) and a USB data cable
@@ -50,7 +48,7 @@ Built by [Saad (@saadsells)](https://www.instagram.com/saadsells/), a sales trai
 
 ## Install
 
-Download or clone this version of the project. Build and open the app from its root folder.
+Download or clone the [Studio-Mac app repository](https://github.com/virusz4274/fx3-director). Build and open the app from its root folder.
 
 ```bash
 zsh build.sh
@@ -66,7 +64,7 @@ For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujif
 ### Frame and record
 
 - **Monitor** in the toolbar chooses the USB or HDMI preview. Choose **Guides** for a rule-of-thirds grid or a centred 9:16 guide. Both are preview overlays.
-- **Option-Command-I** shows or hides the inspector. Choose **Studio** for camera settings, colour and quick sets, **Lights** for lamps, **Director** for scripts and voice, or **Output** for OBS and video cleanup.
+- **Option-Command-I** shows or hides the inspector. Choose **Studio** for camera settings, colour and quick sets, **Lights** for lamps, **Director** for shots, **Prompter** for the reader, or **Output** for OBS and video cleanup.
 - **Studio → Save this setup…** captures camera settings, lights and the monitor look. Check the suggested light roles and choose **Save scene**. Next time, reconnect your equipment and choose **Review last setup…**. **Scenes** opens the full library and equipment profiles. Quick sets apply immediately.
 - See [what survives a restart](docs/SETUP.md#what-survives-a-restart) for saved lights, framing, script progress and output preferences.
 
@@ -107,16 +105,17 @@ With sharing enabled, a direction request sends the selected provider a still, l
 |---|---|
 | Sony | One FX3 (ILME-FX3A) |
 | Fujifilm | X-S20 3.30, USB preview, reversible changes to ISO, shutter, aperture, white balance and Kelvin temperature, and camera timer start/stop with USB preview off |
-| Light | One amaran Ray 360c, amaran Desktop 1.3 |
+| amaran | One Ray 360c with amaran Desktop 1.3 |
+| LEDLYD | Operation confirmed on Mac with physical LEDLYD lamps. Simultaneous control, HSI and reconnect recovery still need hardware verification. |
 | Computer | One Mac with Apple silicon |
 
-Other Sony cameras and amaran lights may work, but nobody has checked. If you try one, [tell us what happened](CONTRIBUTING.md). This is version 0.1, made for one desk and now shared. Expect rough edges.
+If you try another camera or light, [share your results](CONTRIBUTING.md).
 
 ## Good to know
 
 - USB control uses model-specific commands. Test a short take before a shoot. Simultaneous HDMI monitoring and X-S20 card recording still need hardware verification.
-- It can't hear your sound or confirm perfect focus. Check both yourself.
-- The looks were made in one room, so treat them as a starting point.
+- Play back a short recording to check sound and focus.
+- Use the built-in looks as a starting point and adjust for your room.
 
 ## Help make it better
 

@@ -68,6 +68,6 @@ Restart the app, select Claude Code and refresh. The bridge calls [supportedMode
 
 ## Verification status
 
-The Codex CLI 0.167.0 metadata check on macOS verified catalogue discovery and effective tool configuration. The Swift tests use synthetic streams for both providers, including ordered images, model changes, cancellation, quota-independent errors and permission checks. Run `node --test tools/claude-catalog.test.mjs` for the optional bridge test without a real SDK or account. Demo mode uses local fixtures.
+Codex CLI 0.167.0 on macOS passed catalogue discovery and tool configuration checks. A live **Set the look** request with a generated frame adjusted a simulated camera and one permitted simulated light. The Swift tests use synthetic streams for both providers, including ordered images, model changes, cancellation, quota-independent errors and permission checks. Run `node --test tools/claude-catalog.test.mjs` for the optional bridge test without a real SDK or account. Demo mode uses local fixtures.
 
-Live inference and Claude Code discovery still require qualification with compatible installations and non-sensitive test material. CLI options and response formats can change. Use **AI off** to keep working locally when a provider fails.
+Claude Code catalogue discovery and inference with a signed-in account, along with AI adjustments on physical equipment, still need verification. CLI options and response formats can change. Use **AI off** to keep working locally when a provider fails.

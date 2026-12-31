@@ -131,6 +131,11 @@ final class MCPServer: @unchecked Sendable {
             return error(id, -32600, "Duplicate request ID")
         }
         guard let params = parameters as? JSONObject else { return error(id, -32602, "Expected object parameters") }
+        if method == "server/discover" {
+            return result(id, modern: true, ["supportedVersions": [Self.modern] + Self.legacy,
+                                             "capabilities": Self.capabilities, "instructions": guidance,
+                                             "ttlMs": 0, "cacheScope": "private"])
+        }
         let meta = params["_meta"] as? JSONObject
         let versionKey = "io.modelcontextprotocol/protocolVersion"
         let modern = meta?[versionKey] != nil
@@ -155,14 +160,16 @@ final class MCPServer: @unchecked Sendable {
             return error(id, -32602, "Initialize the client or supply MCP request metadata")
         }
         switch method {
-        case "server/discover" where modern:
-            result(id, modern: true, ["supportedVersions": [Self.modern] + Self.legacy,
-                                      "capabilities": Self.capabilities, "instructions": guidance])
         case "ping":
             result(id, modern: modern, [:])
         case "tools/list":
             guard params["cursor"] == nil || params["cursor"] is NSNull else { return error(id, -32602, "Invalid cursor") }
-            result(id, modern: modern, ["tools": MCPTools.definitions])
+            var listing: JSONObject = ["tools": MCPTools.definitions]
+            if modern {
+                listing["ttlMs"] = 0
+                listing["cacheScope"] = "private"
+            }
+            result(id, modern: modern, listing)
         case "tools/call":
             guard let name = params["name"] as? String, MCPTools.contains(name),
                   let args = (params["arguments"] ?? JSONObject()) as? JSONObject else {

@@ -1,17 +1,18 @@
 # Helping out
 
-You don't need to write code to help.
+You can help by reporting a bug, sharing equipment results or testing a change. [Issue tracker](https://github.com/virusz4274/fx3-director/issues)
 
-**Tried a camera or light that isn't on the tested list?** Open an issue with the model, your macOS version, what worked and what didn't. This is the most useful thing you can send.
+**Tried a camera or light that isn't on the tested list?** Include the model, your macOS version, what worked and what didn't.
 
-**Found a bug?** Say what you did, what you expected and what happened. Copy any orange message from the app. Please don't post pictures of clients or private rooms.
+**Found a bug?** Say what you did, what you expected and what happened. Copy any orange message from the app. Keep client and location details private.
 
 **Want to change the code?**
+
 1. Run `zsh build.sh`.
-2. Run the checks that need no camera: `"FX3 Director.app/Contents/MacOS/FX3Director" --selftest`
-3. Try it with the demo camera: `"FX3 Director.app/Contents/MacOS/FX3Director" --demo`
-4. Send a pull request that does one thing, and say how you tested it.
+2. Run `swift test` and the packaged offline checks with `"FX3 Director.app/Contents/MacOS/FX3Director" --selftest`.
+3. Try the change with `"FX3 Director.app/Contents/MacOS/FX3Director" --demo`.
+4. Describe the change and how you tested it when submitting it for review.
 
-Other checks in `Tests.swift` use a real camera, light or OBS, and some record. Read one before you run it.
+See [offline verification](docs/EXTENDING.md#offline-verification) for more local checks. Some other test flags use a real camera, light or OBS and can start recording. Review each flag before running it.
 
-**House rules:** plain words on screen, never jargon. Never change a person's original recording. Never go live or record without a clear press from the user.
+Use plain words on screen. Preserve original recordings. Going live or recording requires a clear press from the user.

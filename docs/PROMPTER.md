@@ -15,7 +15,7 @@ When you choose **Record in OBS** in the app, the lines follow that take. **Mark
 3. Press **Play** to rehearse, or start a take as usual. Each take starts at the first word. With **Follow my voice** off, the reader uses the shot duration. **Pause** and **Restart** affect the text only. A timed take still ends on its timer.
 4. Select another shot in **Director** or **Prompter**. The same reader updates when you change shots or a review moves you forward. A shot without dialogue clears the previous lines.
 
-You can switch inspector tabs while the reader runs. **Close Prompter** in the toolbar returns you to the previous settings tab.
+Open **Prompter** from the toolbar even when the inspector is hidden, or choose the **Prompter** tab in the inspector. Switch tabs while the reader runs. The toolbar shows a return action named for the tab you came from, such as **Back to Lights**.
 
 Choose **End Prompter** to stop the reader, change displays or switch scripts. The automatic preview lines return if enabled. Under **Text and layout**, change the text size, choose **Mirror for glass** for a beamsplitter or save a preset. The Mac remembers the display, layout per display, voice preference and microphone. Launching the app leaves the microphone and browser sharing off.
 
@@ -76,4 +76,4 @@ In **My script**, put each optional marker on its own line. Director shots displ
 
 Use the word arrows, slider or section buttons to find your place. In the reader window, Space toggles playback, ↑ and ↓ move by word, and ← and → move by section.
 
-Live microphone tracking, phone displays and reading through glass still need hardware checks.
+The phone reader has been checked over Wi-Fi, and a MacBook Air microphone test followed a short synthetic English sample played through its speakers. Test a normal reading session with your voice, phone and glass before a shoot.

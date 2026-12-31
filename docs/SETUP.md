@@ -141,7 +141,7 @@ To keep a look, open the ellipsis menu beside a quick set and choose **Save curr
 | --- | --- |
 | Lights | [LEDLYD and WLED](LIGHTS.md) entries return after a successful first reading. Use **Reconnect saved lights** or **Reconnect** beside a device to read current settings. amaran Desktop manages its own paired lights. |
 | Lighting and camera settings | Use **Save reading…** for an LEDLYD preset or **Save this setup…** for a [scene](SCENES.md). The active equipment profile remembers roles and AI adjustment choices. Reopening the app never sends the last slider values to hardware. |
-| Layout and colour | The inspector section and visibility, framing guides, shot preview visibility and your Day or Night Quick Set choice return. Each camera source has its own saved monitor look and colour correction. |
+| Layout and colour | The most recent settings tab and inspector visibility return, along with framing guides, shot preview visibility and your Day or Night Quick Set choice. Each camera source has its own saved monitor look and colour correction. |
 | Prompter | The preferred display, voice setting, microphone, text size and mirroring for each view, and named layouts are in `prompter.v1.json`. The draft clears on quit. Starting a reader, microphone or browser session requires a new action. |
 | Director | The generated script, selected shot, take counts and keep marks are in `script.json`. The app remembers **Speak notes** and each provider’s model, effort and sharing choices. A detected account or runtime change clears that provider’s sharing permissions. The brief, unsent prompts and on-screen conversation are temporary. Take records have their own files. |
 | Output | The selected OBS format and automatic cleanup preference return. Confirm the destination before each shoot. OBS setup, microphone listening and recording require a new action. |
@@ -156,7 +156,7 @@ Use one copy of FX3 Director at a time. If you see a warning that saved data cha
 
 ### Shortcuts
 
-- **Option-Command-I** shows or hides the inspector. **Option-Command-1** through **Option-Command-4** open **Studio**, **Lights**, **Director** and **Output**, respectively.
+- **Option-Command-I** shows or hides the inspector. **Option-Command-1** through **Option-Command-5** open **Studio**, **Lights**, **Director**, **Output** and **Prompter**, respectively.
 - **Shift-Command-S** opens **Scenes** when the controls are unlocked.
 - **Shift-Command-R** starts or stops the recording shown in the bar. Check the destination first.
 - **Shift-Command-T** starts **Timed take** or **Mark timed section** when OBS is already recording.

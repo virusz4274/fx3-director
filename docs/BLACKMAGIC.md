@@ -1,6 +1,6 @@
 # Use Blackmagic Camera on a phone
 
-This experimental Mac build lets you use a phone as the camera. It includes the Remote Camera modules from [CineRemote](https://github.com/jimmyvegas29/cineremote). You only need Blackmagic Camera on the phone. The CineRemote desktop app and OBS are optional.
+Use a phone as the camera with the [optional phone-enabled build](#build-a-phone-enabled-mac-app). It includes the Remote Camera modules from [CineRemote](https://github.com/jimmyvegas29/cineremote) and connects to Blackmagic Camera on the phone. Add OBS if you want a separate recording on the Mac.
 
 ## Connect
 
@@ -26,7 +26,7 @@ After a drop, check the phone’s recording indicator first. Keep Blackmagic Cam
 
 After successful pairing and initial readings, **Save & Connect** stores the name, address, identifiers and Remote Camera password together in app preferences on this Mac. **The password is saved in plain text.** Anyone who can read those preferences can see it. Watch for the save confirmation. If the phone supplies no usable identifier, the session works once.
 
-Phones saved by the previous build keep their names and addresses. Enter the Remote Camera password once per phone and choose **Save & Connect**. This build leaves any previous Keychain items untouched.
+If a saved phone has a name and address but no saved password, enter the Remote Camera password once and choose **Save & Connect**.
 
 ## What to expect
 
