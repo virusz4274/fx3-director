@@ -5,12 +5,16 @@ AI starts **off**. Preview, manual camera and light controls, saved looks and ti
 ## Choose a model
 
 1. Sign in using your own [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference). The app starts the selected executable directly. It does not install a runtime, prompt for secrets or copy login tokens.
-2. In **Director → AI off**, choose **Codex** or **Claude Code**. The first successful account and model check for a new provider enables **Text & preview**. Existing sharing choices stay in place. The check can use the network but sends no prompt or image. Use **Refresh models** in the same menu after an account or configuration change.
-3. Follow the provider default or choose a specific catalogue entry. The menu shows the model ID beside its label. The **Effort** menu appears when the provider offers effort levels. Leave it at **Provider default** to omit the override.
+2. In **Director**, click **AI off** or the current provider and choose **Codex** or **Claude Code**. The first successful account and model check for a new provider enables **Text & preview**. Existing sharing choices stay in place. The check can use the network but sends no prompt or image.
+3. Under **Model**, follow the provider default or choose a specific catalogue entry. Use **Refresh models** after an account or configuration change. The menu shows the model ID beside its label. The **Effort** menu appears when the provider offers effort levels. Leave it at **Provider default** to omit the override.
+
+## Voice commands and spoken notes
+
+In **Director**, click the current provider or **AI off** to find **Voice**. Enable **Listen for “Director”** for this session or change **Speak notes**. The app remembers the spoken notes preference. Voice commands pause during prompting and microphone tests. Select the input for **Follow my voice** in [Prompter](PROMPTER.md).
 
 ## Choose what to share
 
-In **Director**, find **AI sharing** below the model menu. The app saves your choices separately for each provider and verifies the provider when needed. Connecting equipment alone never captures a still for AI or sends a request.
+In **Director**, click the current provider to open **AI sharing** below the model menu. The button shows the current sharing level. A bell indicates that lighting alerts are enabled. The app saves your choices separately for each provider and verifies the provider when needed. Connecting equipment alone never captures a still for AI or sends a request.
 
 - **Off** blocks requests to this provider. You can turn sharing off while offline.
 - **Text only** lets you request a script using your brief and production context.
@@ -21,7 +25,7 @@ Two optional switches are available with **Text & preview**. Both start off and 
 - **Include a preview when writing scripts** adds a still to script requests.
 - **Alert me when lighting changes** can automatically send a still for advice, even during a take. Alerts never adjust equipment. Earlier alerts carry over only if both the lighting notification and the provider’s automatic advice permission were on.
 
-The app stores the model, effort, sharing choices and an opaque fingerprint of the reported account and runtime locally. If it detects a different account or runtime, it clears sharing for that provider. Verify the account and choose a sharing level again. Some login methods cannot distinguish between two keys, so turn sharing off before switching accounts. Choosing **AI off** in the model menu pauses requests and keeps saved choices. If another window changes the saved preferences, the app pauses sharing here. Reopen the app to load the latest choices.
+The app stores the model, effort, sharing choices and an opaque fingerprint of the reported account and runtime locally. If it detects a different account or runtime, it clears sharing for that provider. Verify the account and choose a sharing level again. Some login methods cannot distinguish between two keys, so turn sharing off before switching accounts. Choosing **AI off** in the provider picker pauses requests and keeps saved choices. If another window changes the saved preferences, the app pauses sharing here. Reopen the app to load the latest choices.
 
 A job keeps its model and effort through follow-ups and review. A removed model or unsupported effort blocks the request until you change the selection. The last response shows the requested and reported model, or **unknown** when the runtime supplies no evidence. A detected reroute discards the answer. Model lists expire after five minutes. Availability, cost and access limits depend on your provider.
 

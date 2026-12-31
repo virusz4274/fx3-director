@@ -89,7 +89,7 @@ With sharing enabled, a direction request sends the selected provider a still, l
 
 ## Your privacy
 
-- **AI starts off.** In **Director → AI off**, choose Codex or Claude Code. The first successful check for a new provider enables **Text & preview**. The check sends no prompt or image. Use [**AI sharing**](docs/AI.md#choose-what-to-share) below the model menu to limit sharing to text or turn it off for that provider. Applying a saved set stays local.
+- **AI starts off.** In **Director → AI off**, choose Codex or Claude Code. The first successful check for a new provider enables **Text & preview**. The check sends no prompt or image. Click the provider name to change [**AI sharing**](docs/AI.md#choose-what-to-share), model or voice settings. Applying a saved set stays local.
 - **Allow AI adjustments** starts on for new supported cameras and lights. To exclude a device from AI changes, turn off its switch in **Studio** for the camera or **Lights** for individual lights. Connecting equipment alone never starts AI direction.
 - **Script previews and lighting alerts are optional.** Both start off under **AI sharing**. If you turn on **Alert me when lighting changes**, a sustained change can send a still for advice at most once every ten minutes, even during recording. Alerts never change equipment settings.
 - Apple's on-device speech recognition turns voice into text on the Mac. AI requests can share that text, the brief, shot lines and rig context.

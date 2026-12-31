@@ -3,13 +3,13 @@
 Start with the app and your camera. Skip AI, lights or OBS if you only need manual USB control and camera recording.
 
 ## 1. Build and open
-Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and microphone listening off. For voice replies, open the **Director** inspector and enable **Listen for “Director”**. Allow the macOS permissions for the features you use.
+Run `zsh build.sh`, then open **FX3 Director.app**. Discovery leaves OBS and microphone listening off. For voice commands, open **Director**, click **AI off** or the current provider, then enable **Listen for “Director”**. Allow the macOS permissions for the features you use.
 
 Press **Try demo** to look around first. **Simulate take** runs the camera timer without saving a video. Use the top-left camera menu to switch models or leave the demo.
 
 ## 2. Optional AI direction
 1. Sign in to the CLI installed on your Mac. In **Director → AI off**, choose **Codex** or **Claude Code**. The first successful check for a new provider enables **Text & preview** without sending a prompt or image.
-2. Keep the provider default or pick a model and effort in the menu. Use **Refresh models** after changing accounts. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
+2. Click the provider name any time to change these settings. Under **Model**, keep the provider default or pick a model and effort. Use **Refresh models** after changing accounts. The [AI guide](AI.md) covers the optional Claude catalogue bridge and testing limits.
 3. Check **AI sharing** below the model menu. Choose **Off**, **Text only** for scripts, or **Text & preview** for visual tasks. If sharing is limited, **Enable direction** selects **Text & preview** and verifies the provider when needed.
 4. Check [**Allow AI adjustments**](AI.md#choose-what-the-director-can-adjust) in **Studio** for the camera and **Lights** for each light. New supported devices start with this switch on. Turn it off for any device you want to adjust yourself.
 

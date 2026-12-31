@@ -192,22 +192,7 @@ private struct DirectionTools: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Director").font(.title2.bold())
-                Spacer()
-                AdvisorMenu(advisor: advisor)
-            }
-            if let problem = advisor.preferencesProblem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            AdvisorAccess(advisor: advisor)
-            Toggle("Listen for “Director”", isOn: $d.listening).disabled(StudioStorage.offline || d.prompting)
-            if d.prompting {
-                Text("Voice commands are paused while the prompter is in use.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Toggle("Speak notes", isOn: $d.speak)
+            AdvisorMenu(advisor: advisor, director: d)
             HearingLine(d: d, l: d.listener, big: false)
             TextField(d.directing ? "Reply to the Director" : "Describe a look", text: $ui.ask)
                 .textFieldStyle(.roundedBorder).onSubmit { send() }
@@ -474,7 +459,13 @@ struct HearingLine: View {
     @ObservedObject var l: Listener
     let big: Bool
     var body: some View {
-        if d.listening, l.isOpen {
+        if d.listening && d.prompting {
+            Label("Voice commands paused for Prompter", systemImage: "mic.slash")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+        } else if d.listening && !l.isOpen {
+            Label("Voice input isn’t ready. Check Notes.", systemImage: "mic.slash")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+        } else if d.listening {
             let idle = big && !l.inCall ? "Or just say it: \u{201C}Done\u{201D}, \u{201C}I can't\u{201D}, or ask me anything" : l.inCall ? "Not listening while you're on a call" : d.isRecording ? "Not listening while you record" : d.directing ? "Listening. Just talk to me." : "Say \u{201C}Director\u{201D}, then what you want"
             Label(l.hearing.isEmpty ? idle : l.hearing, systemImage: l.hearing.isEmpty ? "mic" : "waveform")
                 .font(big ? .title3 : .callout).foregroundStyle(l.hearing.isEmpty ? .secondary : .primary).lineLimit(big ? 2 : 1).truncationMode(.head)
