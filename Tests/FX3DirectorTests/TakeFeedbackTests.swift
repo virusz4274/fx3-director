@@ -23,7 +23,7 @@ import Testing
     #expect(!start && !stop)
     d.reportTakeResult(take)
     let result = try #require(d.activityNote)
-    #expect(result.text == "Timed section marked in OBS at 123s.")
+    #expect(result.text == "Timed section ended about 123s into the OBS recording. OBS keeps recording; no OBS marker was added.")
     #expect(d.obs.recording)
     d.obs.recordingUnknown = true
     #expect(d.activityNote == nil)
@@ -103,4 +103,62 @@ import Testing
     await d.cleanupTimedTake()
     #expect(d.activityNote?.kind == .problem)
     #expect(d.takeFeedback == nil)
+}
+
+@Test @MainActor func confirmedCardStopMessageDoesNotClaimManualStopsWereTimed() async throws {
+    let suite = "TakeFeedbackTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let frames = FrameStore()
+    let camera = Camera(frames: frames)
+    let d = Director(camera: camera, frames: frames, defaults: defaults, directory: directory)
+    let fake = DemoTetherCamera()
+    let model = TetherModel(name: "Fixture", setup: "", make: { fake }) // No USB or network.
+    let source = CameraSource(id: "feedback.fixture", name: model.name, model: model)
+    await camera.select(source, connect: false)
+    camera.wantsLiveView = false
+    camera.tether.connect(model, demo: false, preview: false)
+    defer { camera.disconnect() }
+    for _ in 0..<200 where !camera.isReady { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(camera.isReady && !camera.demo)
+
+    let expected = "Camera recording stopped. Check the clip and sound on the card."
+    func waitForStop() async throws {
+        for _ in 0..<200 where camera.recording || d.recorderBusy {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!camera.recording && !d.recorderBusy)
+        #expect(d.activityNote?.text == expected)
+    }
+
+    // App-started manual recording and explicit Stop.
+    d.toggleRecord()
+    await d.task?.value
+    try #require(camera.recording)
+    d.toggleRecord()
+    try await waitForStop()
+
+    // A take started outside Director uses its explicit body-stop path.
+    try await camera.startRecording()
+    d.toggleRecord()
+    try await waitForStop()
+
+    // Timed-take feedback uses the same truthful wording, too.
+    let id = camera.sessionID
+    func route(_ since: Date?) -> RecordingRoute {
+        .init(destination: .card, camera: id, recorder: id, format: "", since: since)
+    }
+    var timed = TakeCoordinator(route: route(nil), owner: .timed, shotID: nil, title: "Fixture")
+    _ = try timed.arm(current: route(nil), cancelled: false)
+    let started = Date()
+    try timed.confirm(route(started), at: started, offset: nil)
+    _ = try timed.requestStop(route(started), at: started.addingTimeInterval(3))
+    try timed.confirmStop(route(nil), at: started.addingTimeInterval(3))
+    d.reportTakeResult(timed)
+    #expect(d.activityNote?.text == expected)
+    await camera.finish()
 }

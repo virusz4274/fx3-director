@@ -18,10 +18,15 @@ import Testing
         return director
     }
 
-    @Test func existingSettingsGainDisplayAndVoiceChoicesWithoutStartingDevices() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    @Test func existingSettingsGainDisplayAndVoiceChoicesWithoutStartingDevices() async throws {
+        let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        var sessions: [PrompterSession] = []
+        defer {
+            if sessions.allSatisfy(\.settingsWritesAreIdleForTesting) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
         let file = directory.appendingPathComponent("prompter.v1.json")
         let old = #"{"layouts":{"Browser":{"size":44,"mirrored":true}},"presets":{},"microphoneID":"USB"}"#
         try Data(old.utf8).write(to: file)
@@ -32,10 +37,13 @@ import Testing
             return PrompterSession(director: d, directory: directory, speech: mic, web: web)
         }
         let first = open()
+        sessions.append(first)
         #expect(first.display == .overlay && !first.followsVoice && first.settingsProblem == nil)
         first.choose(.browser)
         first.followVoice(true)
+        await first.waitForSettingsWrites()
         let next = open()
+        sessions.append(next)
         #expect(next.display == .browser && next.followsVoice && next.microphoneID == "USB")
         #expect(next.setup == nil && !next.active && !next.speech.active && !d.prompting)
         next.setDemo(true)
@@ -46,6 +54,7 @@ import Testing
         next.choose(.browser)
         #expect(next.layout == PrompterLayout(size: 44, mirrored: true))
         next.followVoice(false)
+        await next.waitForSettingsWrites()
         #expect(!open().followsVoice)
     }
 

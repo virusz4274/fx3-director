@@ -1,19 +1,20 @@
 import SwiftUI
 import AVFoundation
+import StudioBridge
 
 @MainActor final class Store: ObservableObject {
     let frames = FrameStore()
     let camera: Camera, hdmi: HDMI, director: Director, amaran = Amaran()
     let prompter: PrompterSession
     let assistants: MCPWorkspace
-    init() {
+    init(assistantSocket: StudioSocketServer? = nil) {
         let offline = StudioStorage.offline
         camera = Camera(frames: frames, simulatedOnly: offline,
                         phones: offline ? nil : BlackmagicPhones(defaults: .standard))
         hdmi = HDMI(camera: camera)
         director = Director(camera: camera, frames: frames, amaran: amaran)
         prompter = PrompterSession(director: director, directory: offline ? nil : StudioStorage.directory)
-        assistants = MCPWorkspace(director: director, reader: prompter, preferences: .standard)
+        assistants = MCPWorkspace(director: director, reader: prompter, preferences: .standard, socket: assistantSocket)
     }
 }
 
@@ -21,8 +22,11 @@ import AVFoundation
     @MainActor static func main() {
         setvbuf(stdout, nil, _IOLBF, 0)
         if CommandLine.arguments.contains("--mcptest") {
-            Task { exit(await Tests.mcp() ? 0 : 1) }
-            RunLoop.main.run()
+            // Path validation cannot atomically prevent a same-user process
+            // from redirecting bind/connect to an ordinary studio socket.
+            // Fail before creating a store, socket directory or child process.
+            print("FAIL  --mcptest is unavailable until its test transport is isolated from socket-path replacement.")
+            exit(1)
         }
         if CommandLine.arguments.contains("--selftest") {
             let a = Tests.offline()
@@ -129,6 +133,8 @@ struct DirectorApp: App {
                 .onAppear {
                     NSApp.setActivationPolicy(.regular); NSApp.activate()
                     store.assistants.openWindow()
+                    tether.director = store.director
+                    tether.prompter = store.prompter
                     guard tether.camera == nil else { return }
                     tether.camera = store.camera
                     let demo = StudioStorage.offline
@@ -182,23 +188,55 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
     private let defaults: UserDefaults?
     private var writable: UserDefaults?
+    private var inspectorBeforeAssistantReview: Bool?
+    private var changingInspectorForAssistantReview = false
+    private var assistantReviewAfterSettings: AssistantReviewSession?
     private(set) var previousSettingsSection = InspectorSection.studio
+    // Drafts and disclosure state are window-local and never persisted. Keep
+    // rehearsal separate so returning to live cannot expose a demo draft.
+    private let liveChecklist = ChecklistViewState()
+    private let demoChecklist = ChecklistViewState()
+    func checklistState(demo: Bool) -> ChecklistViewState {
+        demo ? demoChecklist : liveChecklist
+    }
     @Published var guides = true { didSet { writable?.set(guides, forKey: Key.guides) } }
     @Published var portrait = false { didSet { writable?.set(portrait, forKey: Key.portrait) } }
     @Published var prompter = true { didSet { writable?.set(prompter, forKey: Key.prompter) } }
     @Published var ask = ""
     @Published var wledAddress = ""
-    @Published var showLibrary = false
+    @Published var showLibrary = false {
+        didSet { if showLibrary { closeAssistantReview() } }
+    }
     var libraryAction = LibraryAction.browse
 
     func openLibrary(_ action: LibraryAction = .browse) {
         libraryAction = action
         showLibrary = true
     }
-    @Published var showAssistants = false
+    @Published var showAssistants = false {
+        didSet { if showAssistants { closeAssistantReview() } }
+    }
     @Published var colourReplacement: CameraSource?
     @Published var replacingScript: Script?
-    @Published var inspector = true { didSet { writable?.set(inspector, forKey: Key.inspector) } }
+    @Published private(set) var reviewingAssistants = false
+    @Published private(set) var assistantReviews = AssistantReviewSession()
+    @Published private(set) var assistantReviewWatch = AssistantReviewSession()
+    @Published var inspector = true {
+        didSet {
+            if !changingInspectorForAssistantReview {
+                if reviewingAssistants {
+                    // A user or the system explicitly hid the inspector. Do not
+                    // resurrect the temporary review on the next opening.
+                    if !inspector {
+                        discardAssistantReview()
+                        writable?.set(false, forKey: Key.inspector)
+                    }
+                } else {
+                    writable?.set(inspector, forKey: Key.inspector)
+                }
+            }
+        }
+    }
     @Published var section = InspectorSection.studio {
         didSet {
             if section == .prompter {
@@ -210,7 +248,17 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
     @Published var notesRequest = 0
     @Published var dismissedNote: UUID?
-    var isShowingPrompter: Bool { inspector && section == .prompter }
+    func isShowing(_ section: InspectorSection) -> Bool {
+        inspector && !reviewingAssistants && self.section == section
+    }
+    var isShowingPrompter: Bool { isShowing(.prompter) }
+    var shouldMountStudioInspector: Bool {
+        !reviewingAssistants || inspectorBeforeAssistantReview == true
+    }
+
+    func recordingShortcutsAllowed(phoneConnection: Bool) -> Bool {
+        !showLibrary && !phoneConnection && !showAssistants
+    }
 
     init(defaults: UserDefaults? = nil, offline: Bool = StudioStorage.offline,
          demo: Bool = CommandLine.arguments.contains("--demo")) {
@@ -221,6 +269,8 @@ enum InspectorSection: String, CaseIterable, Identifiable {
 
     /// The in-app rehearsal can change the monitor without replacing the real layout.
     func setDemo(_ demo: Bool) {
+        closeAssistantReview()
+        assistantReviewAfterSettings = nil
         writable = nil
         colourReplacement = nil
         replacingScript = nil
@@ -235,12 +285,87 @@ enum InspectorSection: String, CaseIterable, Identifiable {
     }
 
     func show(_ section: InspectorSection) {
+        // A deliberate navigation replaces the temporary review rather than
+        // changing the section that its Close button would restore.
+        if reviewingAssistants { discardAssistantReview() }
         self.section = section
         inspector = true
     }
 
     func togglePrompter() {
         show(isShowingPrompter ? previousSettingsSection : .prompter)
+    }
+
+    /// Review is a temporary inspector overlay, not a saved display choice.
+    func openAssistantReview(clients: [MCPConnection]) {
+        openAssistantReview(clients: clients, captured: nil)
+    }
+
+    private func openAssistantReview(clients: [MCPConnection], captured: AssistantReviewSession?) {
+        if reviewingAssistants {
+            var session = assistantReviews
+            let watched = session.include(assistantReviewWatch.unresolved())
+            let included = captured.map { session.include($0) } ?? false
+            let added = session.capture(clients)
+            if watched || included || added { assistantReviews = session }
+            return
+        }
+        var session = assistantReviewWatch.unresolved()
+        if let captured { session.include(captured) }
+        session.capture(clients)
+        assistantReviews = session
+        inspectorBeforeAssistantReview = inspector
+        reviewingAssistants = true
+        changingInspectorForAssistantReview = true
+        inspector = true
+        changingInspectorForAssistantReview = false
+    }
+
+    func captureAssistantReviews(_ clients: [MCPConnection]) {
+        guard reviewingAssistants else { return }
+        var session = assistantReviews
+        if session.capture(clients) { assistantReviews = session }
+    }
+
+    func reconcileAssistantReviewOutcomes(_ outcomes: [MCPReviewOutcome]) {
+        var watch = assistantReviewWatch
+        if watch.removeCompleted(outcomes) { assistantReviewWatch = watch }
+        var session = assistantReviews
+        if session.removeCompleted(outcomes) { assistantReviews = session }
+    }
+
+    /// Capture identities before dismissing the settings sheet. A request may
+    /// expire or disconnect before the sheet's dismissal animation finishes.
+    func prepareAssistantReviewAfterSettings(clients: [MCPConnection]) {
+        var session = AssistantReviewSession()
+        session.capture(clients)
+        assistantReviewAfterSettings = session
+    }
+
+    func assistantSettingsDidClose(clients: [MCPConnection]) {
+        guard let captured = assistantReviewAfterSettings else { return }
+        assistantReviewAfterSettings = nil
+        openAssistantReview(clients: clients, captured: captured)
+    }
+
+    func closeAssistantReview() {
+        guard reviewingAssistants else { return }
+        let previous = inspectorBeforeAssistantReview ?? inspector
+        discardAssistantReview()
+        changingInspectorForAssistantReview = true
+        inspector = previous
+        changingInspectorForAssistantReview = false
+    }
+
+    private func discardAssistantReview() {
+        // A click may start applying just after the inspector closes. Retain
+        // only unresolved identities until their final workspace outcomes arrive.
+        var watch = assistantReviewWatch.unresolved()
+        watch.include(assistantReviews.unresolved())
+        assistantReviewWatch = watch
+        reviewingAssistants = false
+        inspectorBeforeAssistantReview = nil
+        assistantReviews = AssistantReviewSession()
     }
 }
 
@@ -281,7 +406,8 @@ struct RootView: View {
                 ExposureStrip(camera: camera, director: director, obs: obs, ui: ui)
                 Divider()
             }
-            RecordingBar(camera: camera, director: director, obs: obs, allowShortcuts: !ui.showLibrary && !camera.showPhoneConnection && !ui.showAssistants) {
+            RecordingBar(camera: camera, director: director, obs: obs,
+                         allowShortcuts: ui.recordingShortcutsAllowed(phoneConnection: camera.showPhoneConnection)) {
                 ui.show(.output)
             }
         }
@@ -298,6 +424,10 @@ struct RootView: View {
             if !assistants.modeAllowed { assistants.stop() }
             else { assistants.openWindow() }
         }
+        .onChange(of: camera.showPhoneConnection) {
+            if camera.showPhoneConnection { ui.closeAssistantReview() }
+        }
+        .onReceive(assistants.$reviewOutcomes) { ui.reconcileAssistantReviewOutcomes($0) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
             assistants.setPaused(.inactiveSession, true)
         }
@@ -323,9 +453,22 @@ struct RootView: View {
                 }
             }
         .inspector(isPresented: $ui.inspector) {
-            StudioInspector(d: director, camera: camera, obs: obs, ui: ui, prompter: prompter,
-                            hasPreview: camera.isReady || hdmi.activeID != nil)
-                .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
+            ZStack {
+                // Keep an already-open inspector mounted, but don't create its
+                // controls or run their onAppear actions just to review a request.
+                if ui.shouldMountStudioInspector {
+                    StudioInspector(d: director, camera: camera, obs: obs, ui: ui, prompter: prompter,
+                                    hasPreview: camera.isReady || hdmi.activeID != nil)
+                        .opacity(ui.reviewingAssistants ? 0 : 1)
+                        .disabled(ui.reviewingAssistants)
+                        .allowsHitTesting(!ui.reviewingAssistants)
+                        .accessibilityHidden(ui.reviewingAssistants)
+                }
+                if ui.reviewingAssistants {
+                    MCPReviewInspector(workspace: assistants, ui: ui)
+                }
+            }
+            .inspectorColumnWidth(min: 340, ideal: 368, max: 400)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) { cameraMenu }
@@ -369,8 +512,12 @@ struct RootView: View {
             StudioLibraryView(director: director, library: director.sceneLibrary, lighting: director.lighting,
                               camera: camera, obs: obs, action: ui.libraryAction)
         }
-        .sheet(isPresented: $ui.showAssistants) {
-            MCPPanel(workspace: assistants, library: director.sceneLibrary)
+        .sheet(isPresented: $ui.showAssistants, onDismiss: {
+            ui.assistantSettingsDidClose(clients: assistants.clients)
+        }) {
+            MCPPanel(workspace: assistants, library: director.sceneLibrary, onReview: {
+                ui.prepareAssistantReviewAfterSettings(clients: assistants.clients)
+            })
         }
     }
 

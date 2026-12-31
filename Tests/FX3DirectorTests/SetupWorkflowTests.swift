@@ -23,7 +23,7 @@ import Testing
 @MainActor private func withSetup(_ run: (Director, SetupLamps, UserDefaults, URL) throws -> Void) throws {
     let suite = "SetupTest.\(UUID())"
     let prefs = try #require(UserDefaults(suiteName: suite))
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     let frames = FrameStore()
     let director = Director(camera: Camera(frames: frames), frames: frames, defaults: prefs, directory: folder)
     let devices = SetupLamps()

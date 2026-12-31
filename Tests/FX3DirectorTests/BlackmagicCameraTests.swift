@@ -132,15 +132,16 @@ private struct StoredPhone: Codable, Equatable {
         let path = try #require(ProcessInfo.processInfo.environment["BLACKMAGIC_TEST_BUNDLE"])
         let bundle = try #require(Bundle(path: path))
         let runtime = try #require(BlackmagicRuntime.locate(in: bundle))
-        let client = BlackmagicPipe(python: runtime.python, script: runtime.script)
-        struct Reply: Decodable { let id: Int; let ok: Bool }
-        for (index, action) in ["status", "close"].enumerated() {
-            let payload = try JSONSerialization.data(withJSONObject: ["id": index + 1, "action": action])
-            let data = try await client.exchange(payload, timeout: .seconds(10))
-            let result = try JSONDecoder().decode(Reply.self, from: data)
-            #expect(result.id == index + 1 && result.ok == (action == "close"))
+        let home = try BlackmagicTestHome()
+        try await home.withPipe(python: runtime.python, script: runtime.script) { client in
+            struct Reply: Decodable { let id: Int; let ok: Bool }
+            for (index, action) in ["status", "close"].enumerated() {
+                let payload = try JSONSerialization.data(withJSONObject: ["id": index + 1, "action": action])
+                let data = try await client.exchange(payload, timeout: .seconds(10))
+                let result = try JSONDecoder().decode(Reply.self, from: data)
+                #expect(result.id == index + 1 && result.ok == (action == "close"))
+            }
         }
-        try await client.finish()
     }
 
     @Test func previewSettingsAndPhoneTake() async throws {
@@ -150,7 +151,7 @@ private struct StoredPhone: Codable, Equatable {
         let camera = Camera(frames: frames)
         let suite = "PhoneTests.\(UUID())"
         let prefs = try #require(UserDefaults(suiteName: suite))
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = TestScratch.parent.appendingPathComponent(UUID().uuidString)
         defer {
             prefs.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
@@ -541,10 +542,13 @@ private struct StoredPhone: Codable, Equatable {
 
     @Test func reconnectDuringPromptingPreservesReaderAndStudioProgress() async throws {
         let f = PhoneSetup()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = TestScratch.parent.appendingPathComponent(UUID().uuidString)
+        var readers: [PrompterSession] = []
         defer {
             f.clean()
-            try? FileManager.default.removeItem(at: folder)
+            if readers.allSatisfy(\.settingsWritesAreIdleForTesting) {
+                try? FileManager.default.removeItem(at: folder)
+            }
         }
         let lamp = LEDLYDDevice(id: UUID(), name: "LTF_MWRGB")
         f.defaults.set(try JSONEncoder().encode([lamp]), forKey: "LEDLYD.devices.v1")
@@ -558,6 +562,7 @@ private struct StoredPhone: Codable, Equatable {
         f.pair(camera, fixture: first)
         try await waitFor { camera.isReady }
         let reader = PrompterSession(director: director, directory: folder)
+        readers.append(reader)
         reader.choose(.overlay)
         reader.layout = PrompterLayout(size: 40, mirrored: true)
         reader.savePreset("Studio")
@@ -580,9 +585,11 @@ private struct StoredPhone: Codable, Equatable {
         #expect(await same.actions.filter { $0 != "status" } == ["open", "close"])
         #expect(try Data(contentsOf: file) == original)
 
+        await reader.waitForSettingsWrites()
         let reopened = await f.camera()
         let fresh = Director(camera: reopened, frames: reopened.frames, defaults: f.defaults, directory: folder)
         let next = PrompterSession(director: fresh, directory: folder)
+        readers.append(next)
         #expect(next.draft.isEmpty && next.presetNames == ["Studio"] && next.microphoneID == "fixture")
         next.choose(.overlay)
         #expect(next.layout == PrompterLayout(size: 40, mirrored: true))
@@ -590,6 +597,7 @@ private struct StoredPhone: Codable, Equatable {
         #expect(fresh.lighting.ledlyd.selected?.device == lamp && fresh.lighting.ledlyd.selected?.phase == .idle)
         #expect(reopened.retryPhone?.remoteID == f.first && !reopened.isReady && f.launches == 2)
         await reopened.finish()
+        await next.waitForSettingsWrites()
     }
 
     @Test func statusLossInStandbyRequiresAFreshReadingFromThatPhone() async throws {

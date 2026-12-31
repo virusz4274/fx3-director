@@ -13,7 +13,7 @@ struct MCPSetup: Sendable {
         var id: String { rawValue }
     }
     enum State: Equatable { case absent, same, moved, conflict }
-    enum Issue: Error { case unreadable, conflict, unsuccessful }
+    enum Issue: Error { case unreadable, conflict, unsuccessful, invalidTestEndpoint }
     let demo: Bool
     var helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/StudioMCP")
     var server: String { demo ? "fx3-studio-demo" : "fx3-studio" }
@@ -47,6 +47,25 @@ struct MCPSetup: Sendable {
         guard verified else { return false }
         let code = try? await AIRuntime.run(helper, options + ["--check"], seconds: 6) { try $0.readExit().0 }
         return code == 0
+    }
+
+    /// Deliberately separate from registration and ordinary connection checks:
+    /// a test path is never inferred from the environment or persisted.
+    func selfTestArgs(_ endpoint: StudioSelfTestEndpoint, client: Client? = nil) throws -> [String] {
+        guard demo else { throw Issue.invalidTestEndpoint }
+        try endpoint.validateDirectory()
+        let operation = client.map { ["--label", $0.rawValue] } ?? ["--check"]
+        return options + ["--self-test-socket", endpoint.socketPath] + operation
+    }
+
+    func check(selfTestEndpoint endpoint: StudioSelfTestEndpoint) async -> Bool {
+        guard verified else { return false }
+        do {
+            let arguments = try selfTestArgs(endpoint)
+            return try await MCPSelfTestRunner.run(helper, arguments, endpoint: endpoint, seconds: 6) {
+                try $0.readExit().0 == 0
+            }
+        } catch { return false }
     }
 
     func state(_ entry: AIJSON?, client: Client, previous: String?) -> State {

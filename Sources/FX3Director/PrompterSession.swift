@@ -16,18 +16,18 @@ struct PrompterFrame: Codable, Equatable, Sendable {
     var scrollDuration: Double? = nil
 }
 
-enum PrompterDestination: String, Codable {
+enum PrompterDestination: String, Codable, Sendable {
     case window = "Reader window"
     case overlay = "Camera overlay"
     case browser = "Browser"
 }
 
-struct PrompterLayout: Codable, Equatable {
+struct PrompterLayout: Codable, Equatable, Sendable {
     var size: Double = 38
     var mirrored = false
 }
 
-private struct PrompterSettings: Codable, Equatable {
+private struct PrompterSettings: Codable, Equatable, Sendable {
     var layouts: [String: PrompterLayout] = [:]
     var presets: [String: PrompterLayout] = [:]
     var microphoneID = ""
@@ -48,12 +48,106 @@ private struct PrompterSettings: Codable, Equatable {
     }
 }
 
+private struct PrompterSettingsWriteReport: Sendable {
+    enum Result: Sendable {
+        case saved
+        case uncertain(String)
+        case cleanupFailed(String)
+        case failed(String)
+    }
+
+    let revision: UUID
+    let result: Result
+}
+
+/// Once loaded, the archive belongs exclusively to this serial worker. Its
+/// expected bytes and uncertain-write quarantine must survive every save.
+private final class PrompterSettingsWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "FX3Director.prompter-settings", qos: .utility)
+    private let archive: StudioStorage.ArchiveFile
+    private let testHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)?
+
+    init(archive: StudioStorage.ArchiveFile,
+         testHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)?) {
+        self.archive = archive
+        self.testHook = testHook
+    }
+
+    func submit(_ settings: PrompterSettings, revision: UUID,
+                completion: @escaping @MainActor @Sendable (PrompterSettingsWriteReport) -> Void) {
+        queue.async { [self] in
+            let result: PrompterSettingsWriteReport.Result
+            do {
+                if let testHook { try archive.saveForTesting(settings, testHook: testHook) }
+                else { try archive.save(settings) }
+                result = .saved
+            } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+                result = .uncertain(uncertain.localizedDescription)
+            } catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+                result = .cleanupFailed(cleanup.localizedDescription)
+            } catch {
+                result = .failed(error.localizedDescription)
+            }
+            let report = PrompterSettingsWriteReport(revision: revision, result: result)
+            DispatchQueue.main.async { completion(report) }
+        }
+    }
+
+    /// A test barrier only. Production UI and recorder paths never wait here.
+    func waitUntilDrained() async {
+        await withCheckedContinuation { continuation in
+            queue.async { DispatchQueue.main.async { continuation.resume() } }
+        }
+    }
+}
+
 /// A reader follows either a separate draft or the selected shot. Both share
 /// one destination for the entire session. Neither controls the recorder.
 @MainActor final class PrompterSession: ObservableObject {
+    enum SettingsSaveStatus: Equatable {
+        case saving, needsAttention
+
+        var activityMessage: String {
+            switch self {
+            case .saving:
+                return "Saving prompter preferences in the background. Keep FX3 Director open until saving finishes."
+            case .needsAttention:
+                return "Some prompter preferences could not be confirmed saved. Keep FX3 Director open and check Prompter settings."
+            }
+        }
+
+        var quitTitle: String {
+            switch self {
+            case .saving: return "Prompter preferences are still saving"
+            case .needsAttention: return "Prompter preferences need attention"
+            }
+        }
+
+        var quitExplanation: String {
+            switch self {
+            case .saving:
+                return "Keep FX3 Director open until saving finishes. Quitting now may lose recent prompter preferences."
+            case .needsAttention:
+                return "Some layouts, presets, display, microphone or voice preferences could not be confirmed saved. Check the warning in Prompter. Quitting now may discard the latest in-memory changes."
+            }
+        }
+    }
+
     private weak var director: Director?
     private let directory: URL?
-    private var file: StudioStorage.ArchiveFile?
+    private let settingsWriteHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)?
+    private var settingsWriter: PrompterSettingsWriter?
+    private var settingsWritesBlocked = false
+    private var writingSettingsRevision: UUID?
+    /// At most one write runs and one newest snapshot waits on the main actor.
+    /// A failed write discards the pending snapshot but not the live settings.
+    private var pendingSettings: (settings: PrompterSettings, revision: UUID)?
+    private(set) var settingsWriteRevision = UUID()
+    /// A demo transition must not replace a quarantined archive with a fresh
+    /// writable instance before the operator has checked the uncertain save.
+    private var settingsWriteUncertain: String?
+    private var settingsCleanupProblem: String?
+    private var liveSettingsBeforeDemo: (settings: PrompterSettings, followsVoice: Bool, needsMicChoice: Bool)?
     private var settings = PrompterSettings()
     private var playback: PrompterPlayback?
     private var currentShot: Shot?
@@ -64,6 +158,7 @@ private struct PrompterSettings: Codable, Equatable {
     private var lastConnection: AnyCancellable?
     private var installation: AnyCancellable?
     private var demo = false
+    private var cameraDemoWasObserved = false
     private(set) var hasPlayed = false
 
     let speech: PrompterSpeech
@@ -79,6 +174,7 @@ private struct PrompterSettings: Codable, Equatable {
     @Published private(set) var frame: PrompterFrame?
     @Published private(set) var problem: String?
     @Published private(set) var settingsProblem: String?
+    @Published private(set) var settingsSaveStatus: SettingsSaveStatus?
     @Published private(set) var testing = false
     @Published private(set) var followsVoice = false
     @Published private(set) var followsShots = false
@@ -97,10 +193,12 @@ private struct PrompterSettings: Codable, Equatable {
 
     init(director: Director, directory: URL?, speech: PrompterSpeech? = nil, web: PrompterWeb? = nil,
          hybrid: PrompterHybrid? = nil,
+         settingsWriteHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)? = nil,
          waitForWord: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(460)) }) {
         self.director = director
         self.waitForWord = waitForWord
         self.directory = directory
+        self.settingsWriteHook = settingsWriteHook
         self.speech = speech ?? PrompterSpeech()
         self.web = web ?? PrompterWeb()
         models = PrompterModels(directory: directory)
@@ -124,13 +222,21 @@ private struct PrompterSettings: Codable, Equatable {
         }
     }
 
+    private func withSettingsCleanupWarning(_ message: String?) -> String? {
+        guard let warning = settingsCleanupProblem else { return message }
+        guard let message, message != warning else { return warning }
+        return message + " " + warning
+    }
+
+    /// Called only during initialization, before handing the archive to the
+    /// worker. Demo transitions restore an in-memory snapshot, never a new
+    /// archive that could bypass expected-byte checks or a quarantine.
     private func restore() {
         settings = PrompterSettings()
-        file = nil
-        settingsProblem = nil
+        settingsProblem = withSettingsCleanupWarning(settingsWriteUncertain)
         followsVoice = false
         needsMicChoice = false
-        guard !demo, let directory else { return }
+        guard !demo, let directory, settingsWriteUncertain == nil else { return }
         let archive = StudioStorage.ArchiveFile(directory.appendingPathComponent("prompter.v1.json"))
         do {
             if let stored = try archive.load(PrompterSettings.self) {
@@ -138,32 +244,123 @@ private struct PrompterSettings: Codable, Equatable {
                 settings = stored
                 followsVoice = !localOnly && stored.followsVoice == true
             }
-            file = archive
+            settingsWriter = PrompterSettingsWriter(archive: archive, testHook: settingsWriteHook)
         } catch {
-            settingsProblem = "Saved prompter settings could not be read. Changes stay in this session."
+            settingsWritesBlocked = true
+            settingsProblem = withSettingsCleanupWarning("Saved prompter settings could not be read. Changes stay in this session.")
         }
     }
 
     private func save() {
         objectWillChange.send()
-        guard let file else { return }
-        do { try file.save(settings) }
-        catch {
-            self.file = nil
-            settingsProblem = "Prompter changes are temporary. " + error.localizedDescription
+        // Demo edits and deliberately nonpersistent sessions never enter the
+        // live worker or change its pending/error status.
+        guard !demo, directory != nil, director?.camera.demo != true else { return }
+        let revision = UUID()
+        settingsWriteRevision = revision
+        guard !settingsWritesBlocked, settingsWriter != nil else {
+            settingsSaveStatus = .needsAttention
+            return
+        }
+        let snapshot = (settings: settings, revision: revision)
+        if writingSettingsRevision == nil { startSettingsWrite(snapshot) }
+        else { pendingSettings = snapshot }
+        settingsSaveStatus = .saving
+    }
+
+    private func startSettingsWrite(_ snapshot: (settings: PrompterSettings, revision: UUID)) {
+        guard let writer = settingsWriter else { return }
+        writingSettingsRevision = snapshot.revision
+        writer.submit(snapshot.settings, revision: snapshot.revision) { [weak self] report in
+            self?.finishedSettingsWrite(report)
         }
     }
 
+    private func finishedSettingsWrite(_ report: PrompterSettingsWriteReport) {
+        guard writingSettingsRevision == report.revision else { return }
+        writingSettingsRevision = nil
+        switch report.result {
+        case .saved:
+            if let pending = pendingSettings {
+                pendingSettings = nil
+                startSettingsWrite(pending)
+            } else if settingsWriteRevision == report.revision {
+                settingsSaveStatus = nil
+            }
+        case .uncertain(let description):
+            settingsWritesBlocked = true
+            pendingSettings = nil
+            let message = description + " Further changes stay in this session."
+            settingsWriteUncertain = message
+            settingsProblem = withSettingsCleanupWarning(message)
+            settingsSaveStatus = .needsAttention
+        case .cleanupFailed(let description):
+            settingsWritesBlocked = true
+            pendingSettings = nil
+            settingsCleanupProblem = description
+            settingsProblem = "Prompter changes are temporary. " + description
+            settingsSaveStatus = .needsAttention
+        case .failed(let description):
+            settingsWritesBlocked = true
+            pendingSettings = nil
+            settingsProblem = withSettingsCleanupWarning("Prompter changes are temporary. " + description)
+            settingsSaveStatus = .needsAttention
+        }
+    }
+
+    /// Tests drain both the serial worker and the main-actor acknowledgement;
+    /// the latter may submit one newer coalesced snapshot.
+    func waitForSettingsWrites() async {
+        while writingSettingsRevision != nil {
+            guard let writer = settingsWriter else { return }
+            await writer.waitUntilDrained()
+        }
+    }
+
+    var settingsWritesAreIdleForTesting: Bool {
+        writingSettingsRevision == nil && pendingSettings == nil
+    }
+
+    /// The camera can change modes before SwiftUI delivers its onChange. Do
+    /// not apply an action captured in the old mode to the other mode's
+    /// settings; synchronize first and let the operator repeat that action.
+    @discardableResult private func synchronizeCameraDemo() -> Bool {
+        guard directory != nil, let camera = director?.camera else { return false }
+        if camera.demo {
+            cameraDemoWasObserved = true
+            guard !demo else { return false }
+            setDemo(true)
+        } else {
+            guard demo && cameraDemoWasObserved else { return false }
+            setDemo(false)
+        }
+        problem = "Camera mode changed. Review Prompter and try the action again."
+        return true
+    }
+
     func setDemo(_ enabled: Bool) {
+        if !enabled { cameraDemoWasObserved = false }
+        else if director?.camera.demo == true { cameraDemoWasObserved = true }
         guard demo != enabled else { return }
+        if enabled { liveSettingsBeforeDemo = (settings, followsVoice, needsMicChoice) }
         end(resumeDirector: !enabled)
         if enabled { models.cancel() }
         demo = enabled
-        restore()
+        if enabled {
+            settings = PrompterSettings()
+            followsVoice = false
+            needsMicChoice = false
+        } else if let saved = liveSettingsBeforeDemo {
+            settings = saved.settings
+            followsVoice = !localOnly && saved.followsVoice
+            needsMicChoice = saved.needsMicChoice
+            liveSettingsBeforeDemo = nil
+        }
         objectWillChange.send()
     }
 
     func chooseIntelligence(_ choice: PrompterIntelligence) {
+        guard !synchronizeCameraDemo() else { return }
         guard canChangeIntelligence, intelligence != choice else { return }
         playback?.resetHybrid()
         hybrid.stop()
@@ -173,10 +370,16 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func deleteModel(_ choice: PrompterIntelligence) {
+        guard !synchronizeCameraDemo() else { return }
         guard canChangeIntelligence, choice.isGemma, models.downloading == nil,
               models.hasFile(for: choice) else { return }
         if intelligence == choice { chooseIntelligence(.regular) }
         models.delete(choice)
+    }
+
+    func downloadModel(_ choice: PrompterIntelligence) {
+        guard !synchronizeCameraDemo(), canChangeIntelligence, choice.isGemma else { return }
+        models.download(choice)
     }
 
     private func prepareHybrid() {
@@ -194,6 +397,7 @@ private struct PrompterSettings: Codable, Equatable {
     var layout: PrompterLayout {
         get { layout(for: display) }
         set {
+            guard !synchronizeCameraDemo() else { return }
             guard newValue != layout, (24...64).contains(newValue.size) else { return }
             settings.layouts[display.rawValue] = newValue
             save()
@@ -204,6 +408,7 @@ private struct PrompterSettings: Codable, Equatable {
     var microphoneID: String {
         get { settings.microphoneID }
         set {
+            guard !synchronizeCameraDemo() else { return }
             guard newValue != microphoneID, !testing, playback?.paused != false else { return }
             settings.microphoneID = newValue
             if needsMicChoice {
@@ -216,6 +421,7 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func savePreset(_ raw: String, replacing: Bool = false) {
+        guard !synchronizeCameraDemo() else { return }
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PrompterSettings.validPresetName(name) else {
             problem = "Use a name of 1 to 60 characters."
@@ -231,15 +437,18 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func usePreset(_ name: String) {
+        guard !synchronizeCameraDemo() else { return }
         if let saved = settings.presets[name] { layout = saved }
     }
 
     func removePreset(_ name: String) {
-        settings.presets.removeValue(forKey: name)
+        guard !synchronizeCameraDemo() else { return }
+        guard settings.presets.removeValue(forKey: name) != nil else { return }
         save()
     }
 
     func choose(_ choice: PrompterDestination?) {
+        guard !synchronizeCameraDemo() else { return }
         guard !active else { return }
         stopTest()
         setup = choice
@@ -254,6 +463,7 @@ private struct PrompterSettings: Codable, Equatable {
     func startShots() { begin(shots: true) }
 
     private func begin(shots: Bool) {
+        guard !synchronizeCameraDemo() else { return }
         guard !active else { return }
         let target = display
         guard target != .browser || !localOnly else {
@@ -343,6 +553,7 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func followVoice(_ enabled: Bool) {
+        guard !synchronizeCameraDemo() else { return }
         guard playback?.paused != false, !enabled || !localOnly else { return }
         stopTest()
         followsVoice = enabled
@@ -356,6 +567,7 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func testMic() {
+        guard !synchronizeCameraDemo() else { return }
         guard !testing, !localOnly, playback?.paused != false else { return }
         problem = nil
         director?.setPrompting(true)
@@ -379,6 +591,7 @@ private struct PrompterSettings: Codable, Equatable {
     }
 
     func play() {
+        guard !synchronizeCameraDemo() else { return }
         guard playback?.paused == true, playback?.kind != "end",
               !needsMicChoice, destination != .browser || web.connected else { return }
         stopTest()

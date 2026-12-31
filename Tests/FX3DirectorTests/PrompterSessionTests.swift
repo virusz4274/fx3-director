@@ -5,7 +5,7 @@ import Testing
 
 @MainActor struct PrompterSessionTests {
     private let suite = "PrompterTests.\(UUID())"
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     private var file: URL { directory.appendingPathComponent("prompter.v1.json") }
 
     private func makeDirector() -> Director {
@@ -66,10 +66,11 @@ import Testing
         s.end()
     }
 
-    @Test func restoresOnlyLayoutPresetsAndIndependentInput() throws {
-        defer { clean() }
+    @Test func restoresOnlyLayoutPresetsAndIndependentInput() async throws {
         let director = makeDirector()
         let s = PrompterSession(director: director, directory: directory)
+        var sessions = [s]
+        defer { if sessions.allSatisfy(\.settingsWritesAreIdleForTesting) { clean() } }
         s.choose(.window)
         s.layout = PrompterLayout(size: 48, mirrored: true)
         s.savePreset(" Glass ")
@@ -82,7 +83,9 @@ import Testing
         s.end()
         s.choose(.browser)
         s.layout.size = 28
+        await s.waitForSettingsWrites()
         let next = PrompterSession(director: director, directory: directory)
+        sessions.append(next)
         #expect(next.draft.isEmpty && next.setup == nil && !next.active && !next.speech.active)
         #expect(next.web.url == nil && next.microphoneID == "independent")
         #expect(next.presetNames == ["Glass"])
@@ -97,13 +100,17 @@ import Testing
         #expect(next.frame?.size == 48 && next.frame?.mirrored == true)
         #expect(next.destination == .overlay && next.frame?.words == ["New"])
         next.end()
+        await next.waitForSettingsWrites()
         #expect(try !String(contentsOf: file, encoding: .utf8).contains("Ephemeral"))
         // A previously loaded session must leave another window's changes alone.
         s.layout.size = 52
+        await s.waitForSettingsWrites()
         #expect(s.settingsProblem != nil)
         let latest = PrompterSession(director: director, directory: directory)
+        sessions.append(latest)
         latest.choose(.overlay)
         #expect(latest.layout == PrompterLayout(size: 48, mirrored: true))
+        await latest.waitForSettingsWrites()
     }
 
     @Test func manualNavigationGivesEachScriptPositionAFullInterval() async throws {
@@ -160,9 +167,21 @@ import Testing
         let invalid = Data("bad archive".utf8)
         try invalid.write(to: file)
         let s = PrompterSession(director: director, directory: directory)
+        let lifecycle = TetherLifecycle()
+        lifecycle.prompter = s
+        #expect(s.settingsProblem != nil && lifecycle.prompterSettingsQuitRisk() == nil)
         s.choose(.window)
         s.layout.size = 52
-        #expect(s.settingsProblem != nil)
+        let unsaved = try #require(lifecycle.prompterSettingsQuitRisk())
+        #expect(unsaved.status == .needsAttention)
+        #expect(!lifecycle.mayQuitWithUnsavedPrompterSettings { _ in false })
+        s.setDemo(true)
+        s.choose(.overlay)
+        s.layout.size = 36
+        #expect(lifecycle.prompterSettingsQuitRisk() == unsaved)
+        s.setDemo(false)
+        #expect(s.layout.size == 52 && s.settingsProblem != nil)
+        #expect(lifecycle.prompterSettingsQuitRisk() == unsaved)
         #expect(try Data(contentsOf: file) == invalid)
     }
 

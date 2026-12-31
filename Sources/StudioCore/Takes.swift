@@ -1,7 +1,7 @@
 import Foundation
 
 /// Identity and evidence supplied by an adapter. Joining a continuous OBS file
-/// creates a marker in that file and never gives the job ownership of it.
+/// records a local section without adding an OBS marker or owning the file.
 public struct RecordingRoute: Equatable, Sendable {
     public enum Destination: String, Codable, Sendable { case card, obs }
     public let destination: Destination
@@ -30,6 +30,19 @@ public struct TakeRecord: Codable, Equatable, Identifiable, Sendable {
     public let title: String
     public let owner: Owner
     public let destination: RecordingRoute.Destination
+    /// A timed section may belong to a continuous app-started OBS file. This
+    /// is explicit evidence, not inferred from overlapping timestamps.
+    public let parentTakeID: UUID?
+    /// Added for ordering attempts that never confirmed a recorder start.
+    /// Older journals have no value and remain readable.
+    public let created: Date?
+    /// Identifies the shot's attempt-ledger generation, when one was reserved
+    /// before this take. Older journals have no ledger generation.
+    public let shotLedgerID: UUID?
+    /// The app observed an idle-to-recording transition it did not start. The
+    /// selected shot and started time are from first observation, not proof of
+    /// what was selected when the recorder actually began. Absent in old logs.
+    public let observedExternally: Bool?
     public fileprivate(set) var outcome: Outcome
     public fileprivate(set) var started: Date?
     public fileprivate(set) var ended: Date?
@@ -58,10 +71,39 @@ public struct TakeCoordinator {
     public private(set) var phase = Phase.countdown
     private var observedStart: Date?
 
-    public init(route: RecordingRoute, owner: TakeRecord.Owner, shotID: UUID?, title: String) {
+    public init(route: RecordingRoute, owner: TakeRecord.Owner, shotID: UUID?, title: String,
+                parentTakeID: UUID? = nil, shotLedgerID: UUID? = nil) {
         self.route = route
         self.record = TakeRecord(id: UUID(), shotID: shotID, title: title, owner: owner,
-                                 destination: route.destination, outcome: .starting)
+                                 destination: route.destination, parentTakeID: parentTakeID,
+                                 created: Date(), shotLedgerID: shotLedgerID, observedExternally: nil, outcome: .starting)
+    }
+
+    /// Create evidence for an already observed external recording without
+    /// starting, stopping, reserving or otherwise commanding the recorder.
+    public static func observingExternal(_ current: RecordingRoute, shotID: UUID, title: String,
+                                         at time: Date) throws -> TakeCoordinator {
+        guard current.since != nil else { throw Failure.stale }
+        let idle = RecordingRoute(destination: current.destination, camera: current.camera,
+                                  recorder: current.recorder, format: current.format, since: nil)
+        var take = TakeCoordinator(route: idle, owner: .manual, shotID: shotID, title: title)
+        take.record = TakeRecord(id: take.record.id, shotID: shotID, title: title, owner: .manual,
+                                 destination: current.destination, parentTakeID: nil, created: take.record.created,
+                                 shotLedgerID: nil, observedExternally: true, outcome: .starting)
+        _ = try take.arm(current: idle, cancelled: false)
+        try take.confirm(current, at: time, offset: nil)
+        return take
+    }
+
+    /// A known idle observation confirms only that this recorder is no longer
+    /// rolling. A lost, replaced or restarted recorder leaves the outcome unknown.
+    public mutating func finishExternalObservation(_ current: RecordingRoute?, at time: Date) {
+        guard record.observedExternally == true, phase == .recording else { return }
+        if let current, route.sameRecorder(as: current), current.since == nil {
+            complete(.stopped, at: time)
+        } else {
+            uncertain()
+        }
     }
 
     /// Returns whether the recorder needs a start command.

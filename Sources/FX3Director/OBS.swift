@@ -86,6 +86,10 @@ enum Format: String, CaseIterable, Identifiable {
     var boundInputs: (video: String, audio: String)?
     var inputValues: [String: (key: String, value: String)] = [:]
     var shapeChecked = Date.distantPast, shapeTold = false
+    enum CommandKind { case recording, stream }
+    /// Set alongside commandInFlight so another recorder never mistakes an
+    /// unrelated or unknown OBS command for a stream-only confirmation.
+    var commandKind: CommandKind?
     @Published var commandInFlight = false
     var statusRevision: UInt64 = 0
     typealias Request = @MainActor (String, [String: Any]) async throws -> [String: Any]

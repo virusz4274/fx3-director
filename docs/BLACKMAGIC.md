@@ -1,6 +1,6 @@
 # Use Blackmagic Camera on a phone
 
-Use a phone as the camera with the [optional phone-enabled build](#build-a-phone-enabled-mac-app). It includes the Remote Camera modules from [CineRemote](https://github.com/jimmyvegas29/cineremote) and connects to Blackmagic Camera on the phone. Add OBS if you want a separate recording on the Mac.
+Use a phone as the camera with a [phone-enabled build](#build-a-phone-enabled-mac-app). The full-feature staged build includes the Remote Camera modules from [CineRemote](https://github.com/jimmyvegas29/cineremote) and connects to Blackmagic Camera on the phone. Add OBS if you want a separate recording on the Mac.
 
 ## Connect
 
@@ -38,24 +38,31 @@ If a saved phone has a name and address but no saved password, enter the Remote 
 
 ## Build a phone-enabled Mac app
 
-Use a local Python environment. The lock was tested with Python 3.15 on Apple silicon. Run these commands from the repository root with an installed compatible interpreter.
+Use a local Python environment. The lock was tested with Python 3.15 on Apple silicon. Review any existing environment before changing it. To prepare a new environment from the repository root with an installed compatible interpreter, run:
 
 ```zsh
-python3 --version
-python3 -m venv .venv
-.venv/bin/python -m pip install --only-binary=:all: -r Helpers/Blackmagic/requirements-mac.lock
-.venv/bin/python -m pip check
-.venv/bin/python -I -B Helpers/Blackmagic/test_bridge.py
-BLACKMAGIC_PYTHON="$PWD/.venv/bin/python" zsh ./build.sh
-BLACKMAGIC_TEST_BUNDLE="$PWD/FX3 Director.app" swift test
+python3.15 --version
+python3.15 -m venv .local/blackmagic
+.local/blackmagic/bin/python -m pip install --only-binary=:all: -r Helpers/Blackmagic/requirements-mac.lock
+.local/blackmagic/bin/python -m pip check
+.local/blackmagic/bin/python -I -B Helpers/Blackmagic/test_bridge.py
 ```
 
-The tests use synthetic frames, messages and passwords with disposable preferences. The optional bundle check runs a disconnected status request and closes the helper. It never initiates pairing.
+Installing the locked packages may require network access. If a reviewed wheelhouse is already available, an offline installation can use `--no-index --find-links .local/blackmagic/wheelhouse` with the same `pip install` command. Also prepare the other full-feature dependencies and follow the camera-update check in the [contribution guide](../CONTRIBUTING.md#build-and-verify-a-change), then build and optionally test the packaged helper. If the default candidate already exists, choose an unused alternate target as described there and set `app` to that path:
 
-The build checks the installed package versions, copies the bridge, approved protocol files and licence into the signed app, and records the absolute path of the environment’s Python. Keep that environment in place. This is a local developer build. Moving to another Mac requires recreating the environment and rebuilding. An ordinary `zsh ./build.sh` omits this provider. The [libgphoto2 helper](GPHOTO.md) can be enabled independently.
+```zsh
+zsh ./build-studio.zsh
+# Set app to the candidate actually built, including any alternate name.
+app="$PWD/.local/build/FX3 Director.app"
+BLACKMAGIC_TEST_BUNDLE="$app" swift test --filter BlackmagicCameraTests
+```
+
+The bridge tests use synthetic frames, messages and passwords with disposable preferences. The optional bundle check runs a disconnected status request and closes the helper; it never initiates pairing. These checks do not qualify a physical phone or the staged app on hardware.
+
+The build checks the installed package versions, copies the bridge, approved protocol files and licence into the signed staged app, and records the absolute path of `.local/blackmagic/bin/python`. Keep that environment in place. This is a local developer build: moving the checkout or using another Mac requires recreating the environment and rebuilding. The wrapper also includes the [libgphoto2 helper](GPHOTO.md) and the local Gemma runtime.
 
 ## Compatibility and credits
 
-Remote Camera pairing, live preview, ISO and a short phone recording were tested with a standalone client on a Galaxy S23 Ultra running Blackmagic Camera for Android 3.6.1.0001. The integrated UI has offline coverage. Check it on the intended phone before relying on it for a shoot. Other devices and app versions remain unverified.
+An earlier standalone-client report covered Remote Camera pairing, live preview, ISO and a short phone recording on a Galaxy S23 Ultra running Blackmagic Camera for Android 3.6.1.0001. That history does not verify the current staged bundle on hardware. The integrated UI has offline coverage. Check it on the intended phone before relying on it for a shoot. Other devices and app versions remain unverified.
 
-The [pinned modules](../Helpers/Blackmagic/vendor/cineremote.json) and schemas come from [CineRemote](https://github.com/jimmyvegas29/cineremote/tree/v1.1.12/cineremote) by jimmyvegas29 and CineRemote contributors, under the [MIT licence](../Helpers/Blackmagic/vendor/cineremote/LICENSE). This is a community implementation. When updating camera support, review upstream releases for CineRemote and [libgphoto2](https://github.com/gphoto/libgphoto2), refresh the affected helper, pins and [credits](../ACKNOWLEDGEMENTS.md), then rebuild and rerun the offline checks.
+The [pinned modules](../Helpers/Blackmagic/vendor/cineremote.json) and schemas come from [CineRemote](https://github.com/jimmyvegas29/cineremote/tree/v1.1.12/cineremote) by jimmyvegas29 and CineRemote contributors, under the [MIT licence](../Helpers/Blackmagic/vendor/cineremote/LICENSE). This is a community implementation. When updating camera support, follow the [camera dependency procedure](../tools/camera-updates/README.md) for CineRemote and [libgphoto2](https://github.com/gphoto/libgphoto2), refresh the affected helper, pins and [credits](../ACKNOWLEDGEMENTS.md), then rebuild and rerun the offline checks.

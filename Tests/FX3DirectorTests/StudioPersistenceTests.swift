@@ -6,7 +6,7 @@ import Testing
 /// Avoid standard preferences, production archives, discovery and live connections.
 @MainActor private struct RestartFixture {
     let suite = "RestartTests.\(UUID())"
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
     var file: URL { directory.appendingPathComponent("script.json") }
 

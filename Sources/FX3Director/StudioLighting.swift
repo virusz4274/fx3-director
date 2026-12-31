@@ -191,13 +191,26 @@ import StudioCore
             equipment = next
             previousScene = nil
             return result
-        } catch {
+        } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            // The scene may already reference these assignments. Rolling them
+            // back could silently retarget or disconnect its saved roles.
+            equipment = next
+            previousScene = nil
+            let warning = "The scene save could not be verified and may have changed. New light assignments were not rolled back. Reopen FX3 Director and check the scene and light assignments."
+            profileProblem = warning
+            status = warning
+            throw uncertain
+        } catch let saveError {
             do { try equipment.save(defaults, replacing: next) }
             catch {
-                profileProblem = "The scene could not be saved. Reopen the app to check light assignments."
-                throw LightingError(profileProblem ?? error.localizedDescription)
+                var warning = "The scene could not be saved. Reopen the app to check light assignments."
+                if let cleanup = saveError as? StudioStorage.ArchiveFile.CandidateCleanupFailed {
+                    warning += " " + cleanup.localizedDescription
+                }
+                profileProblem = warning
+                throw LightingError(warning)
             }
-            throw error
+            throw saveError
         }
     }
 

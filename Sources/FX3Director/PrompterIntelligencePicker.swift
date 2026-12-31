@@ -101,7 +101,7 @@ struct PrompterIntelligencePicker: View {
         } else if supported(model) {
             HStack {
                 Button(models.problem == nil ? "Download \(size)" : "Retry download · \(size)") {
-                    models.download(model)
+                    session.downloadModel(model)
                 }
             }.disabled(!editable)
             Text("Optional download from Google on Hugging Face. Regular tracking works without it.")

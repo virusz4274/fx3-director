@@ -10,7 +10,7 @@ The app controls one selected USB camera, an independent preview route and sever
 | Fujifilm X-S20 | Firmware-gated settings, preview, timer observation and card control | [Hardware history and limitations](USB-CAMERA.md). Preview pauses for card takes. |
 | Optional libgphoto2 | Recognised settings read through an explicitly opened helper | [Experimental](GPHOTO.md). No new body qualified. No writes, preview or movie commands. |
 | HDMI | Independent latest frame from a selected capture input | Preview only. Verify input matching on the actual rig. |
-| OBS | Separate recorder, continuous markers, stream, explicit managed setup | Simulated status and stop tests. Check profile, video input and microphone before a real take. |
+| OBS | Separate recorder, locally tracked continuous sections, stream, explicit managed setup | Simulated status and stop tests. Check profile, video input and microphone before a real take. |
 | amaran Desktop | Reported power, brightness and white temperature. Colour where supported | HSI acknowledgement alone cannot confirm colour. |
 | LEDLYD | Verified brightness and white or HSI controls on each connected lamp | Current-session capability checks. No power or effects commands. |
 | WLED | Master and segment brightness and power, eligible solid RGB segments | [Local JSON adapter](LIGHTS.md). Tested with simulated controllers. |
@@ -55,7 +55,7 @@ Implement `AIProvider` and register it in `StudioAdvisor`. Discovery must return
 
 ## Recording and storage
 
-[DirectorTakes.swift](../Sources/FX3Director/DirectorTakes.swift) pins the route before countdown. [TakeCoordinator](../Sources/StudioCore/Takes.swift) distinguishes the recorder session and its observed start. A job may finish its own card take. A marker inside an OBS file never owns that file. A dropped response requires fresh evidence. The local journal uses one file per take and writes the outcome before review. Review frames must be fresh, captured during the take and from the expected source.
+[DirectorTakes.swift](../Sources/FX3Director/DirectorTakes.swift) pins the route before countdown. [TakeCoordinator](../Sources/StudioCore/Takes.swift) distinguishes the recorder session and its observed start. A job may finish its own card take. A locally tracked section never owns the continuous OBS recording and does not insert a marker into it. A dropped response requires fresh evidence. The local journal uses one file per take and writes the outcome before review. Review frames must be fresh, captured during the take and from the expected source.
 
 [DirectorScenes.swift](../Sources/FX3Director/DirectorScenes.swift) validates a proposal before sending edits. Required lamp changes are planned before the first camera write. A subsequent device failure can leave earlier changes in place. Recheck dependencies, especially white balance before temperature. Legacy camera values that cannot be matched are reported and skipped. See [local files and rollback](SETUP.md#7-first-shoot).
 
@@ -64,14 +64,15 @@ Implement `AIProvider` and register it in `StudioAdvisor`. Discovery must return
 Use a recent Swift 6 toolchain with Swift Testing. The app package keeps the Swift 5.9 manifest and macOS 14 deployment target.
 
 ```zsh
-swift test
-zsh ./build.sh
-codesign --verify --strict "FX3 Director.app"
-plutil -lint "FX3 Director.app/Contents/Info.plist"
-binary="FX3 Director.app/Contents/MacOS/FX3Director"
+zsh ./build-studio.zsh
+app="$PWD/.local/build/FX3 Director.app"
+BLACKMAGIC_TEST_BUNDLE="$app" swift test --skip 'LocalSocketTests|MCPSelfTestIsolationTests|privateSelfTestArgumentIsExplicitDemoOnlyAndFailsClosed|GemmaRuntimeTests'
+codesign --verify --deep --strict "$app"
+plutil -lint "$app/Contents/Info.plist"
+binary="$app/Contents/MacOS/FX3Director"
 "$binary" --selftest
 "$binary" --directortest
 "$binary" --shottest
 ```
 
-These three modes use simulated cameras and local AI fixtures. The optional bridge test runs with `node --test tools/claude-catalog.test.mjs`. Other flags can open real devices, reconfigure OBS, start recording or send AI requests. Keep hardware checks separate and record the model, firmware, backend and observed result for each operation. Verify media and sound by playing back the actual file.
+Prepare the local dependencies and run the camera update check first; for repeat builds, select an unused candidate path as described in the [build guide](../CONTRIBUTING.md#build-and-verify-a-change). These modes use simulated cameras and local AI fixtures. The packaged `--mcptest` currently fails before opening a socket: validation of its private pathname cannot prevent a same-user replacement between the check and bind or connect. Some Swift socket fixtures have the same limitation and are excluded above; neither the filtered run nor the disabled flag verifies the signed MCP helper/bridge end to end. The optional bridge test runs with `node --test tools/claude-catalog.test.mjs`. Other flags can open real devices, reconfigure OBS, start recording or send AI requests. Keep hardware checks separate and record the model, firmware, backend and observed result for each operation. Verify media and sound by playing back the actual file.

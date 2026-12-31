@@ -4,7 +4,7 @@ import Testing
 @testable import FX3Director
 
 private func scratchDirectory() throws -> URL {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     return directory
 }

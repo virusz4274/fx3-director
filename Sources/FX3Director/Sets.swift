@@ -154,6 +154,9 @@ enum Slot: String, CaseIterable, Identifiable {
     private let pictureDirectory: URL
     @Published private(set) var available = true
     @Published private(set) var problem: String?
+    /// A later successful save does not remove a private temporary file that
+    /// an earlier failed cleanup could not verify.
+    @Published private(set) var cleanupWarning: String?
     private struct Archive: Codable, Equatable {
         var version: Int
         var recipes: [String: Recipe]
@@ -178,6 +181,13 @@ enum Slot: String, CaseIterable, Identifiable {
                 try save(migrated)
                 recipes = migrated
             }
+        } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            available = false
+            problem = "Quick Sets are unavailable. " + uncertain.localizedDescription
+        } catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+            available = false
+            cleanupWarning = cleanup.localizedDescription
+            problem = "Quick Sets are unavailable. " + cleanup.localizedDescription
         } catch {
             available = false
             problem = "Quick Sets are unavailable. Couldn’t open sets.v2.json or migrate sets.json. The original files are unchanged."
@@ -255,8 +265,9 @@ enum Slot: String, CaseIterable, Identifiable {
         pictureDirectory.appendingPathComponent(recipe.picture.lastPathComponent)
     }
 
-    /// Stage a new reference before changing the slot. A failed archive write
-    /// can then discard only this new picture and leave the old pair intact.
+    /// Stage a new reference before changing the slot. Discard it only when
+    /// the archive definitely was not installed; an uncertain archive may
+    /// already refer to the staged picture.
     private func commit(_ slot: Slot, recipe: Recipe, image: CGImage?) {
         guard available else { return }
         var updated = recipe.portable
@@ -281,6 +292,17 @@ enum Slot: String, CaseIterable, Identifiable {
             recipes = copy
             problem = nil
             if staged != nil { pictures += 1 }
+        } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            // Keep both old and staged pictures: either may be referenced by
+            // the archive. Never publish the proposed recipe as confirmed.
+            available = false
+            problem = "Quick Sets are unavailable. " + uncertain.localizedDescription
+        } catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+            // The archive was not installed, so only this new picture can be
+            // discarded. The archive's own cleanup guidance remains visible.
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            cleanupWarning = cleanup.localizedDescription
+            report(cleanup.localizedDescription)
         } catch {
             if let staged { try? FileManager.default.removeItem(at: staged) }
             if let conflict = error as? StudioStorage.Conflict {
@@ -324,6 +346,10 @@ struct SetsRow: View {
             }
             if let error = sets.problem {
                 Label(error, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let warning = sets.cleanupWarning, !(sets.problem?.contains(warning) ?? false) {
+                Label(warning, systemImage: "exclamationmark.triangle")
                     .fixedSize(horizontal: false, vertical: true)
             }
             if sets.available {

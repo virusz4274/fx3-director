@@ -83,8 +83,9 @@ extension OBS {
     func startRecording() async throws {
         guard !commandInFlight else { throw CameraError("Another OBS command is pending.") }
         statusRevision &+= 1
+        commandKind = .recording
         commandInFlight = true
-        defer { commandInFlight = false }
+        defer { commandInFlight = false; commandKind = nil }
         if recording { return }
         if let free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < 5_000_000_000 {
             throw CameraError("Less than 5 GB is free on this Mac. Clear some space before recording.")
@@ -101,8 +102,9 @@ extension OBS {
     @discardableResult func stopRecording() async throws -> String? {
         guard !commandInFlight else { throw CameraError("Another OBS command is pending.") }
         statusRevision &+= 1
+        commandKind = .recording
         commandInFlight = true
-        defer { commandInFlight = false }
+        defer { commandInFlight = false; commandKind = nil }
         guard recording, let began = recordingSince else { return nil }
         try await refresh()
         guard recording, began == recordingSince else {
@@ -137,8 +139,9 @@ extension OBS {
         }
         guard !commandInFlight else { throw CameraError("Another OBS command is pending.") }
         try validate()
+        commandKind = .stream
         commandInFlight = true
-        defer { commandInFlight = false }
+        defer { commandInFlight = false; commandKind = nil }
         try await refresh()
         try validate()
         if !choice.ending {

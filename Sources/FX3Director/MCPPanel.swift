@@ -29,6 +29,7 @@ private final class MCPDialog: ObservableObject {
 struct MCPPanel: View {
     @ObservedObject var workspace: MCPWorkspace
     @ObservedObject var library: SceneLibrary
+    let onReview: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var dialog = MCPDialog()
     private var setup: MCPSetup { .init(demo: workspace.demo) }
@@ -197,13 +198,79 @@ struct MCPPanel: View {
                 if client.scene != nil {
                     Text("Only camera and light settings are shared. Names, pictures and notes stay private.").font(.caption)
                 }
-                if let review = client.pending { reviewRow(client, review) }
+                if client.pending != nil {
+                    Divider()
+                    Text("An assistant request is ready to review.").font(.callout)
+                    Button("Review assistant request") {
+                        // Capture the request before dismissal; the host opens
+                        // the nonmodal inspector after the sheet has closed.
+                        onReview()
+                        dismiss()
+                    }
+                }
             }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    @ViewBuilder private func reviewRow(_ client: MCPConnection, _ review: MCPConnection.Review) -> some View {
-        Divider()
+/// Keep the consequence visible in either review surface without sending
+/// details of the existing plan or its history to the assistant.
+enum MCPShotPlanReviewCopy {
+    static func headline(replacing: Bool) -> String {
+        replacing ? "Replace the current shot plan?" : "Load this shot plan?"
+    }
+
+    static func action(replacing: Bool) -> String {
+        replacing ? "Replace shot plan" : "Load shot plan"
+    }
+
+    static func explanation(replacing: Bool) -> String {
+        if replacing {
+            return ShotChecklistText.replacementWarning
+        }
+        return "This loads a Director shot plan without starting a recording. Your separate My script draft and existing recordings are unchanged."
+    }
+}
+
+/// The same review and captured ID can be shown in either the setup panel or
+/// the nonmodal inspector. Approval is always revalidated by the workspace.
+struct MCPReviewCard: View {
+    @ObservedObject var workspace: MCPWorkspace
+    let client: MCPConnection
+    let review: MCPConnection.Review
+
+    private var actionLabel: String {
+        switch review.action {
+        case .adjustments: return "Apply settings"
+        case .draft(_, let previous): return previous.isEmpty ? "Load script" : "Replace draft"
+        case .shotPlan: return MCPShotPlanReviewCopy.action(replacing: workspace.director.script != nil)
+        }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let expired = review.expires <= .now
+            let seconds = max(0, Int(ContinuousClock.now.duration(to: review.expires).components.seconds) + 1)
+            VStack(alignment: .leading, spacing: 8) {
+                Divider()
+                HStack {
+                    Text(verbatim: "\(client.label) · connection \(String(client.id.uuidString.prefix(8)))").font(.caption.bold())
+                    Spacer()
+                    Text(expired ? "Expired" : "Expires in \(seconds)s").font(.caption).foregroundStyle(.secondary)
+                }
+                details
+                HStack {
+                    Button("Cancel request") { workspace.cancel(client, id: review.id) }
+                    Spacer()
+                    Button(actionLabel) { Task { await workspace.accept(client, id: review.id) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(expired || client.pending?.id != review.id)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var details: some View {
         switch review.action {
         case .adjustments(let plan, _):
             Text("Review equipment changes").font(.headline)
@@ -212,12 +279,44 @@ struct MCPPanel: View {
             Text(previous.isEmpty ? "Load into My script?" : "Replace the current My script draft?").font(.headline)
             ScrollView { Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                 .frame(maxHeight: 145)
+        case .shotPlan(let plan, _):
+            let replacing = workspace.director.script != nil
+            Text(MCPShotPlanReviewCopy.headline(replacing: replacing)).font(.headline)
+            if replacing {
+                Label {
+                    Text(MCPShotPlanReviewCopy.explanation(replacing: true))
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                }
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(MCPShotPlanReviewCopy.explanation(replacing: false))
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    field("Plan title", plan.title)
+                    field("Visual idea", plan.look)
+                    ForEach(Array(plan.shots.enumerated()), id: \.offset) { index, shot in
+                        Divider()
+                        Text("Shot \(index + 1) · \(shot.seconds) seconds requested").font(.subheadline.bold())
+                        field("Title", shot.title)
+                        field("Line", shot.line)
+                        field("Framing cue", shot.framing)
+                        field("Light cue", shot.light)
+                    }
+                    Text("Longer spoken lines may extend a shot’s timed duration.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 260)
         }
-        HStack {
-            Button("Cancel request") { workspace.cancel(client, id: review.id) }
-            Spacer()
-            Button("Apply") { Task { await workspace.accept(client, id: review.id) } }
-                .buttonStyle(.borderedProminent)
-        }
+    }
+
+    private func field(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if value.isEmpty { Text("(empty)").foregroundStyle(.secondary) }
+            else { Text(verbatim: value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

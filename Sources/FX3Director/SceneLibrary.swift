@@ -120,6 +120,16 @@ struct NamedScene: Identifiable, Codable, Equatable {
         if let problem { throw CameraError(problem) }
         let latest = savedSetup ?? updated.first(where: { $0.id == lastSetupID })?.id
         do { try store?.save(Archive(version: 1, scenes: updated, lastSetupID: latest)) }
+        catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            problem = uncertain.localizedDescription
+            throw uncertain
+        }
+        catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+            // Keep the private-draft warning visible even if the operation is
+            // retried or its transient error banner is dismissed.
+            problem = cleanup.localizedDescription
+            throw cleanup
+        }
         catch let conflict as StudioStorage.Conflict {
             problem = conflict.localizedDescription
             throw conflict
@@ -162,6 +172,17 @@ struct NamedScene: Identifiable, Codable, Equatable {
         if let index = updated.firstIndex(where: { $0.id == scene.id }) { updated[index] = scene }
         else { updated.append(scene) }
         do { try commit(updated, savedSetup: rememberSetup ? scene.id : nil) }
+        catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            // The installed archive may refer to this picture. Retain it as
+            // well as every old picture until the operator checks the library.
+            throw uncertain
+        }
+        catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+            // No archive was installed; remove only this staged image and
+            // propagate the archive's private-temporary-file guidance.
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            throw cleanup
+        }
         catch {
             if let staged { try? FileManager.default.removeItem(at: staged) }
             throw error
@@ -193,7 +214,8 @@ struct NamedScene: Identifiable, Codable, Equatable {
         let directory = (store?.url.deletingLastPathComponent() ?? StudioStorage.directory).resolvingSymlinksInPath()
         let target = url.resolvingSymlinksInPath()
         let parent = target.deletingLastPathComponent()
-        let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json", "prompter.v1.json"]
+        let reserved = ["scenes.v1.json", "sets.v2.json", "sets.json", "script.json", "rig.json", "prompter.v1.json",
+                        "take-flags.v1.json"]
         if (parent.path == directory.path && reserved.contains(target.lastPathComponent.lowercased())) ||
             (parent.deletingLastPathComponent().path == directory.path &&
              ["takes", "scene images"].contains(parent.lastPathComponent.lowercased())) {

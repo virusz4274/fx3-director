@@ -4,7 +4,7 @@ import Testing
 
 @MainActor struct GemmaRuntimeTests {
     @Test func missingHelperCannotAnswer() async {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let missing = TestScratch.parent.appendingPathComponent(UUID().uuidString)
         let runtime = GemmaRuntime(executable: missing)
         do {
             try await runtime.prepare(modelURL: missing)
@@ -20,7 +20,7 @@ import Testing
     @Test func stoppingAnUnreadyHelperInvalidatesItsLaunch() async throws {
         // Simulate slow model loading without opening a listener or accessing a model.
         let files = FileManager.default
-        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: directory) }
         let helper = directory.appendingPathComponent("Stub")

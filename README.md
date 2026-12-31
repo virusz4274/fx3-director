@@ -25,6 +25,7 @@ Preview your shot, control cameras and lights, save repeatable setups, and follo
 | **Colour** | 7 colour looks, correction sliders, and "match this picture" for a reference you like. |
 | **Records through OBS** | Landscape, vertical, sales call and live. Your mic and the other person are saved on separate tracks. |
 | **Writes the script** | Tell it what you're making. It plans the shots and shows your lines on a teleprompter. |
+| **Shot checklist** | Add or edit shots, record attempts locally, flag a take and choose when each shot is done. |
 | **[Teleprompter](docs/PROMPTER.md)** | Show the selected shot’s lines over the preview while you record. Keep a Mac window, overlay or phone connected across shots and retakes, or paste your own script. Follow English speech or use timed scrolling. |
 | **Reviews the take** | With permission, the selected AI provider reviews up to three stills from a directed take. An X-S20 card take with USB alone skips this step. |
 | **Cleans up skin** | Softens spots on a copy of a local video. Automatic cleanup applies to OBS video and reel files. |
@@ -42,18 +43,20 @@ Preview your shot, control cameras and lights, save repeatable setups, and follo
 
 **For optional AI direction, scripts and review**, choose [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/cli-reference) with your own account. Provider usage limits and charges may apply. See [AI setup and testing limits](docs/AI.md), including the optional Claude model catalogue bridge. Manual controls, saved looks, colour correction and recording work locally.
 
-**To use the studio from an existing chat**, open **Studio → External assistants (MCP)**. [Connect Codex, Claude Code or another local MCP client](docs/MCP.md) to check readings, share one preview or review proposed changes on the Mac. External access starts off and works independently of in-app direction.
+**To use the studio from an existing chat**, open **Studio → External assistants (MCP)**. [Connect Codex, Claude Code or another local MCP client](docs/MCP.md) to check readings, share one preview, or review a proposed shot plan or equipment changes on the Mac. External access starts off and works independently of in-app direction.
 
 **To follow a script in your own words**, choose **Prompter → Follow my voice → Hybrid intelligence**. [Local voice tracking and optional models](docs/PROMPTER.md#follow-paraphrases) cover Apple Intelligence and the Gemma-enabled build. Ordinary voice tracking remains the default.
 
 ## Install
 
-Download or clone the [Studio-Mac app repository](https://github.com/virusz4274/fx3-director). Build and open the app from its root folder.
+Download or clone the [FX3 Director repository](https://github.com/virusz4274/fx3-director). Prepare the local dependencies and run the camera update check as described in the [build guide](CONTRIBUTING.md#build-and-verify-a-change). Then stage and open the full-feature app:
 
 ```bash
-zsh build.sh
-open "FX3 Director.app"
+zsh ./build-studio.zsh
+open ".local/build/FX3 Director.app"
 ```
+
+The build leaves any existing app untouched. Close another open copy before opening the candidate. For a repeat build, choose an unused output path as shown in the build guide.
 
 No camera yet? Choose **Try demo**, then **Simulate take** to practise without saving video. Use the camera menu at the top left to switch models.
 
@@ -66,6 +69,7 @@ For the X-S20, use **USB Tether Shooting Auto** in movie standby. Select **Fujif
 - **Monitor** in the toolbar chooses the USB or HDMI preview. Choose **Guides** for a rule-of-thirds grid or a centred 9:16 guide. Both are preview overlays.
 - **Option-Command-I** shows or hides the inspector. Choose **Studio** for camera settings, colour and quick sets, **Lights** for lamps, **Director** for shots, **Prompter** for the reader, or **Output** for OBS and video cleanup.
 - **Studio → Save this setup…** captures camera settings, lights and the monitor look. Check the suggested light roles and choose **Save scene**. Next time, reconnect your equipment and choose **Review last setup…**. **Scenes** opens the full library and equipment profiles. Quick sets apply immediately.
+- In **Director**, add a shot or review a plan from an assistant. **Retake** prepares the same shot; **Done & next** marks it done and selects the next. Recording still requires a separate action.
 - See [what survives a restart](docs/SETUP.md#what-survives-a-restart) for saved lights, framing, script progress and output preferences.
 
 **Check Destination below the picture.** The X-S20 defaults to **Record to card**. Check the camera indicator and play back a test clip. With OBS connected, choose **Destination → OBS** for **Record in OBS**. With the FX3, connecting OBS automatically selects it as the destination. Verify the scene and inputs in OBS. See [X-S20 recording limits](docs/USB-CAMERA.md) and [setup and shortcuts](docs/SETUP.md).
@@ -114,6 +118,7 @@ If you try another camera or light, [share your results](CONTRIBUTING.md).
 ## Good to know
 
 - USB control uses model-specific commands. Test a short take before a shoot. Simultaneous HDMI monitoring and X-S20 card recording still need hardware verification.
+- Some local saves run on the app’s UI thread. If storage stalls, controls including Stop can become unresponsive; stop recording directly on the camera, phone or in OBS if needed.
 - Play back a short recording to check sound and focus.
 - Use the built-in looks as a starting point and adjust for your room.
 

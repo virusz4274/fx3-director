@@ -21,6 +21,7 @@ import StudioCore
         enum Action {
             case adjustments(MCPAdjustmentPlan, scene: UUID?)
             case draft(text: String, previous: String)
+            case shotPlan(MCPShotPlan, revision: UUID)
         }
         let id: String
         let action: Action
@@ -31,6 +32,51 @@ import StudioCore
         self.id = id
         self.label = label
     }
+}
+
+private enum MCPPlanReviewError: Error {
+    case disconnected, expired, busy, connectionUnverified
+}
+
+/// A save that may have installed a plan is not an ordinary failure or an
+/// uncertain device adjustment. Never expose the underlying error to a client.
+enum MCPPlanArchiveUncertainty {
+    static let localStatus = "archive_unverified"
+    static let message = "The saved shot plan may have changed. Reopen FX3 Director and inspect the plan before continuing."
+
+    static func wireResult(for error: Error) -> AIJSON {
+        if error is StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            return ["status": "outcome_unknown", "reason": "archive_unverified"]
+        }
+        return ["status": "failed"]
+    }
+
+    static func matches(_ result: AIJSON) -> Bool {
+        result["status"] as? String == "outcome_unknown" && result["reason"] as? String == "archive_unverified"
+    }
+
+    static func localResult(for result: AIJSON, clientLabel: String) -> (status: String, message: String)? {
+        guard matches(result) else { return nil }
+        return (localStatus, "\(clientLabel): \(message)")
+    }
+}
+
+/// A local, content-free notice for one completed review. The request ID is
+/// the app-generated operation ID, never the caller's supplied request text.
+struct MCPReviewOutcome: Identifiable, Equatable, Sendable {
+    struct ID: Hashable, Sendable {
+        let clientID: UUID
+        let requestID: String
+    }
+    let id: ID
+    let clientLabel: String
+    let status: String
+}
+
+/// A temporary explanation for an approval that is still pending.
+struct MCPReviewFeedback: Identifiable, Equatable, Sendable {
+    let id: MCPReviewOutcome.ID
+    let message: String
 }
 
 struct MCPReply {
@@ -58,7 +104,12 @@ struct MCPReply {
     @Published private(set) var running = false
     @Published private(set) var problem: String?
     @Published private(set) var lastOutcome = ""
-    private let socket = StudioSocketServer()
+    @Published private(set) var reviewOutcomes: [MCPReviewOutcome] = []
+    @Published private(set) var reviewFeedback: MCPReviewFeedback?
+    private let socket: StudioSocketServer
+    // Direct-receive tests have no socket. A nil override always uses the real
+    // server probe, including in the app's simulated/demo mode.
+    private let testPeerHealth: (@MainActor (UUID) -> Bool)?
     private var timer: Task<Void, Never>?
     private var applying = false
     private var attempts: [ContinuousClock.Instant] = []
@@ -67,17 +118,40 @@ struct MCPReply {
     private var generation = UUID()
     private let defaults: UserDefaults?
     private static let preference = "studio.externalAssistants.enabled"
+    private static let reviewOutcomeLimit = 64
     static let unavailable = MCPReply.failure("studio_unavailable", "Open FX3 Director → Studio → External assistants (MCP).")
 
-    init(director: Director, reader: PrompterSession, preferences: UserDefaults? = nil) {
+    init(director: Director, reader: PrompterSession, preferences: UserDefaults? = nil,
+         testPeerHealth: (@MainActor (UUID) -> Bool)? = nil, socket: StudioSocketServer? = nil) {
         self.director = director
         self.reader = reader
+        self.testPeerHealth = testPeerHealth
+        self.socket = socket ?? StudioSocketServer()
         demo = director.camera.simulatedOnly
         defaults = demo ? nil : preferences
     }
 
     var modeAllowed: Bool { demo || !director.camera.demo }
     var needsAttention: Bool { clients.contains { $0.pending != nil } }
+
+    func dismissReviewOutcome(_ id: MCPReviewOutcome.ID) {
+        reviewOutcomes.removeAll { $0.id == id }
+    }
+
+    /// Keep only bounded, generic results. Publish a single coherent array for
+    /// each completion, even when an earlier result for this ID is superseded.
+    private func rememberOutcome(_ client: MCPConnection, id: String, status: String) {
+        let accepted = ["applied", "cancelled", "expired", "disconnected", "stale_snapshot",
+                        "failed", "partial", "outcome_unknown", "busy", "permission_denied",
+                        "connection_unverified", MCPPlanArchiveUncertainty.localStatus]
+        let safeStatus = accepted.contains(status) ? status : "outcome_unknown"
+        let key = MCPReviewOutcome.ID(clientID: client.id, requestID: id)
+        if reviewFeedback?.id == key { reviewFeedback = nil }
+        var next = reviewOutcomes.filter { $0.id != key }
+        next.append(.init(id: key, clientLabel: client.label, status: safeStatus))
+        if next.count > Self.reviewOutcomeLimit { next.removeFirst(next.count - Self.reviewOutcomeLimit) }
+        reviewOutcomes = next
+    }
 
     func openWindow() {
         if defaults?.bool(forKey: Self.preference) == true && !running && modeAllowed { enable() }
@@ -121,10 +195,19 @@ struct MCPReply {
         running = false
         timer?.cancel()
         timer = nil
+        let pending = clients.compactMap { client in client.pending.map { (client, $0.id) } }
+        for (client, id) in pending {
+            client.pending = nil
+            client.outcomes[id] = ["id": id, "status": "cancelled", "mode": mode]
+            rememberOutcome(client, id: id, status: "disconnected")
+        }
         clients.removeAll()
         socket.stop()
         problem = nil
-        lastOutcome = ""
+        if !pending.isEmpty {
+            let labels = Array(Set(pending.map { $0.0.label })).sorted().joined(separator: ", ")
+            lastOutcome = "\(labels): Pending requests cancelled when connections were turned off. Nothing was changed."
+        }
     }
 
     // A helper can reconnect automatically. Keep reads paused until the Mac
@@ -149,7 +232,13 @@ struct MCPReply {
 
     private func remove(_ id: UUID) {
         guard let index = clients.firstIndex(where: { $0.id == id }) else { return }
-        clients[index].pending = nil
+        let client = clients[index]
+        if let review = client.pending {
+            client.pending = nil
+            client.outcomes[review.id] = ["id": review.id, "status": "cancelled", "mode": mode]
+            rememberOutcome(client, id: review.id, status: "disconnected")
+            lastOutcome = "\(client.label): Pending request cancelled on disconnect. Nothing was changed."
+        }
         clients.remove(at: index)
     }
 
@@ -250,7 +339,7 @@ struct MCPReply {
                     return .failure("unknown_operation", "Check the request in the original connection.")
                 }
                 return .init(result: outcome)
-            case "propose_adjustments", "propose_scene", "stage_prompter_draft":
+            case "propose_adjustments", "propose_scene", "stage_prompter_draft", "stage_shot_plan":
                 return try propose(client, tool, arguments)
             default: return .failure("invalid_arguments", "Unsupported request.")
             }
@@ -275,10 +364,12 @@ struct MCPReply {
         client.snapshot = (UUID().uuidString, .now + .seconds(90), MCPReadings(director))
     }
 
-    private var canChange: Bool {
-        !applying && !director.editsLocked && director.busy == nil && director.takeSince == nil &&
+    private var studioReadyToChange: Bool {
+        !director.editsLocked && director.busy == nil && director.takeSince == nil &&
         !director.lighting.manualEditInProgress
     }
+
+    private var canChange: Bool { !applying && studioReadyToChange }
 
     private func status(_ client: MCPConnection) -> AIJSON {
         makeSnapshot(client)
@@ -388,6 +479,15 @@ extension MCPWorkspace {
                 return .failure("invalid_arguments", "Provide a readable plain text draft.")
             }
             action = .draft(text: text, previous: reader.draft)
+        } else if tool == "stage_shot_plan" {
+            guard !reader.active, !reader.testing else { return .failure("busy", "End the reader and microphone test first.") }
+            guard !director.scriptUnreadable else {
+                return .failure("archive_unavailable", "The saved shot plan cannot be changed in this window. Reopen FX3 Director and inspect it before requesting a new review.")
+            }
+            guard let plan = MCPShotPlan(arguments: args) else {
+                return .failure("invalid_arguments", "Check the shot plan and its limits.")
+            }
+            action = .shotPlan(plan, revision: director.scriptRevision)
         } else {
             guard let snapshot = client.snapshot, snapshot.id == args["snapshotRef"] as? String,
                   snapshot.expires > .now, snapshot.readings.isCurrent(director) else { return Self.stale }
@@ -400,7 +500,7 @@ extension MCPWorkspace {
         }
         let id = UUID().uuidString
         let outcome: AIJSON = ["id": id, "status": "pending_review", "mode": mode,
-                               "message": "Review this request in FX3 Director → Studio → External assistants (MCP)."]
+                               "message": "Choose Review assistant request beside studio activity in FX3 Director."]
         client.requests[request] = (digest, id)
         client.outcomes[id] = outcome
         client.pending = .init(id: id, action: action, expires: .now + .seconds(90))
@@ -412,6 +512,10 @@ extension MCPWorkspace {
         guard client.pending?.id == id else { return }
         client.pending = nil
         client.outcomes[id] = ["id": id, "status": status, "mode": mode]
+        rememberOutcome(client, id: id, status: status)
+        lastOutcome = status == "expired"
+            ? "\(client.label): Request expired. Nothing was changed."
+            : "\(client.label): Request cancelled. Nothing was changed."
         objectWillChange.send()
     }
 
@@ -419,13 +523,28 @@ extension MCPWorkspace {
     /// the exact review ID so a late click cannot approve its replacement.
     func accept(_ client: MCPConnection, id: String) async {
         guard active(client), let review = client.pending, review.id == id else { return }
+        guard !Task.isCancelled else { cancel(client, id: id); return }
         guard review.expires > .now else { cancel(client, id: id, status: "expired"); return }
-        guard canChange else { lastOutcome = "Finish the current action or take before applying."; return }
-        client.pending = nil
+        guard canChange else {
+            let message = "\(client.label): Finish the current action or take before applying."
+            reviewFeedback = .init(id: .init(clientID: client.id, requestID: id), message: message)
+            lastOutcome = message
+            return
+        }
+        if case .shotPlan = review.action, reader.active || reader.testing {
+            let message = "\(client.label): End the reader and microphone test before loading the shot plan."
+            reviewFeedback = .init(id: .init(clientID: client.id, requestID: id), message: message)
+            lastOutcome = message
+            return
+        }
+        if reviewFeedback?.id == MCPReviewOutcome.ID(clientID: client.id, requestID: id) { reviewFeedback = nil }
+        // Keep a plan review identifiable until its synchronous final commit
+        // check. Other actions retain their existing in-flight behavior.
+        if case .shotPlan = review.action {} else { client.pending = nil }
         applying = true
         defer { applying = false; objectWillChange.send() }
         client.outcomes[id] = ["id": id, "status": "applying", "mode": mode]
-        lastOutcome = "Applying the reviewed request…"
+        lastOutcome = "\(client.label): Applying the reviewed request…"
         var outcome: AIJSON
         switch review.action {
         case .draft(let text, let previous):
@@ -442,15 +561,87 @@ extension MCPWorkspace {
                 guard let ref else { return true }
                 return client.sceneRef == ref && client.scene.map(self.validScene) == true
             }
+        case .shotPlan(let plan, let revision):
+            outcome = applyShotPlan(plan, revision: revision, client: client, review: review)
+            if client.pending?.id == id { client.pending = nil }
         }
         outcome["id"] = id
         outcome["mode"] = mode
         client.outcomes[id] = outcome
+        let status = outcome["status"] as? String ?? "outcome_unknown"
+        let key = MCPReviewOutcome.ID(clientID: client.id, requestID: id)
+        let prior = reviewOutcomes.first { $0.id == key }?.status
+        // A reentrant expiry or disconnect can remove a still-identifiable
+        // plan review during its final save check, which then reports cancelled.
+        // Retain the earlier, more specific cause unless the actual result differs.
+        let retained: String
+        let archive = MCPPlanArchiveUncertainty.localResult(for: outcome, clientLabel: client.label)
+        if let archive { retained = archive.status }
+        else if status == "failed", outcome["reason"] as? String == "connection_unverified" { retained = "connection_unverified" }
+        else if status == "cancelled", let prior, prior == "disconnected" || prior == "expired" { retained = prior }
+        else { retained = status }
+        rememberOutcome(client, id: id, status: retained)
+        if let archive {
+            lastOutcome = archive.message
+            return
+        }
         switch outcome["status"] as? String {
-        case "applied": lastOutcome = "Applied the reviewed changes."
-        case "partial", "outcome_unknown": lastOutcome = "Some changes could not be confirmed. Check the equipment before continuing."
-        case "stale_snapshot": lastOutcome = "The setup or draft changed. Request a new review."
-        default: lastOutcome = "Couldn’t complete the request. Check current readings and permissions."
+        case "applied":
+            if case .shotPlan = review.action { lastOutcome = "\(client.label): Loaded the reviewed shot plan." }
+            else { lastOutcome = "\(client.label): Applied the reviewed changes." }
+        case "partial", "outcome_unknown":
+            lastOutcome = "\(client.label): Some changes could not be confirmed. Check the equipment before continuing."
+        case "stale_snapshot": lastOutcome = "\(client.label): The setup, draft or shot plan changed. Request a new review."
+        case "expired": lastOutcome = "\(client.label): Request expired. Nothing was changed."
+        case "cancelled": lastOutcome = "\(client.label): Request cancelled. Nothing was changed."
+        case "busy": lastOutcome = "\(client.label): The studio or reader became busy. Nothing was changed."
+        case "failed" where outcome["reason"] as? String == "connection_unverified":
+            lastOutcome = "\(client.label): Couldn’t verify the assistant connection. The shot plan was not changed; request a new review."
+        default: lastOutcome = "\(client.label): Couldn’t complete the request. Check current readings and permissions."
+        }
+    }
+
+    /// This has no suspension point: after the final review checks the Director
+    /// compares and saves the archive before publishing the replacement.
+    private func applyShotPlan(_ plan: MCPShotPlan, revision: UUID, client: MCPConnection,
+                               review: MCPConnection.Review) -> AIJSON {
+        do {
+            let replacement = plan.makeScript()
+            try director.replaceReviewedScript(replacement, expecting: revision) {
+                guard !Task.isCancelled else { throw CancellationError() }
+                guard self.active(client), client.pending?.id == review.id else { throw MCPPlanReviewError.disconnected }
+                guard review.expires > .now else { throw MCPPlanReviewError.expired }
+                guard self.studioReadyToChange, !self.reader.active, !self.reader.testing else { throw MCPPlanReviewError.busy }
+                // This detects a close whose main-queue callback is still
+                // pending. It is only a snapshot: a later close and the file
+                // replacement cannot be ordered atomically.
+                guard self.testPeerHealth?(client.id) ?? self.socket.peerIsHealthy(client.id) else {
+                    throw MCPPlanReviewError.connectionUnverified
+                }
+            }
+            return ["status": "applied", "shots": plan.shots.count]
+        } catch is CancellationError {
+            return ["status": "cancelled"]
+        } catch let error as MCPPlanReviewError {
+            switch error {
+            case .disconnected: return ["status": "cancelled"]
+            case .expired: return ["status": "expired"]
+            case .busy: return ["status": "busy"]
+            case .connectionUnverified: return ["status": "failed", "reason": "connection_unverified"]
+            }
+        } catch is StudioStorage.Conflict {
+            return ["status": "stale_snapshot"]
+        } catch let error as ShotPlanError {
+            switch error {
+            case .stale: return ["status": "stale_snapshot"]
+            case .busy: return ["status": "busy"]
+            case .unreadable, .invalid(_), .missingShot: return ["status": "failed"]
+            }
+        } catch {
+            // A post-install verification failure may have changed the saved
+            // archive even though the replacement was not published in memory.
+            // Never send paths, proposal contents, or raw error descriptions.
+            return MCPPlanArchiveUncertainty.wireResult(for: error)
         }
     }
 }

@@ -25,6 +25,12 @@ enum BlackmagicPipeError: LocalizedError {
 /// The caller encodes and decodes JSON. The transport enforces line boundaries
 /// and never replays a request, even if its outcome is unknown.
 final class BlackmagicPipe: BlackmagicChannel, @unchecked Sendable {
+    /// Explicitly supplied only by tests that launch a disconnected helper.
+    struct TestIsolation {
+        let home: URL
+        let temporaryDirectory: URL
+    }
+
     private static let limit = 4 * 1024 * 1024
     private let queue = DispatchQueue(label: "studio.blackmagic.pipe", qos: .userInitiated)
     private let child = Process()
@@ -34,11 +40,24 @@ final class BlackmagicPipe: BlackmagicChannel, @unchecked Sendable {
     private var started = false
     private var closed = false
 
-    init(python: URL, script: URL) {
+    /// The complete environment supplied to Process, before any platform
+    /// launcher adds its own variables to the executed interpreter.
+    static func launchEnvironment(testIsolation: TestIsolation?) -> [String: String] {
+        var environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8",
+                           "NO_PROXY": "*", "no_proxy": "*"]
+        if let testIsolation {
+            environment["HOME"] = testIsolation.home.path
+            environment["CFFIXED_USER_HOME"] = testIsolation.home.path
+            environment["TMPDIR"] = testIsolation.temporaryDirectory.path
+        }
+        return environment
+    }
+
+    init(python: URL, script: URL, testIsolation: TestIsolation? = nil) {
         child.executableURL = python
         child.arguments = ["-I", "-B", "-u", script.path]
-        child.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8",
-                             "NO_PROXY": "*", "no_proxy": "*"]
+        if let testIsolation { child.currentDirectoryURL = testIsolation.home }
+        child.environment = Self.launchEnvironment(testIsolation: testIsolation)
         child.standardInput = input
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice

@@ -6,9 +6,11 @@ struct MCPOptions {
     var demo = false
     var check = false
     var label = "other"
+    private(set) var selfTestEndpoint: StudioSelfTestEndpoint?
 
     init?(_ arguments: [String]) {
         var iterator = arguments.makeIterator()
+        var selfTestPath: String?
         while let flag = iterator.next() {
             switch flag {
             case "--demo" where !demo: demo = true
@@ -16,8 +18,16 @@ struct MCPOptions {
             case "--label" where label == "other":
                 guard let name = iterator.next(), ["codex", "claude"].contains(name) else { return nil }
                 label = name
+            case "--self-test-socket" where selfTestPath == nil:
+                guard let path = iterator.next() else { return nil }
+                selfTestPath = path
             default: return nil
             }
+        }
+        if let selfTestPath {
+            guard demo, let endpoint = try? StudioSelfTestEndpoint(validatingSocketPath: selfTestPath),
+                  (try? endpoint.validateSocket()) != nil else { return nil }
+            selfTestEndpoint = endpoint
         }
     }
 }
@@ -55,7 +65,15 @@ struct MCPInput {
             fputs("Usage: StudioMCP [--demo] [--label codex|claude] [--check] or StudioMCP --version\n", stderr)
             exit(64)
         }
-        let socket = StudioSocketClient(demo: options.demo)
+        let socket: StudioSocketClient
+        if let endpoint = options.selfTestEndpoint {
+            // An invalid test endpoint is fatal; it must never fall back to the
+            // user's ordinary demo or live socket.
+            guard let isolated = try? StudioSocketClient(demo: options.demo, testEndpoint: endpoint) else { exit(64) }
+            socket = isolated
+        } else {
+            socket = StudioSocketClient(demo: options.demo)
+        }
         if options.check {
             let request = try? MCPServer.encode(tool: "_health", args: [:], label: options.label)
             let data = request.flatMap { try? socket.request($0) }

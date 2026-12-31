@@ -74,7 +74,7 @@ The Swift implementation is independent. Lumen’s [frame codec](https://github.
 | `Tests.swift`, `LightTests.swift` | Checks |
 
 ## Change how it directs
-The director's instructions are in `Director.swift`, under `cameraPrompt` and `system`. Edit them and run `zsh build.sh` to rebuild.
+The director's instructions are in `Director.swift`, under `cameraPrompt` and `system`. Edit them and use the [staged build](../CONTRIBUTING.md#build-and-verify-a-change) to rebuild without replacing the existing app.
 
 ## Add a look
 Copy a line in `Sets.swift`, then change the name, the room, the camera and the light.

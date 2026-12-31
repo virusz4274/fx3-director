@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import StudioBridge
 import Testing
 @testable import StudioMCP
@@ -65,7 +66,8 @@ private final class Client {
         let tools = try #require(result["tools"] as? [JSONObject])
         #expect(tools.compactMap { $0["name"] as? String } == [
             "get_studio_status", "get_camera_settings", "get_lights", "compare_scene", "get_frame_stats",
-            "get_preview_frame", "propose_adjustments", "propose_scene", "stage_prompter_draft", "get_operation_status"
+            "get_preview_frame", "propose_adjustments", "propose_scene", "stage_prompter_draft", "stage_shot_plan",
+            "get_operation_status"
         ])
         for tool in tools {
             let schema = try #require(tool["inputSchema"] as? JSONObject)
@@ -121,6 +123,175 @@ private final class Client {
     #expect(!MCPTools.valid("start_recording", arguments: [:]))
 }
 
+@Test func shotPlanSchemaIsTypedAndSilentShotsAreAllowed() throws {
+    let definition = try #require(MCPTools.definitions.first { $0["name"] as? String == "stage_shot_plan" })
+    let schema = try #require(definition["inputSchema"] as? JSONObject)
+    let properties = try #require(schema["properties"] as? JSONObject)
+    let shots = try #require(properties["shots"] as? JSONObject)
+    let item = try #require(shots["items"] as? JSONObject)
+    let fields = try #require(item["properties"] as? JSONObject)
+    #expect(schema["additionalProperties"] as? Bool == false)
+    #expect(item["additionalProperties"] as? Bool == false)
+    #expect(Set(fields.keys) == ["title", "line", "framing", "light", "seconds"])
+    #expect(shots["minItems"] as? Int == 1 && shots["maxItems"] as? Int == 50)
+    for name in ["line", "framing", "light"] {
+        #expect((fields[name] as? JSONObject)?["minLength"] as? Int == 0)
+    }
+    let titlePattern = try #require((properties["title"] as? JSONObject)?["pattern"] as? String)
+    #expect((fields["title"] as? JSONObject)?["pattern"] as? String == titlePattern)
+    #expect((properties["look"] as? JSONObject)?["minLength"] as? Int == 0)
+    #expect((definition["annotations"] as? JSONObject)?["readOnlyHint"] as? Bool == false)
+    let args: JSONObject = ["requestId": "one", "title": "Shoot", "look": "", "shots": [
+        ["title": "Cutaway", "line": "", "framing": "", "light": "", "seconds": 3]
+    ]]
+    #expect(MCPTools.valid("stage_shot_plan", arguments: args))
+    let pattern = try NSRegularExpression(pattern: titlePattern)
+    for title in ["", " \t\n", "\u{0085}", "\u{00A0}\u{3000}", "\u{FEFF}", " A "] {
+        var proposal = args
+        proposal["title"] = title
+        let matched = pattern.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) != nil
+        #expect(matched == MCPTools.valid("stage_shot_plan", arguments: proposal))
+    }
+}
+
+@Test func shotPlansRejectInjectionAndEnforceDurationAndTransportBounds() throws {
+    let shot: JSONObject = ["title": "A", "line": "", "framing": "", "light": "", "seconds": 3]
+    func plan(_ shots: [JSONObject]) -> JSONObject {
+        ["requestId": "one", "title": "Shoot", "look": "", "shots": shots]
+    }
+    func valid(_ args: JSONObject) -> Bool { MCPTools.valid("stage_shot_plan", arguments: args) }
+    #expect(valid(plan([shot])))
+    #expect(!valid(plan([])) && !valid(plan(Array(repeating: shot, count: 51))))
+    for blank in ["", " \t\n", "\u{00A0}\u{3000}"] {
+        var missingTitle = plan([shot]); missingTitle["title"] = blank
+        #expect(!valid(missingTitle))
+        var missingShotTitle = shot; missingShotTitle["title"] = blank
+        #expect(!valid(plan([missingShotTitle])))
+    }
+    for (key, value) in [("id", UUID().uuidString as Any), ("takes", 99 as Any), ("good", true as Any),
+                         ("selectedShotID", "injected" as Any), ("extra", "injected" as Any)] {
+        var injected = shot
+        injected[key] = value
+        #expect(!valid(plan([injected])))
+    }
+    for key in ["id", "selectedShotID", "good", "takes"] {
+        var injected = plan([shot])
+        injected[key] = "injected"
+        #expect(!valid(injected))
+    }
+    for value in [true as Any, 2.5 as Any, 0 as Any, 601 as Any, "3" as Any, NSNull() as Any] {
+        var malformed = shot
+        malformed["seconds"] = value
+        #expect(!valid(plan([malformed])))
+    }
+    for key in ["title", "line", "framing", "light", "seconds"] {
+        var missing = shot
+        missing.removeValue(forKey: key)
+        #expect(!valid(plan([missing])))
+    }
+    var long = shot
+    long["title"] = String(repeating: "a", count: 251)
+    #expect(!valid(plan([long])))
+    long = shot; long["line"] = String(repeating: "a", count: 5001)
+    #expect(!valid(plan([long])))
+    long = shot; long["framing"] = String(repeating: "a", count: 1001)
+    #expect(!valid(plan([long])))
+    long = shot; long["light"] = String(repeating: "a", count: 1001)
+    #expect(!valid(plan([long])))
+    var invalidLook = plan([shot]); invalidLook["look"] = String(repeating: "a", count: 2001)
+    #expect(!valid(invalidLook))
+
+    var lengthy = shot; lengthy["seconds"] = 600
+    #expect(valid(plan(Array(repeating: lengthy, count: 6))))
+    #expect(!valid(plan(Array(repeating: lengthy, count: 7))))
+    lengthy = shot
+    // Use single-letter words to stay under the per-line limit while exceeding
+    // 600 seconds at the Director's relaxed speech rate.
+    lengthy["line"] = String(repeating: "a ", count: 1400)
+    #expect(!valid(plan([lengthy])))
+    lengthy["line"] = String(repeating: "a ", count: 1200)
+    #expect(valid(plan([lengthy])))
+    #expect(!valid(plan(Array(repeating: lengthy, count: 7))))
+
+    var utf8 = shot; utf8["line"] = String(repeating: "界", count: 5000)
+    #expect(!valid(plan(Array(repeating: utf8, count: 5))))
+    var compact = shot; compact["line"] = String(repeating: "a", count: 5000)
+    #expect(valid(plan(Array(repeating: compact, count: 13))))
+    #expect(!valid(plan(Array(repeating: compact, count: 14))))
+    let controls = String(repeating: "\u{1}", count: 5000)
+    var escaped = shot; escaped["line"] = controls
+    let expansion = plan(Array(repeating: escaped, count: 5))
+    #expect(controls.utf8.count * 5 + "oneShoot".utf8.count + 5 < MCPTools.shotPlanTextByteLimit)
+    #expect(try JSONSerialization.data(withJSONObject: expansion, options: .withoutEscapingSlashes).count > MCPTools.shotPlanSerializedLimit)
+    #expect(!valid(expansion))
+}
+
+@Test func shotPlanDurationBoundsCountEveryReaderWhitespace() {
+    func shot(_ words: Int, separatedBy separator: String, seconds: Int = 1) -> JSONObject {
+        ["title": "A", "line": Array(repeating: "a", count: words).joined(separator: separator),
+         "framing": "", "light": "", "seconds": seconds]
+    }
+    func valid(_ shots: [JSONObject]) -> Bool {
+        MCPTools.valid("stage_shot_plan", arguments: ["requestId": "one", "title": "Shoot", "look": "", "shots": shots])
+    }
+    for separator in ["\n", "\t", "\u{00A0}", "\r\n", "\u{2028}"] {
+        // 1,380 words at 2.3 words/second is exactly the 600-second limit.
+        #expect(valid([shot(1380, separatedBy: separator)]))
+        #expect(!valid([shot(1381, separatedBy: separator)]))
+
+        // Both dialogue shots are below 600 seconds individually. Together
+        // with five 600-second shots, one extra word exceeds 3,600 seconds.
+        let fixed = Array(repeating: shot(0, separatedBy: separator, seconds: 600), count: 5)
+        let half = shot(690, separatedBy: separator)
+        let overHalf = shot(691, separatedBy: separator)
+        #expect(valid(fixed + [half, half]))
+        #expect(!valid(fixed + [half, overHalf]))
+    }
+}
+
+@Test func whitespaceSeparatedOverlongDialogueNeverCrossesTheBridge() throws {
+    let client = Client()
+    for separator in ["\n", "\t", "\u{00A0}"] {
+        let shot: JSONObject = ["title": "A", "line": Array(repeating: "a", count: 1381).joined(separator: separator),
+                                "framing": "", "light": "", "seconds": 1]
+        let args: JSONObject = ["requestId": "one", "title": "Shoot", "look": "", "shots": [shot]]
+        try client.send("tools/call", params: ["_meta": metadata, "name": "stage_shot_plan", "arguments": args])
+        let result = try client.result()
+        #expect(result["isError"] as? Bool == true)
+        #expect((result["structuredContent"] as? JSONObject)?["code"] as? String == "invalid_arguments")
+    }
+}
+
+@Test func shotPlanInjectionIsRejectedBeforeCrossingTheBridge() throws {
+    let client = Client()
+    let injected: JSONObject = ["requestId": "one", "title": "Shoot", "look": "", "shots": [
+        ["title": "A", "line": "", "framing": "", "light": "", "seconds": 3, "good": true]
+    ]]
+    try client.send("tools/call", params: ["_meta": metadata, "name": "stage_shot_plan", "arguments": injected])
+    let result = try client.result()
+    #expect(result["isError"] as? Bool == true)
+    #expect((result["structuredContent"] as? JSONObject)?["code"] as? String == "invalid_arguments")
+}
+
+@Test func validatedShotPlanIsForwardedWithoutProgressFields() throws {
+    let client = Client(request: { data in
+        let call = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
+        #expect(call["tool"] as? String == "stage_shot_plan")
+        let args = try #require(call["arguments"] as? JSONObject)
+        let shot = try #require((args["shots"] as? [JSONObject])?.first)
+        #expect(shot["line"] as? String == "")
+        #expect(shot["id"] == nil && shot["takes"] == nil && shot["good"] == nil)
+        return Data(#"{"result":{"status":"pending_review"},"error":false}"#.utf8)
+    })
+    let args: JSONObject = ["requestId": "one", "title": "Shoot", "look": "", "shots": [
+        ["title": "Cutaway", "line": "", "framing": "", "light": "", "seconds": 3]
+    ]]
+    try client.send("tools/call", params: ["_meta": metadata, "name": "stage_shot_plan", "arguments": args])
+    let result = try client.result()
+    #expect(result["isError"] as? Bool == false)
+    #expect((result["structuredContent"] as? JSONObject)?["status"] as? String == "pending_review")
+}
+
 @Test func bridgeUsesOnlyValidatedFieldsAndOneExplicitImageTool() throws {
     let client = Client(request: { data in
         let call = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
@@ -168,6 +339,57 @@ private final class Client {
     #expect(MCPOptions(["--label", "spoof"]) == nil)
     #expect(MCPOptions(["--demo", "--demo"]) == nil)
     #expect(MCPOptions(["--demo", "--live"]) == nil)
+}
+
+@Test @MainActor func privateSelfTestArgumentIsExplicitDemoOnlyAndFailsClosed() throws {
+    let fixture = try StudioSelfTestEndpoint.create()
+    let socket = StudioSocketServer(testEndpoint: fixture)
+    defer { socket.stop(); _ = fixture.removeDirectoryIfEmpty() }
+    let path = fixture.socketPath
+    // A syntactically valid but absent socket is not accepted either.
+    #expect(MCPOptions(["--demo", "--self-test-socket", path]) == nil)
+    #expect(MCPOptions(["--self-test-socket", path]) == nil)
+    try socket.start(demo: true, onRequest: { _, data in data }, onDisconnect: { _ in })
+    let check = try #require(MCPOptions(["--demo", "--self-test-socket", path, "--check"]))
+    #expect(check.demo && check.check && check.selfTestEndpoint?.socketPath == path)
+    let rpc = try #require(MCPOptions(["--self-test-socket", path, "--label", "codex", "--demo"]))
+    #expect(rpc.demo && !rpc.check && rpc.label == "codex" && rpc.selfTestEndpoint?.socketPath == path)
+    for args in [
+        ["--self-test-socket", path],
+        ["--self-test-socket", path, "--check"],
+        ["--demo", "--self-test-socket"],
+        ["--demo", "--self-test-socket", ""],
+        ["--demo", "--self-test-socket", "relative/demo.sock"],
+        ["--demo", "--self-test-socket", path, "--self-test-socket", path],
+        ["--demo", "--self-test-socket", path + "/extra"],
+        ["--demo", "--self-test-socket", path.replacingOccurrences(of: "demo.sock", with: "studio.sock")],
+        ["--demo", "--self-test-socket", String(repeating: "x", count: 200)]
+    ] { #expect(MCPOptions(args) == nil) }
+
+    var info = stat(), directory = stat()
+    try #require(lstat(path, &info) == 0 && info.st_mode == S_IFSOCK | 0o600)
+    let original = info
+    try #require(lstat(fixture.directoryPath, &directory) == 0)
+    defer {
+        var current = stat()
+        if lstat(fixture.directoryPath, &current) == 0, current.st_dev == directory.st_dev,
+           current.st_ino == directory.st_ino, current.st_mode & S_IFMT == S_IFDIR {
+            _ = chmod(fixture.directoryPath, 0o700)
+        }
+        if lstat(path, &current) == 0, current.st_dev == original.st_dev,
+           current.st_ino == original.st_ino, current.st_mode & S_IFMT == S_IFSOCK { _ = chmod(path, 0o600) }
+    }
+    try #require(chmod(path, 0o666) == 0)
+    #expect(MCPOptions(["--demo", "--self-test-socket", path]) == nil)
+    try #require(lstat(path, &info) == 0 && info.st_dev == original.st_dev && info.st_ino == original.st_ino)
+    try #require(chmod(path, 0o600) == 0)
+    try #require(chmod(fixture.directoryPath, 0o755) == 0)
+    #expect(MCPOptions(["--demo", "--self-test-socket", path]) == nil)
+    try #require(chmod(fixture.directoryPath, 0o700) == 0)
+
+    let ordinary = try #require(MCPOptions(["--demo", "--label", "claude"]))
+    #expect(ordinary.demo && ordinary.label == "claude" && ordinary.selfTestEndpoint == nil)
+    #expect(MCPOptions([])?.selfTestEndpoint == nil)
 }
 
 @Test func cancellationDropsPendingCallsAndReleasesTheActiveSocket() throws {

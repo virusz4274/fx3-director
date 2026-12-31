@@ -18,6 +18,7 @@ import Testing
     try await obs.refresh()
     await #expect(throws: OBS.Refused.self) { try await obs.stopRecording() }
     #expect(obs.recordingUnknown && obs.recording)
+    #expect(!obs.commandInFlight && obs.commandKind == nil)
     #expect(commands.filter { $0 == "StopRecord" }.count == 1)
     rolling = false
     try await obs.refresh()

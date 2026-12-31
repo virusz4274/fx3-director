@@ -5,7 +5,7 @@ import Testing
 @Test @MainActor func connectingCameraControlsKeepsHDMIAndRechecksRecordingLocks() async throws {
     let suite = "CameraConnectionTests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     defer {
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
@@ -61,4 +61,25 @@ import Testing
     #expect(!d.canConnectCamera)
     d.connectCamera(camera.source)
     #expect(!camera.connecting && !camera.isReady)
+}
+
+@Test @MainActor func staleConnectClickDoesNotLeaveInAppDemo() async throws {
+    let suite = "CameraConnectionTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let frames = FrameStore()
+    let camera = Camera(frames: frames)
+    camera.wantsLiveView = false
+    let d = Director(camera: camera, frames: frames, defaults: defaults, directory: directory)
+    let source = camera.source
+    camera.startDemo()
+    let session = camera.sessionID
+    #expect(camera.demo && !d.canConnectCamera)
+    d.connectCamera(source) // A queued click from before entering demo.
+    #expect(camera.demo && camera.sessionID == session && !camera.connecting)
+    await camera.finish()
 }

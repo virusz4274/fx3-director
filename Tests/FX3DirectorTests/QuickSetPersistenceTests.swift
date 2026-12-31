@@ -11,7 +11,7 @@ private func personalSet() -> Recipe {
 }
 
 @MainActor @Test func quickSetOmissionsWaitForConfirmationAcrossRestarts() throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let dir = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let sets = Sets(directory: dir, pictureDirectory: dir)
     let original = personalSet()
@@ -38,7 +38,7 @@ private func personalSet() -> Recipe {
 }
 
 @MainActor @Test func quickSetPhotoAndArchiveFailuresLeavePreviousPairIntact() throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let dir = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let pictures = dir.appendingPathComponent("Pictures")
     let sets = Sets(directory: dir, pictureDirectory: pictures)
@@ -74,7 +74,7 @@ func unknownQuickSetSlotsBlockFactoryFallbackAndPreserveArchives(legacy: Bool) t
         let version = 2
         let recipes: [String: Recipe]
     }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let old = directory.appendingPathComponent("sets.json")
@@ -100,7 +100,7 @@ func unknownQuickSetSlotsBlockFactoryFallbackAndPreserveArchives(legacy: Bool) t
 }
 
 @MainActor @Test func staleQuickSetConfirmationKeepsNewerSlotsAndFirstSave() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let sets = Sets(directory: directory, pictureDirectory: directory)
     let initiallyEmpty = Sets(directory: directory, pictureDirectory: directory)

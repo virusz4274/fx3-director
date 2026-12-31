@@ -29,7 +29,7 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
 }
 
 @MainActor struct PrompterModelsTests {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     private var folder: URL { directory.appendingPathComponent("Models") }
     private var session: URLSession {
         let configuration = URLSessionConfiguration.ephemeral

@@ -15,7 +15,8 @@ extension Director {
             return takeSince
         }
         if let take = manualTake, take.stillRecording(observed(take.record.destination)) {
-            guard take.record.shotID == shot?.id, manualTakeWithMarkers != take.record.id else { return nil }
+            guard take.record.shotID == shot?.id, manualTakeWithMarkers != take.record.id,
+                  suppressedManualOBSClock != take.record.id else { return nil }
             return take.record.started
         }
         // A take started on the camera body also drives the preview.
@@ -27,7 +28,7 @@ extension Director {
     private var cardStopMessage: String {
         camera.demo ? "Demo ended. No video was saved."
             : camera.isPhone ? "Phone recording stopped. Check the clip and sound in Blackmagic Camera."
-            : "Camera timer stopped. Check the clip and sound on the card."
+            : "Camera recording stopped. Check the clip and sound on the card."
     }
 
     private func observed(_ destination: RecordingRoute.Destination) -> RecordingRoute? {
@@ -44,7 +45,104 @@ extension Director {
     }
 
     private var selectedRoute: RecordingRoute? {
-        canStartTake ? observed(targetsOBS ? .obs : .card) : nil
+        guard canStartTake else { return nil }
+        return observed(canJoinOBSSection || targetsOBS ? .obs : .card)
+    }
+
+    /// Observe published recorder state only. No driver poll, device command,
+    /// synchronous file write or recorder interlock is added to Stop.
+    func startObservedTakeMonitor() {
+        observationMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                if let director = self { director.observeExternalTakes() } else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+        }
+    }
+
+    func observeExternalTakes() {
+        let selected = shot.map { ObservedTakeTracker.Selection(id: $0.id, title: $0.title) }
+        let cameraRoute = observed(.card)
+        // Camera-only demo does not make a connected OBS instance simulated.
+        // Do not label real external OBS activity as a no-video demo take.
+        // An observation already in progress becomes unknown and an already
+        // rolling OBS is not re-adopted when the camera leaves demo.
+        let obsRoute = persists && camera.demo ? nil : observed(.obs)
+        let cameraOwned = cameraRoute.map { current in
+            manualTake?.stillRecording(current) == true || runningTake?.stillRecording(current) == true
+        } ?? false
+        let obsOwned = obsRoute.map { current in
+            manualTake?.stillRecording(current) == true ||
+                (runningTake?.route.since == nil && runningTake?.stillRecording(current) == true)
+        } ?? false
+        let now = Date()
+        let cameraEvent = observedCameraTake.observe(cameraRoute, blocked: recorderBusy || camera.busy,
+                                                     owned: cameraOwned, selection: selected, at: now)
+        let obsEvent = observedOBSTake.observe(obsRoute, blocked: recorderBusy || obs.commandInFlight,
+                                              owned: obsOwned, selection: selected, at: now)
+        for record in [cameraEvent, obsEvent].compactMap({ $0 }) {
+            // Capture origin at first observation; late callbacks keep it.
+            captureAttemptOrigin(record)
+            recordAttempt(record)
+        }
+    }
+
+    /// Link a section only to the exact currently observed enclosing OBS file.
+    func continuousOBSParent(for route: RecordingRoute) -> UUID? {
+        guard route.destination == .obs else { return nil }
+        if let take = manualTake, take.stillRecording(route) { return take.record.id }
+        if let take = observedOBSTake.active, take.stillRecording(route) { return take.record.id }
+        return nil
+    }
+
+    /// Only a known stream-only job may overlap an independently confirmed
+    /// camera Stop. Unknown OBS work and recorder-owning jobs stay interlocked.
+    var canStopConfirmedCamera: Bool {
+        guard !recorderBusy, !camera.busy, camera.canRecord, camera.recording else { return false }
+        return !obs.commandInFlight || (obs.commandKind == .stream && hasIndependentStreamJob)
+    }
+
+    /// If the camera tally is unknown, the normal Stop deliberately refuses
+    /// to command it. A separately confirmed OBS recording can still be
+    /// stopped explicitly without guessing or sending a camera command.
+    var separateOBSStopRoute: RecordingRoute? {
+        guard camera.recording, camera.recordingUnknown, !recorderBusy, !obs.commandInFlight,
+              obs.recording, let route = observed(.obs), route.since != nil else { return nil }
+        return route
+    }
+
+    /// The caller captures both recorder identities and the camera's last
+    /// reported start. Recheck after scheduling; OBS itself refreshes and
+    /// verifies its start again before issuing its one StopRecord request.
+    func stopOBSSeparately(_ expected: RecordingRoute, cameraSince: Date) async {
+        guard !Task.isCancelled, separateOBSStopRoute == expected,
+              camera.recordingSince == cameraSince else { return }
+        recorderBusy = true
+        defer { recorderBusy = false }
+        do {
+            let path: String?
+            if let take = manualTake, take.stillRecording(expected) {
+                manualTake = nil
+                takeMonitor?.cancel()
+                path = try await end(take, explicit: true).outputPath
+            } else {
+                path = try await obs.stopRecording()
+            }
+            guard let stopped = observed(.obs), expected.sameRecorder(as: stopped), stopped.since == nil else {
+                throw TakeCoordinator.Failure.uncertain
+            }
+            let message = path.map { "Saved \(($0 as NSString).lastPathComponent)" }
+                ?? "OBS recording ended. Check the file in OBS."
+            showOutcome(message, on: stopped)
+            if camera.recordingUnknown {
+                say(.problem, camera.isPhone
+                    ? "OBS recording stopped. Check recording on the phone."
+                    : "OBS recording stopped. Check recording on the camera.")
+            }
+            if let path, cleaner.auto && !obs.format.isPublic { cleaner.add([URL(fileURLWithPath: path)]) }
+        } catch {
+            say(.problem, error.localizedDescription)
+        }
     }
 
     /// Keep the outcome visible through a review or a continuous OBS recording.
@@ -79,7 +177,7 @@ extension Director {
         case .marked:
             guard let offset = result.offset, current.since != nil,
                   take.route.since == nil || take.route.since == current.since else { return }
-            showOutcome("Timed section marked in OBS at \(offset)s.", on: current)
+            showOutcome("Timed section ended about \(offset)s into the OBS recording. OBS keeps recording; no OBS marker was added.", on: current)
         case .stopped, .cancelled:
             if result.destination == .card, current.since == nil {
                 showOutcome(cardStopMessage, on: current)
@@ -104,24 +202,57 @@ extension Director {
         var finished = take
         _ = try? finished.requestStop(current, at: Date())
         reportTakeResult(finished)
-        log(finished.record)
+        recordAttempt(finished.record)
         return false
     }
 
-    private func log(_ record: TakeRecord) {
-        guard persists && !camera.demo else { return }
-        do { try journal.write(record) }
-        catch { say(.problem, "Could not update the local take log. Check Application Support.") }
+    /// A failed disk write must not interrupt a recorder command. Keep the
+    /// current evidence visible in memory and surface the persistence warning.
+    func recordAttempt(_ record: TakeRecord) {
+        let origin = attemptOrigin(record)
+        restoreDemoIfNeeded()
+        let previous = historyProblem
+        guard acceptsAttemptCallback(record) else { return }
+        if persists && origin == .live && camera.demo {
+            recordLiveAttemptDuringDemo(record)
+        } else {
+            preserveBeforeDemo()
+            historyStore.record(record, persist: persists && origin == .live)
+            publishShotHistory()
+        }
+        announceHistoryProblem(after: previous)
     }
 
-    private func arm(_ plan: TakeCoordinator) async throws -> TakeCoordinator {
+    func announceHistoryProblem(after previous: String?) {
+        if previous != historyProblem, let problem = historyProblem,
+           problem.contains(ShotHistoryStore.unverifiedUpdateMessage) || problem.contains(TakeJournal.cleanupWarning) {
+            say(.problem, problem)
+        }
+    }
+
+    /// Feedback belongs to the take evidence. Only an explicit checklist
+    /// action can decide that a shot is done or select another shot.
+    func recordReview(_ review: Review, for result: TakeRecord) {
+        guard acceptsAttemptCallback(result) else { return }
+        var record = result
+        record.review = ([review.note] + review.fixes).joined(separator: "\n")
+        record.keep = review.keep
+        recordAttempt(record)
+        say(.director, review.note)
+        review.fixes.forEach { say(.change, "Next take: \($0)") }
+    }
+
+    func arm(_ plan: TakeCoordinator) async throws -> TakeCoordinator {
         var take = plan
         let start = try take.arm(current: selectedRoute, cancelled: Task.isCancelled)
         let destination = plan.route.destination
+        try reserveAttempt(take.record)
+        let simulatedNow = !persists || camera.demo
+        guard !Task.isCancelled, selectedRoute == plan.route, shot?.id == plan.record.shotID,
+              (attemptOrigin(plan.record) == .simulated) == simulatedNow else { throw TakeCoordinator.Failure.stale }
         recorderBusy = true
         defer { recorderBusy = false }
-        if take.record.shotID != nil { save() }
-        log(take.record)
+        recordAttempt(take.record)
         do {
             // Once a command is submitted let its driver complete verification
             // even if the job is cancelled. Cleanup checks the observed owner.
@@ -130,11 +261,11 @@ extension Director {
                 else { try await Task { try await obs.startRecording() }.value }
             }
             try take.confirm(observed(destination), at: Date(), offset: destination == .obs ? obs.seconds : nil)
-            log(take.record)
+            recordAttempt(take.record)
             return take
         } catch {
             take.uncertain()
-            log(take.record)
+            recordAttempt(take.record)
             throw error
         }
     }
@@ -157,34 +288,32 @@ extension Director {
                 try take.confirmStop(observed(destination), at: Date(), path: path, cancelled: cancelled)
             }
             reportTakeResult(take)
-            log(take.record)
+            recordAttempt(take.record)
             countCompletedTake(take)
             return take.record
         } catch {
             if take.phase == .stopping { take.uncertain() }
-            log(take.record)
+            recordAttempt(take.record)
             throw error
         }
     }
 
     /// A manual recording belongs to the shot selected when it began. A
-    /// continuous OBS file with counted sections is not an additional take.
+    /// continuous OBS file with a counted section for that shot is not an
+    /// additional take; sections on other shots do not suppress its count.
     func countCompletedTake(_ take: TakeCoordinator) {
         let record = take.record
-        guard record.outcome == .stopped || record.outcome == .marked,
-              !camera.demo || !persists else { return }
+        guard record.outcome == .stopped || record.outcome == .marked else { return }
+        guard acceptsAttemptCallback(record) else { return }
         if record.outcome == .marked, let manualTake, manualTake.stillRecording(take.route) {
             manualTakeWithMarkers = manualTake.record.id
+            if let id = record.shotID, manualTake.record.shotID == id {
+                manualTakeWithSameShotMarkers = manualTake.record.id
+            }
         }
-        guard record.id != manualTakeWithMarkers, let id = record.shotID,
-              let index = script?.shots.firstIndex(where: { $0.id == id }),
-              let count = script?.shots[index].takes else { return }
-        // The script loader rejects Int.max. Keep the last readable count.
-        guard count < Int.max - 1 else {
-            say(.problem, "This shot has reached the take count limit. Its saved count is unchanged.")
-            return
-        }
-        script?.shots[index].takes = count + 1
+        guard record.id != manualTakeWithSameShotMarkers, let id = record.shotID else { return }
+        do { try incrementCompletedTake(for: id, record: record) }
+        catch { say(.problem, error.localizedDescription) }
     }
 
     func cleanupTimedTake() async {
@@ -198,14 +327,22 @@ extension Director {
     func runShot(directed: Bool = true) {
         if directed, let issue = advisor.setupIssue(for: .look) { say(.problem, issue); return }
         guard let route = selectedRoute else { say(.problem, "Check the recording destination."); return }
+        let selected = shot
+        let ledgerID: UUID?
+        do { ledgerID = try prepareTakeLedger(for: selected?.id) }
+        catch { say(.problem, error.localizedDescription); return }
+        guard selectedRoute == route, shot?.id == selected?.id else { say(.problem, "The shot or recording destination changed."); return }
+        let parent = continuousOBSParent(for: route)
         let plan = TakeCoordinator(route: route, owner: directed ? .directed : .timed,
-                                   shotID: shot?.id, title: shot?.title ?? "Take")
+                                   shotID: selected?.id, title: selected?.title ?? "Take", parentTakeID: parent,
+                                   shotLedgerID: ledgerID)
+        captureAttemptOrigin(plan.record)
         let length = timedShotDuration + Double(Self.extraShotSeconds)
         guard (3...602).contains(length) else { say(.problem, "Check the shot duration."); return }
         start("Setting up the shot") { [self] in
             takeFeedback = nil
-            // A continuous OBS recording can receive a timed marker without
-            // running an automatic setup over a live recording.
+            // Track a timed section locally without running an automatic setup
+            // over a live recording or writing a marker into OBS.
             if directed && route.since == nil {
                 var ready = false
                 for pass in 1...3 {
@@ -224,6 +361,9 @@ extension Director {
             }
             countdown = nil
             busy = "Recording"
+            // From the start command through the take handoff and cleanup,
+            // explicit Stop must not race this job's own recorder command.
+            taskMayOwnRecorder = true
             let take = try await arm(plan)
             runningTake = take
             takeSince = take.record.started
@@ -244,7 +384,9 @@ extension Director {
             }
             takeSince = nil
             runningTake = nil
-            var record = try await end(take)
+            let record = try await end(take)
+            // The remaining review does not own or command the recorder.
+            taskMayOwnRecorder = false
             if persists && !obs.active { NSSound(named: "Glass")?.play() }
             try Task.checkCancellation()
             guard directed, !samples.isEmpty, camera.sessionID == route.camera else { return }
@@ -256,33 +398,32 @@ extension Director {
             """, images: samples, schema: Self.reviewSchema)
             try Task.checkCancellation()
             guard route.camera == camera.sessionID else { return }
-            record.review = ([review.note] + review.fixes).joined(separator: "\n")
-            record.keep = review.keep
-            log(record)
-            say(.director, review.note)
-            review.fixes.forEach { say(.change, "Next take: \($0)") }
-            if review.keep, !camera.demo || !persists, let id = record.shotID, shot?.id == id, let count = script?.shots.count {
-                script?.shots[shotIndex].good = true
-                if shotIndex + 1 < count { shotIndex += 1 }
-            }
+            recordReview(review, for: record)
         }
     }
 
     func toggleRecord() {
-        guard !recorderBusy, !obs.commandInFlight else { return }
+        guard !recorderBusy else { return }
         if camera.recording || obs.recording {
             let destination: RecordingRoute.Destination = camera.recording ? .card : .obs
+            guard destination == .card || !obs.commandInFlight else { return }
             guard let current = observed(destination), current.since != nil else {
                 say(.problem, "Check the recorder directly. Its status is uncertain.")
                 return
             }
+            guard destination != .card || canStopConfirmedCamera else { return }
             let job = task
-            let ownedCard = destination == .card && runningTake != nil
-            if busy != nil { stopEverything() }
+            let mustWaitForRecorderJob = taskMayOwnRecorder
+            let ownedCard = destination == .card && (runningTake?.stillRecording(current) == true)
+            if busy != nil && !(destination == .card && hasIndependentStreamJob) { stopEverything() }
             if ownedCard { return }
             Task {
-                await job?.value
-                guard !recorderBusy, observed(destination) == current else { return }
+                // A cancelled look, format or other preparing job can remain
+                // suspended indefinitely. Only await a job that may still
+                // issue or clean up a recorder command.
+                if mustWaitForRecorderJob { await job?.value }
+                guard !recorderBusy, observed(destination) == current,
+                      destination == .card ? canStopConfirmedCamera : !obs.commandInFlight else { return }
                 do {
                     let path: String?
                     if let take = manualTake, take.stillRecording(current) {
@@ -313,13 +454,22 @@ extension Director {
             }
             return
         }
+        guard !obs.commandInFlight else { return }
         guard let route = selectedRoute else { say(.problem, "Check the selected recording destination."); return }
-        let plan = TakeCoordinator(route: route, owner: .manual, shotID: shot?.id, title: shot?.title ?? "Take")
+        let selected = shot
+        let ledgerID: UUID?
+        do { ledgerID = try prepareTakeLedger(for: selected?.id) }
+        catch { say(.problem, error.localizedDescription); return }
+        guard selectedRoute == route, shot?.id == selected?.id else { say(.problem, "The shot or recording destination changed."); return }
+        let plan = TakeCoordinator(route: route, owner: .manual, shotID: selected?.id,
+                                   title: selected?.title ?? "Take", shotLedgerID: ledgerID)
+        captureAttemptOrigin(plan.record)
         start("Starting") { [self] in
             takeFeedback = nil
             if route.destination == .obs, obs.format == .call, !Voice.onHeadphones {
                 say(.problem, "Use headphones to keep the caller’s voice out of your microphone.")
             }
+            taskMayOwnRecorder = true
             let take = try await arm(plan)
             if Task.isCancelled {
                 _ = try await Task { try await self.end(take, cancelled: true) }.value

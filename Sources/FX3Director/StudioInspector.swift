@@ -33,11 +33,12 @@ struct StudioInspector: View {
                         .disabled(camera.demo && !d.lighting.demo)
                 }
             case .director:
-                settingsPane { DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui) }
+                settingsPane { DirectionTools(d: d, camera: camera, advisor: d.advisor, ui: ui, prompter: prompter) }
             case .output:
                 settingsPane { output }
             case .prompter:
-                PrompterPanel(session: prompter, director: d, showShotLines: $ui.prompter, hasPreview: hasPreview)
+                PrompterPanel(session: prompter, director: d, camera: camera, obs: obs,
+                              showShotLines: $ui.prompter, hasPreview: hasPreview)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency || contrast == .increased ? 1 : 0.78))
@@ -83,6 +84,9 @@ struct StudioInspector: View {
             } else {
                 Text("Connect the camera in standby to see settings. You can set up lights independently.")
                     .foregroundStyle(Color.primary.opacity(0.76))
+                if !camera.simulatedOnly && !camera.demo && !camera.connecting {
+                    ConnectCameraButton(d)
+                }
             }
         }
         Divider()
@@ -188,8 +192,7 @@ private struct DirectionTools: View {
     @ObservedObject var camera: Camera
     @ObservedObject var advisor: StudioAdvisor
     @ObservedObject var ui: UIState
-    @ScaledMetric private var shotRowHeight: CGFloat = 48
-    private let shotSpacing: CGFloat = 4
+    let prompter: PrompterSession
 
     private var needsDirectionSetup: Bool { advisor.setupIssue(for: .direction) != nil }
     private var canDirect: Bool {
@@ -197,7 +200,14 @@ private struct DirectionTools: View {
     }
 
     var body: some View {
+        ShotChecklistView(d: d, camera: camera, obs: d.obs, prompter: prompter,
+                          showShotLines: $ui.prompter, state: ui.checklistState(demo: camera.demo || camera.simulatedOnly))
+        Divider()
         VStack(alignment: .leading, spacing: 10) {
+            Text("Guided Director").font(.headline)
+            Text("Run this shot can check the look and review the take. Timed take in the recording bar runs without AI.")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                .fixedSize(horizontal: false, vertical: true)
             AdvisorMenu(advisor: advisor, director: d)
             HearingLine(d: d, l: d.listener, big: false)
             TextField(d.directing ? "Reply to the Director" : "Describe a look", text: $ui.ask)
@@ -217,42 +227,15 @@ private struct DirectionTools: View {
                     }
                 }
             }
-        }
-        Divider()
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Script").font(.headline)
-            if let problem = d.scriptProblem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
+            Divider()
+            Text("Write a script with the Director").font(.subheadline.weight(.medium))
             TextField("What are you making?", text: $d.brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
                 .help(camera.demo || !d.persists ? "Demo changes are temporary." :
                     "The brief stays in this session. The generated script and your progress are saved on this Mac.")
-            if let script = d.script {
+            HStack(spacing: 8) {
                 writeScript
-                Toggle("Automatic shot lines", isOn: $ui.prompter).disabled(d.prompting)
-                    .help("Show the selected shot over the preview and scroll its lines when you record.")
-                Text(script.title).font(.headline).padding(.top, 6)
-                ScrollViewReader { scroll in
-                    let rows = CGFloat(min(4, script.shots.count))
-                    ScrollView {
-                        VStack(spacing: shotSpacing) {
-                            ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
-                                shotRow(shot, index: index).id(index)
-                            }
-                        }
-                    }
-                    .frame(height: rows * shotRowHeight + max(0, rows - 1) * shotSpacing)
-                    .onAppear { scroll.scrollTo(d.shotIndex) }
-                    .onChange(of: d.shot) { scroll.scrollTo(d.shotIndex) }
-                }
                 runShot
-            } else {
-                HStack(spacing: 8) {
-                    writeScript
-                    runShot
-                }
             }
         }
         Divider()
@@ -294,7 +277,7 @@ private struct DirectionTools: View {
             Button("Write and replace", role: .destructive) { d.writeScript(replacing: script) }
             Button("Cancel", role: .cancel) {}
         } message: { script in
-            Text("The new script will replace “\(script.title)”, including take counts and keep marks. Recordings and individual take logs stay in place.")
+            Text("Replacing “\(script.title)”: \(ShotChecklistText.replacementWarning)")
         }
     }
 
@@ -316,27 +299,6 @@ private struct DirectionTools: View {
         ui.ask = ""
     }
 
-    private func shotRow(_ shot: Shot, index: Int) -> some View {
-        let selected = index == d.shotIndex
-        return Button { d.shotIndex = index } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: shot.good ? "checkmark.circle.fill" : selected ? "circle.inset.filled" : "circle")
-                    .foregroundStyle(shot.good ? Color.green : selected ? Color.accentColor : Color.secondary)
-                    .frame(width: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(shot.title).fontWeight(.medium).lineLimit(selected ? 3 : 1)
-                    Text(shot.framing).font(.caption).foregroundStyle(Color.primary.opacity(0.76)).lineLimit(selected ? 4 : 1)
-                }
-                Spacer(minLength: 0)
-                Text(shot.takes > 0 ? "\(shot.takes)×" : "\(shot.seconds)s")
-                    .font(.caption.monospacedDigit()).fixedSize().padding(.trailing, 8)
-            }
-            .padding(8).frame(minHeight: shotRowHeight).contentShape(Rectangle())
-            .background(selected ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain).disabled(d.busy != nil)
-        .help([shot.title, shot.framing].filter { !$0.isEmpty }.joined(separator: "\n"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
 }
 
 private final class StreamDialog: ObservableObject {
@@ -385,7 +347,7 @@ struct OBSRow: View {
                             d.say(.problem, "Controls are locked. Check OBS and confirm the stream action again.")
                             return
                         }
-                        d.start(choice.ending ? "Ending stream" : "Going live") {
+                        d.start(choice.ending ? "Ending stream" : "Going live", kind: .obsStream) {
                             try await obs.confirmStream(choice)
                         }
                     }

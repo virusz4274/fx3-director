@@ -1,0 +1,66 @@
+[
+  {
+    "name": "pkgconf",
+    "versions": {
+      "stable": "3.0.11",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "license": "ISC",
+    "source": {
+      "url": "https://distfiles.ariadne.space/pkgconf/pkgconf-3.0.11.tar.xz",
+      "tag": null,
+      "revision": null,
+      "using": null,
+      "checksum": "d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4"
+    }
+  },
+  {
+    "name": "libtool",
+    "versions": {
+      "stable": "2.6.2",
+      "head": null,
+      "bottle": true
+    },
+    "license": "GPL-2.0-or-later",
+    "source": {
+      "url": "https://ftpmirror.gnu.org/libtool/libtool-2.6.2.tar.xz",
+      "tag": null,
+      "revision": null,
+      "using": null,
+      "checksum": "2ef1067c16c97db930fd740cc9bc3d3ba9a583804ae5ac42cc3e8719e49e191e"
+    }
+  },
+  {
+    "name": "libusb",
+    "versions": {
+      "stable": "1.0.30",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "license": "LGPL-2.1-or-later",
+    "source": {
+      "url": "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2",
+      "tag": null,
+      "revision": null,
+      "using": null,
+      "checksum": "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf"
+    }
+  },
+  {
+    "name": "libgphoto2",
+    "versions": {
+      "stable": "2.5.34",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "license": "LGPL-2.1-or-later",
+    "source": {
+      "url": "https://downloads.sourceforge.net/project/gphoto/libgphoto/2.5.34/libgphoto2-2.5.34.tar.bz2",
+      "tag": null,
+      "revision": null,
+      "using": null,
+      "checksum": "5df9e774eb4ab6087a193afff84dcafe9f666e3443fe29e73e6779f659ff7f28"
+    }
+  }
+]

@@ -13,15 +13,17 @@ When you choose **Record in OBS** in the app, the lines follow that take. **Mark
 1. Open **Prompter** and choose **Director shots**. Pick the first shot.
 2. Choose a display. For **Mac window**, click **Open shot reader**. For **Phone or tablet**, click **Connect phone or tablet** and scan the QR code. For **Camera overlay**, click **Open shot controls** to rehearse or enable **Follow my voice** and click **Start voice prompter**.
 3. Press **Play** to rehearse, or start a take as usual. Each take starts at the first word. With **Follow my voice** off, the reader uses the shot duration. **Pause** and **Restart** affect the text only. A timed take still ends on its timer.
-4. Select another shot in **Director** or **Prompter**. The same reader updates when you change shots or a review moves you forward. A shot without dialogue clears the previous lines.
+4. Select another shot in **Director** or **Prompter**, or choose **Done & next** in Director. The same reader follows the selected shot; a shot without dialogue clears the previous lines. **Retake** resets the linked reader without starting a recording.
 
 Open **Prompter** from the toolbar even when the inspector is hidden, or choose the **Prompter** tab in the inspector. Switch tabs while the reader runs. The toolbar shows a return action named for the tab you came from, such as **Back to Lights**.
 
 Choose **End Prompter** to stop the reader, change displays or switch scripts. The automatic preview lines return if enabled. Under **Text and layout**, change the text size, choose **Mirror for glass** for a beamsplitter or save a preset. The Mac remembers the display, layout per display, voice preference and microphone. Launching the app leaves the microphone and browser sharing off.
 
+Prompter preferences save in the background. Rapid adjustments can be combined, so intermediate values may never be written. Keep the app open while its saving warning is visible. If a save fails or cannot be verified, the latest preferences remain in memory but may not be on disk; open **Prompter** to review the warning and inspect the original file or folder before reopening. The app stops saving further prompter changes in that session rather than overwriting a conflict or an uncertain result. An ordinary quit asks before discarding pending or unsaved preferences; a forced quit or crash can still lose them. Demo changes are temporary, and returning from the in-app demo retains the live preferences and any save failure warning. If the camera changes mode just as you act, review Prompter and repeat the action. Changes made to the settings file elsewhere during demo are not automatically reloaded; a later save can report a conflict.
+
 ## Read a separate script
 
-Choose **Prompter → My script**. Paste your text or choose **Copy shot lines** with an empty draft. Click **Start Prompter** on the Mac or **Connect phone or tablet**, then **Play**. This script keeps its place when you change shots or start a take. Choose **End Prompter** to edit the draft. It lasts until you quit.
+Choose **Prompter → My script**. Paste your text or choose **Copy shot lines** with an empty draft. Click **Start Prompter** on the Mac or **Connect phone or tablet**, then **Play**. This script keeps its place when you change shots or start a take. Choose **End Prompter** to edit the draft. It lasts until you quit. If a Director shot is available, it is the initial source until you explicitly choose **My script**; switching sources does not erase the draft.
 
 ## Read from a phone or tablet
 
@@ -64,7 +66,7 @@ If needed, choose **Download** to get the selected weights from Google on Huggin
 
 ### Optional Gemma build
 
-The regular build supports the existing speech engines and Apple Intelligence where available. For Gemma on Apple silicon with macOS 27 or later, use `WITH_GEMMA=1 zsh build.sh` with the reviewed local Homebrew packages in `/opt/homebrew/opt`. The packager checks llama.cpp 1.2.0 (build 13368), ggml 1.3.0, libomp 23.1.8 and openssl@4 4.1.1. It bundles and signs the helper, libraries, Metal plugins and notices. Model weights stay outside the app. Set `STUDIO_GEMMA_MODELS` at build time to add an absolute shared directory for a local installation. Omit personal directory settings from distributed builds.
+The native build supports the existing speech engines and Apple Intelligence where available. For Gemma on Apple silicon with macOS 27 or later, prepare the local dependencies and use the [full-feature staged build](../CONTRIBUTING.md#build-and-verify-a-change). The packager checks the reviewed Homebrew installations of llama.cpp 1.2.0 (build 13368), ggml 1.3.0, libomp 23.1.8 and openssl@4 4.1.1 in `/opt/homebrew/opt`. It bundles and signs the helper, libraries, Metal plugins and notices. The wrapper points the app to the verified weights in `.local/models`; the weights remain outside the app. This is a local build, not a portable distribution.
 
 ## Markers and manual controls
 

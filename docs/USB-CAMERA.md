@@ -42,12 +42,13 @@ Use **Record to card** in the app while using USB preview. Starting a take on th
 
 ## Development
 
-From the project root, run the offline checks or open the simulated workspace.
+From the project root, prepare the dependencies and stage a full-feature build as described in the [build guide](../CONTRIBUTING.md#build-and-verify-a-change). Run the offline checks or open the simulated workspace; close any other app copy before opening the latter.
 
 ```sh
-zsh ./build.sh
-"FX3 Director.app/Contents/MacOS/FX3Director" --selftest
-"FX3 Director.app/Contents/MacOS/FX3Director" --fujifilm --demo
+zsh ./build-studio.zsh
+app="$PWD/.local/build/FX3 Director.app"
+"$app/Contents/MacOS/FX3Director" --selftest
+"$app/Contents/MacOS/FX3Director" --fujifilm --demo
 ```
 
 See [how the camera drivers work](HOW-IT-WORKS.md#camera-connections) for session ownership, PTP safeguards and protocol references.

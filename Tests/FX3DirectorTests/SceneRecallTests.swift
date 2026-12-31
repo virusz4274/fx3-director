@@ -87,7 +87,7 @@ import Testing
 
 @Test @MainActor func namedSceneRoundTripAndExplicitRestore() async throws {
     try await withSceneRig { d, key, back in
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let originalKey = key.reading, originalBack = back.reading
         d.frames.grade = .film

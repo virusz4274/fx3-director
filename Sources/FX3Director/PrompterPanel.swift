@@ -7,6 +7,7 @@ private final class PrompterDialog: ObservableObject {
     @Published var selectedPreset = ""
     @Published var newPreset = false
     @Published var deletePreset = false
+    @Published var shotProblem: String?
 }
 
 private final class PrompterMicrophones: ObservableObject {
@@ -16,6 +17,8 @@ private final class PrompterMicrophones: ObservableObject {
 struct PrompterPanel: View {
     @ObservedObject var session: PrompterSession
     @ObservedObject var director: Director
+    @ObservedObject var camera: Camera
+    @ObservedObject var obs: OBS
     @Binding var showShotLines: Bool
     let hasPreview: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,6 +32,8 @@ struct PrompterPanel: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let frame = session.frame {
                         Label(displayName, systemImage: icon(session.display)).font(.headline)
+                        Text(session.followsShots ? "Source: Director shot" : "Source: My script")
+                            .font(.callout).foregroundStyle(Color.primary.opacity(0.76))
                         if session.followsShots { shotPicker }
                         if session.destination == .browser { BrowserAddress(web: session.web) }
                         if frame.kind == "silent" {
@@ -38,6 +43,7 @@ struct PrompterPanel: View {
                         }
                     } else {
                         displayPicker
+                        Text("Reading source").font(.headline)
                         Picker("Read", selection: Binding(get: { readsDraft }, set: { session.useDraft = $0 })) {
                             Text("Director shots").tag(false)
                             Text("My script").tag(true)
@@ -46,6 +52,13 @@ struct PrompterPanel: View {
                         if session.display == .browser {
                             Label("Use trusted Wi-Fi. Anyone on this network with the link can open the reader.",
                                   systemImage: "wifi").font(.callout).foregroundStyle(Color.primary.opacity(0.76))
+                        }
+                    }
+                    if let problem = dialog.shotProblem {
+                        HStack(alignment: .top) {
+                            warning(problem)
+                            Spacer(minLength: 0)
+                            Button("Dismiss") { dialog.shotProblem = nil }.buttonStyle(.link)
                         }
                     }
                     Divider()
@@ -93,7 +106,10 @@ struct PrompterPanel: View {
         }
     }
 
-    private var readsDraft: Bool { session.useDraft ?? (director.shot == nil || !session.draft.isEmpty) }
+    // A separate draft never silently overrides an available Director shot.
+    // An explicit choice remains in effect when moving between the panels.
+    static func readsDraft(selection: Bool?, hasShot: Bool) -> Bool { selection ?? !hasShot }
+    private var readsDraft: Bool { Self.readsDraft(selection: session.useDraft, hasShot: director.shot != nil) }
 
     private var displayName: String {
         switch session.display {
@@ -120,11 +136,21 @@ struct PrompterPanel: View {
 
     @ViewBuilder private var shotPicker: some View {
         if let script = director.script, !script.shots.isEmpty {
-            Picker("Shot", selection: $director.shotIndex) {
+            let context = ShotChecklistActions.Context(director: director)
+            Picker("Shot", selection: Binding(get: { director.shotIndex }, set: { index in
+                guard script.shots.indices.contains(index) else { return }
+                do {
+                    try ShotChecklistActions.select(script.shots[index].id, expecting: context,
+                                                    director: director, reader: session)
+                    dialog.shotProblem = nil
+                } catch { dialog.shotProblem = error.localizedDescription }
+            })) {
                 ForEach(Array(script.shots.enumerated()), id: \.element.id) { index, shot in
                     Text("\(index + 1). \(shot.title)").tag(index)
                 }
-            }.lineLimit(1).disabled(director.busy != nil)
+            }
+            .lineLimit(1).disabled(!director.canChangeShot)
+            .help("Choose a shot between takes. OBS can keep recording between marked sections.")
         }
     }
 

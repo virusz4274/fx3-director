@@ -415,7 +415,7 @@ private struct Passage: Sendable {
         var start = true
         var beginning = keys.count
         var previousEnd = line.startIndex
-        for raw in line.split(whereSeparator: \.isWhitespace) {
+        for raw in StudioText.words(in: line) {
             if kind == .script {
                 let newline = line[previousEnd..<raw.startIndex].contains(where: \.isNewline)
                 previousEnd = raw.endIndex
@@ -472,7 +472,7 @@ private struct SpeechCursor: Sendable {
     }
 
     mutating func update(_ transcript: String) -> (ArraySlice<String>, revised: Int) {
-        let incoming = transcript.split(whereSeparator: \.isWhitespace).suffix(64).flatMap(Passage.spoken)
+        let incoming = StudioText.words(in: transcript).suffix(64).flatMap(Passage.spoken)
         defer { utterance = incoming }
         guard !incoming.isEmpty else {
             fresh = max(0, fresh)

@@ -1,8 +1,28 @@
 .build/
 .venv/
 __pycache__/
+*.py[cod]
+.cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtimes, staged apps, generated data and updater scratch space.
+/.local
+/tools/camera-updates/.checks
+
+# Ignore common weight formats everywhere; keep other weights under .local.
+*.gguf
+*.ggml
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+
 *.app/
 .DS_Store
 rig.json
 *.mov
 *.mp4
+*.MOV
+*.MP4

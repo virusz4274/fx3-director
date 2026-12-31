@@ -4,18 +4,148 @@ import SwiftUI
 /// The studio owns the only camera session, including when launched with --fujifilm.
 @MainActor final class TetherLifecycle: NSObject, NSApplicationDelegate {
     weak var camera: Camera?
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let camera else { return .terminateNow }
-        if camera.recording || camera.busy && camera.tether.phase != .closing {
+    weak var director: Director?
+    weak var prompter: PrompterSession?
+
+    struct TakeHistoryQuitRisk: Equatable {
+        let revision: UUID
+        let status: ShotHistoryStore.UnsavedStatus
+    }
+
+    struct PrompterSettingsQuitRisk: Equatable {
+        let revision: UUID
+        let status: PrompterSession.SettingsSaveStatus
+    }
+
+    struct QuitApprovals {
+        var takeHistory: TakeHistoryQuitRisk?
+        var prompterSettings: PrompterSettingsQuitRisk?
+    }
+
+    func takeHistoryQuitRisk() -> TakeHistoryQuitRisk? {
+        guard let history = director?.historyStore, let status = history.unsavedStatus else { return nil }
+        return TakeHistoryQuitRisk(revision: history.writeRevision, status: status)
+    }
+
+    func prompterSettingsQuitRisk() -> PrompterSettingsQuitRisk? {
+        guard let prompter, let status = prompter.settingsSaveStatus else { return nil }
+        return PrompterSettingsQuitRisk(revision: prompter.settingsWriteRevision, status: status)
+    }
+
+    /// The test seam exercises the decision without opening a modal window.
+    /// A real quit always requires an explicit override when logs are unsaved.
+    func mayQuitWithUnsavedTakeHistory(approved: TakeHistoryQuitRisk? = nil,
+                                      confirm: ((ShotHistoryStore.UnsavedStatus) -> Bool)? = nil) -> Bool {
+        guard let risk = takeHistoryQuitRisk(), risk != approved else { return true }
+        let status = risk.status
+        if let confirm { return confirm(status) }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = status.quitTitle
+        alert.informativeText = status.quitExplanation
+        let keepOpen = alert.addButton(withTitle: "Keep open")
+        let quit = alert.addButton(withTitle: "Quit anyway")
+        keepOpen.keyEquivalent = "\r"
+        quit.keyEquivalent = ""
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The worker or another event may change the risk while the modal alert
+    /// runs. Reconfirm that new state rather than treating it as pre-approved.
+    func confirmCurrentTakeHistoryRisk(startingWith previous: TakeHistoryQuitRisk? = nil,
+                                       confirm: ((ShotHistoryStore.UnsavedStatus) -> Bool)? = nil)
+        -> (allowed: Bool, approved: TakeHistoryQuitRisk?) {
+        var approved = previous
+        while let risk = takeHistoryQuitRisk() {
+            if risk == approved { return (true, risk) }
+            guard mayQuitWithUnsavedTakeHistory(approved: approved, confirm: confirm) else {
+                return (false, approved)
+            }
+            approved = risk
+        }
+        return (true, nil)
+    }
+
+    func mayQuitWithUnsavedPrompterSettings(approved: PrompterSettingsQuitRisk? = nil,
+                                           confirm: ((PrompterSession.SettingsSaveStatus) -> Bool)? = nil) -> Bool {
+        guard let risk = prompterSettingsQuitRisk(), risk != approved else { return true }
+        let status = risk.status
+        if let confirm { return confirm(status) }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = status.quitTitle
+        alert.informativeText = status.quitExplanation
+        let keepOpen = alert.addButton(withTitle: "Keep open")
+        let quit = alert.addButton(withTitle: "Quit anyway")
+        keepOpen.keyEquivalent = "\r"
+        quit.keyEquivalent = ""
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// A modal can process callbacks or edits for either store. An override
+    /// approves only the exact revision and status shown, so recheck both
+    /// risks after every alert and again after the camera has shut down.
+    func confirmCurrentUnsavedRisks(startingWith previous: QuitApprovals = .init(),
+                                    confirmTakeHistory: ((ShotHistoryStore.UnsavedStatus) -> Bool)? = nil,
+                                    confirmPrompterSettings: ((PrompterSession.SettingsSaveStatus) -> Bool)? = nil)
+        -> (allowed: Bool, approved: QuitApprovals) {
+        var approved = previous
+        while true {
+            if let risk = takeHistoryQuitRisk() {
+                if risk != approved.takeHistory {
+                    guard mayQuitWithUnsavedTakeHistory(approved: approved.takeHistory, confirm: confirmTakeHistory) else {
+                        return (false, approved)
+                    }
+                    approved.takeHistory = risk
+                    continue
+                }
+            } else { approved.takeHistory = nil }
+
+            if let risk = prompterSettingsQuitRisk() {
+                if risk != approved.prompterSettings {
+                    guard mayQuitWithUnsavedPrompterSettings(approved: approved.prompterSettings,
+                                                            confirm: confirmPrompterSettings) else {
+                        return (false, approved)
+                    }
+                    approved.prompterSettings = risk
+                    continue
+                }
+            } else { approved.prompterSettings = nil }
+            return (true, approved)
+        }
+    }
+
+    private func cameraAllowsQuit() -> Bool {
+        guard let camera else { return true }
+        guard !camera.recording && !(camera.busy && camera.tether.phase != .closing) else {
             let alert = NSAlert()
             alert.messageText = "Check recording before quitting"
             alert.informativeText = "A camera recording or command is active. Stop the take before quitting FX3 Director."
             alert.runModal()
-            return .terminateCancel
+            return false
         }
-        Task {
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard cameraAllowsQuit() else { return .terminateCancel }
+        let decision = confirmCurrentUnsavedRisks()
+        guard decision.allowed else { return .terminateCancel }
+        // A recorder can change while the warning is open; never disconnect a
+        // newly active camera just because the previous check succeeded.
+        guard cameraAllowsQuit() else { return .terminateCancel }
+        guard let camera else { return .terminateNow }
+        Task { [weak self] in
+            guard self?.cameraAllowsQuit() ?? true else {
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
             await camera.finish()
-            sender.reply(toApplicationShouldTerminate: true)
+            // Shutdown can itself deliver a new observation or failure. A
+            // prior override does not approve that changed risk implicitly.
+            let allowed = (self?.confirmCurrentUnsavedRisks(startingWith: decision.approved).allowed ?? true)
+                && (self?.cameraAllowsQuit() ?? true)
+            sender.reply(toApplicationShouldTerminate: allowed)
         }
         return .terminateLater
     }
@@ -55,7 +185,7 @@ struct ExposureStrip: View {
                                   balanceMode: Self.balanceMode(for: field, in: settings))
                 }
                 // Keep the same column widths when switching inspector sections.
-                let showing = ui.inspector && ui.section == .studio
+                let showing = ui.isShowing(.studio)
                 Toggle(isOn: Binding(get: { showing }, set: { show in
                     if show { ui.show(.studio) } else { ui.inspector = false }
                 })) {
@@ -203,7 +333,7 @@ extension Director {
     /// A reconnect may be needed to check an unknown camera tally. It must
     /// never switch the monitor input or run during another recorder command.
     var canConnectCamera: Bool {
-        !camera.simulatedOnly && !camera.isReady && !camera.connecting && !camera.busy &&
+        !camera.simulatedOnly && !camera.demo && !camera.isReady && !camera.connecting && !camera.busy &&
         !camera.showPhoneConnection && busy == nil && countdown == nil && !isRecording &&
         !recorderBusy && !obs.commandInFlight && !obs.recordingUnknown
     }

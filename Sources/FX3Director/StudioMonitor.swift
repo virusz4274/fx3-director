@@ -317,6 +317,8 @@ struct Prompter: View {
 
 /// Keep recorder warnings and Escape available regardless of the selected inspector.
 struct ActivityRow: View {
+    @EnvironmentObject private var assistants: MCPWorkspace
+    @EnvironmentObject private var prompter: PrompterSession
     @ObservedObject var camera: Camera
     @ObservedObject var director: Director
     @ObservedObject var obs: OBS
@@ -325,6 +327,16 @@ struct ActivityRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            let assistant = AssistantReviewActivityState.current(workspace: assistants, ui: ui)
+            if assistant.isVisible {
+                HStack(spacing: 8) {
+                    Label(assistant.summary, systemImage: "bubble.left.and.bubble.right")
+                        .lineLimit(1).layoutPriority(-1)
+                    Spacer(minLength: 4)
+                    assistantActions(assistant).layoutPriority(1)
+                }.padding(.horizontal, 16).padding(.vertical, 6)
+                Divider()
+            }
             if let task = director.busy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).frame(width: 16)
@@ -341,6 +353,33 @@ struct ActivityRow: View {
             }
             if obs.recordingUnknown && !obs.commandInFlight {
                 warning("Check recording and streaming in OBS before continuing.")
+            }
+            if let unsaved = director.historyStore.unsavedStatus {
+                HStack(spacing: 8) {
+                    warningLabel(director.historyStore.unsavedActivityMessage ?? unsaved.activityMessage)
+                    if unsaved == .needsAttention {
+                        if director.hasFailedTakeLogsToRetry {
+                            Button("Retry saving") { director.retryFailedTakeLogs() }
+                                .disabled(!director.canRetryFailedTakeLogs)
+                                .help(camera.demo && director.persists ?
+                                      "Leave camera demo to retry live take logs." :
+                                      "Retry up to 16 failed take logs in the background. Review any remaining warnings.")
+                        }
+                        Button("Details") { ui.show(.director) }
+                            .accessibilityLabel("Review take-history warning")
+                            .help("Review the take-history warning in Director")
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 7)
+            }
+            if let unsaved = prompter.settingsSaveStatus {
+                HStack(spacing: 8) {
+                    warningLabel(unsaved.activityMessage)
+                    if unsaved == .needsAttention {
+                        Button("Details") { ui.show(.prompter) }
+                            .accessibilityLabel("Review prompter preferences warning")
+                            .help("Review the prompter preferences warning")
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 7)
             }
             if let problem = hdmi.error {
                 HStack(spacing: 8) {
@@ -393,6 +432,29 @@ struct ActivityRow: View {
             do { try await Task.sleep(for: .seconds(12)) } catch { return }
             if director.takeFeedback?.note.id == id { director.takeFeedback = nil }
         }
+    }
+
+    private func assistantActions(_ state: AssistantReviewActivityState) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                if state.canReview {
+                    Button("Review assistant request", action: openAssistantReview)
+                }
+                if state.canViewUpdates {
+                    Button("View assistant updates", action: openAssistantReview)
+                }
+            }.fixedSize()
+            Menu("Assistant actions") {
+                if state.canReview { Button("Review assistant request", action: openAssistantReview) }
+                if state.canViewUpdates { Button("View assistant updates", action: openAssistantReview) }
+            }.fixedSize()
+        }
+        .help("Open assistant review in the inspector without leaving recording controls")
+        .accessibilityHint("Opens in the inspector. Recording controls remain available.")
+    }
+
+    private func openAssistantReview() {
+        ui.openAssistantReview(clients: assistants.clients)
     }
 
     private func warning(_ message: String) -> some View {

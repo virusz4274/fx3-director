@@ -4,7 +4,7 @@ import Testing
 @testable import FX3Director
 
 private func sceneDirectory() throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let url = TestScratch.parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
     return url
 }
@@ -110,6 +110,23 @@ private func sceneDirectory() throws -> URL {
     }
     #expect(library.scenes == [saved])
     #expect(try Data(contentsOf: archive) == original)
+}
+
+@Test @MainActor func sceneExportPreservesTakeFlagsArchive() throws {
+    let directory = try sceneDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = SceneLibrary(directory: directory)
+    let saved = try library.save(recipe: Recipe.day[1], includesGrade: true)
+    let flags = directory.appendingPathComponent("take-flags.v1.json")
+    let original = Data(#"{"version":1,"flagged":["B1A3AEE2-C4BD-45B2-A632-4BBA239E6101"]}"#.utf8)
+    try original.write(to: flags, options: .withoutOverwriting)
+
+    for name in ["take-flags.v1.json", "TAKE-FLAGS.V1.JSON"] {
+        let target = directory.appendingPathComponent(name)
+        #expect(throws: CameraError.self) { try library.exportScene(saved.id, to: target) }
+        let remaining = try Data(contentsOf: flags)
+        #expect(remaining == original)
+    }
 }
 
 @Test @MainActor func sceneReferencesSurviveRenamesCopiesAndReplacement() throws {

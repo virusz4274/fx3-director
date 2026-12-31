@@ -2,11 +2,33 @@ import StudioCore
 import AppKit
 import AVFoundation
 
+/// Written with the shot plan, independently of individual take journals.
+/// A reservation records an attempted start, not a successful recording.
+struct ShotTakeLedger: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        let id: UUID
+        var includedInAggregate: Bool
+    }
+    let version: Int
+    let generation: UUID
+    let legacyCount: Int
+    var attempts: [Entry]
+
+    init(legacyCount: Int) {
+        version = 1; generation = UUID(); self.legacyCount = legacyCount; attempts = []
+    }
+}
+
 struct Shot: Codable, Identifiable, Equatable {
     var id = UUID()
     var title: String, line: String, framing: String, light: String, seconds: Int
     var takes = 0, good = false
-    enum CodingKeys: String, CodingKey { case id, title, line, framing, light, seconds, takes, good }
+    var takeLedger: ShotTakeLedger? = nil
+    enum CodingKeys: String, CodingKey { case id, title, line, framing, light, seconds, takes, good, takeLedger }
+    init(id: UUID = UUID(), title: String, line: String, framing: String, light: String, seconds: Int) {
+        self.id = id
+        self.title = title; self.line = line; self.framing = framing; self.light = light; self.seconds = seconds
+    }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
@@ -14,17 +36,43 @@ struct Shot: Codable, Identifiable, Equatable {
         framing = try c.decode(String.self, forKey: .framing); light = try c.decode(String.self, forKey: .light)
         seconds = try c.decode(Int.self, forKey: .seconds)
         takes = try c.decodeIfPresent(Int.self, forKey: .takes) ?? 0; good = try c.decodeIfPresent(Bool.self, forKey: .good) ?? false
+        takeLedger = try c.decodeIfPresent(ShotTakeLedger.self, forKey: .takeLedger)
     }
     var hasLines: Bool { !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Long enough to actually say the line at a relaxed pace.
-    var duration: Double { max(Double(seconds), Double(line.split(separator: " ").count) / 2.3, 3) }
+    var duration: Double { StudioText.shotDuration(line: line, seconds: seconds) }
 }
 struct Script: Codable, Equatable {
     var title: String, look: String
     var shots: [Shot]
     var selectedShotID: UUID?
 }
+
+/// Editable fields deliberately exclude identity, take counts and done marks.
+struct ShotFields: Equatable {
+    var title: String, line: String, framing: String, light: String, seconds: Int
+    init(title: String, line: String, framing: String, light: String, seconds: Int) {
+        self.title = title; self.line = line; self.framing = framing; self.light = light; self.seconds = seconds
+    }
+    init(_ shot: Shot) {
+        self.init(title: shot.title, line: shot.line, framing: shot.framing, light: shot.light, seconds: shot.seconds)
+    }
+}
+
+enum ShotPlanError: LocalizedError {
+    case stale, busy, unreadable, missingShot, invalid(String)
+    var errorDescription: String? {
+        switch self {
+        case .stale: return "The shot plan changed. Review it again before saving."
+        case .busy: return "Finish the current take or operation before changing the shot plan."
+        case .unreadable: return "The saved shot plan could not be read or changed. Reopen FX3 Director to check it."
+        case .missingShot: return "This shot is no longer in the plan."
+        case .invalid(let message): return message
+        }
+    }
+}
+
 struct Look: Decodable {
     struct Change: Decodable { var setting: Setting; var value: String; var why: String }
     var note: String, ready: Bool, grade: String, changes: [Change], lights: [ProposedLight], physical: [String]
@@ -35,12 +83,37 @@ struct Review: Decodable { var keep: Bool; var note: String; var fixes: [String]
 struct Note: Identifiable { enum Kind { case director, you, change, problem, take }; let id = UUID(); var kind: Kind; var text: String }
 
 @MainActor final class Director: ObservableObject {
+    static let maximumScriptBytes = 32 * 1_048_576
+    static let maximumLedgerEntries = 20_000
     @Published var brief = ""
-    @Published var script: Script? { didSet { save() } }
-    @Published var shotIndex = 0 { didSet { if oldValue != shotIndex { save() } } }
+    @Published var script: Script? {
+        didSet {
+            if !restoring {
+                preserveBeforeDemo(script: oldValue, index: shotIndex)
+                scriptRevision = UUID()
+            }
+            save()
+        }
+    }
+    @Published var shotIndex = 0 {
+        didSet {
+            if oldValue != shotIndex {
+                if !restoring {
+                    preserveBeforeDemo(script: script, index: oldValue)
+                    scriptRevision = UUID()
+                }
+                save()
+            }
+        }
+    }
+    /// Changes even when an edit or selection is subsequently changed back.
+    @Published private(set) var scriptRevision = UUID()
     @Published private(set) var scriptProblem: String?
+    private var scriptCleanupProblem: String?
     private(set) var scriptUnreadable = false
     private var savedShotID: UUID?
+    @Published private(set) var shotHistory: [ShotAttempt] = []
+    @Published private(set) var historyProblem: String?
     @Published var notes: [Note] = []
     @Published var takeFeedback: (note: Note, route: RecordingRoute)?
     @Published var busy: String?
@@ -52,16 +125,45 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     let lighting: StudioLighting
     let sceneLibrary: SceneLibrary
     @Published var sceneRecovery: SceneRecovery?
-    let camera: Camera, frames: FrameStore, amaran: Amaran, obs = OBS(), sets: Sets, cleaner: CleanQueue
-    let journal: TakeJournal
+    let camera: Camera, frames: FrameStore, amaran: Amaran, obs: OBS, sets: Sets, cleaner: CleanQueue
+    /// The journal itself belongs exclusively to the history writer after init.
+    let journalDirectory: URL
+    let historyStore: ShotHistoryStore
     private let defaults: UserDefaults
     private let scriptFile: StudioStorage.ArchiveFile
+    #if DEBUG
+    /// Inject archive faults in disconnected tests without changing autosave.
+    var scriptCompareAndSaveTestHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)? {
+        get { scriptFile.compareAndSaveTestHook }
+        set { scriptFile.compareAndSaveTestHook = newValue }
+    }
+    #endif
     private var restoring = false
+    private struct DemoPlanState {
+        var script: Script?
+        let index: Int
+        var history: ShotHistoryStore.State
+    }
+    private var demoPlanState: DemoPlanState?
+    /// A late callback from a demo take must not be journaled as a real take
+    /// if the camera leaves demo before that callback arrives.
+    var demoAttemptIDs = Set<UUID>()
+    enum AttemptOrigin: Equatable { case live, simulated }
+    private var attemptOrigins: [UUID: AttemptOrigin] = [:]
+    private var demoAttemptSessions: [UUID: UUID] = [:]
     private var canSavePreferences: Bool { persists && !camera.demo && !restoring }
     var manualTake: TakeCoordinator?
+    /// Any marked section pauses the old manual-file reader clock. Only a
+    /// section for the parent's shot suppresses its additional take count.
     var manualTakeWithMarkers: UUID?
+    var manualTakeWithSameShotMarkers: UUID?
     var runningTake: TakeCoordinator?
     var takeMonitor: Task<Void, Never>?
+    var observedCameraTake = ObservedTakeTracker()
+    var observedOBSTake = ObservedTakeTracker()
+    var observationMonitor: Task<Void, Never>?
+    /// Reader state only; it must not affect OBS ownership or take counting.
+    @Published var suppressedManualOBSClock: UUID?
     @Published var recorderBusy = false
     /// When the current take began, for the prompter. OBS keeps rolling between takes.
     @Published var takeSince: Date?
@@ -105,8 +207,17 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     var recordsInOBS: Bool { targetsOBS && obs.isReady }
     var uncertain: Bool { camera.recordingUnknown || obs.recordingUnknown }
     var editsLocked: Bool { isRecording || uncertain || countdown != nil || recorderBusy || camera.busy || obs.commandInFlight }
+    /// Joining tracks a local section of an already-confirmed OBS recording;
+    /// it does not add a marker to OBS, change destination or start a recorder.
+    var canJoinOBSSection: Bool {
+        !recorderBusy && !uncertain && !camera.busy && !camera.recording && !obs.commandInFlight &&
+            obs.isReady && obs.recording && obs.recordingSince != nil && !obs.streaming &&
+            !(camera.demo && persists)
+    }
     var canStartTake: Bool {
         guard !recorderBusy, !uncertain, !camera.busy, !camera.recording, !obs.commandInFlight else { return false }
+        // Never reinterpret an unconfirmed rolling OBS as an idle recorder.
+        if obs.recording { return canJoinOBSSection }
         return targetsOBS ? obs.isReady && !obs.streaming : (camera.canRecord && !obs.active)
     }
 
@@ -126,14 +237,25 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                 loadDirectionPreferences()
                 cleaner.restorePreference()
                 sets.restorePreference()
-                shotIndex = script?.shots.firstIndex { $0.id == savedShotID } ?? 0
                 restoring = false
+                if demoPlanState != nil { restoreAfterDemo() }
+                else { shotIndex = script?.shots.firstIndex { $0.id == savedShotID } ?? 0 }
+                suppressedManualOBSClock = nil
             }
             if camera.prefersOBS && obs.isReady { preferOBS = true }
             if obs.isReady && !camera.demo { try await obs.use(frames.grade, frames.adjust, colour: outputColour) }
         }
     }
+    enum JobKind { case ordinary, obsStream }
     var task: Task<Void, Never>?
+    private(set) var jobKind: JobKind = .ordinary
+    /// The current Director job has entered recorder arming and may still own
+    /// its take or cleanup. Preparing work has not sent a recorder command;
+    /// `arm` checks cancellation before it can do so.
+    var taskMayOwnRecorder = false
+    /// A stream confirmation is independent of a camera recording. Do not
+    /// cancel it merely because the operator stops the camera or phone.
+    var hasIndependentStreamJob: Bool { busy != nil && jobKind == .obsStream && !taskMayOwnRecorder }
     let voice = Voice()
     let listener = Listener()
     private var openingListener: Task<Void, Never>?
@@ -174,17 +296,26 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         speak = defaults.object(forKey: "speakNotes") as? Bool ?? true
     }
 
-    init(camera: Camera, frames: FrameStore, amaran: Amaran? = nil, advisor: StudioAdvisor? = nil,
-         defaults: UserDefaults = .standard, directory: URL = StudioStorage.directory) {
+    init(camera: Camera, frames: FrameStore, amaran: Amaran? = nil, advisor: StudioAdvisor? = nil, obs: OBS? = nil,
+         defaults: UserDefaults = .standard, directory: URL = StudioStorage.directory,
+         journalQueueLimit: Int = TakeJournalWriter.defaultLimit,
+         journalTestHook: ((TakeJournal.WriteStage) throws -> Void)? = nil,
+         flagTestHook: ((StudioStorage.ArchiveFile.WriteStage) throws -> Void)? = nil) {
         let offline = StudioStorage.offline || camera.simulatedOnly
         self.defaults = defaults
-        scriptFile = StudioStorage.ArchiveFile(directory.appendingPathComponent("script.json"))
-        journal = TakeJournal(directory: directory)
+        scriptFile = StudioStorage.ArchiveFile(directory.appendingPathComponent("script.json"),
+                                               maximumBytes: Self.maximumScriptBytes)
+        let takeJournal = TakeJournal(directory: directory)
+        journalDirectory = takeJournal.directory
+        historyStore = ShotHistoryStore(directory: directory, journal: takeJournal, enabled: !offline,
+                                        queueLimit: journalQueueLimit, testHook: journalTestHook,
+                                        flagTestHook: flagTestHook)
         cleaner = CleanQueue(defaults: offline ? nil : defaults)
         self.liveAdvisor = advisor ?? StudioAdvisor(offline: offline, defaults: defaults)
         sets = Sets(directory: directory, enabled: !offline, defaults: defaults)
         sceneLibrary = SceneLibrary(directory: directory, enabled: !offline)
         self.camera = camera; self.frames = frames; self.amaran = amaran ?? Amaran()
+        self.obs = obs ?? OBS()
         lighting = StudioLighting(amaran: self.amaran, demo: offline, defaults: defaults)
         lighting.profileBusy = { [weak self] in self?.busy != nil || self?.takeSince != nil }
         lighting.isLocked = { [weak self] in
@@ -208,14 +339,18 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         cleaner.canSavePreference = { [weak self] in self?.canSavePreferences == true }
         sets.canSavePreference = { [weak self] in self?.canSavePreferences == true }
         cleaner.report = { [weak self] ok, t in self?.say(ok ? .change : .problem, t) }
-        obs.onLost = { [weak self] t in self?.say(.problem, t) }
+        self.obs.onLost = { [weak self] t in self?.say(.problem, t) }
+        historyStore.onWrite = { [weak self] report in self?.finishedTakeJournalWrite(report) }
+        historyStore.onFlagWrite = { [weak self] report in self?.finishedTakeFlagWrite(report) }
+        publishShotHistory()
+        startObservedTakeMonitor()
         guard !offline else { return }
         // Loading must not trigger autosave, even if a file is unreadable.
         defer { persists = true }
         loadDirectionPreferences()
         loadColour()
         if let raw = defaults.string(forKey: "studio.outputFormat"), let format = Format(rawValue: raw) {
-            obs.format = format
+            self.obs.format = format
         }
         do {
             guard let stored = try scriptFile.load(Script.self) else { return }
@@ -223,6 +358,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
                   stored.shots.allSatisfy({ $0.takes >= 0 && $0.takes < Int.max }) else {
                 throw CameraError("Invalid saved shot progress.")
             }
+            try Self.validateLedgers(stored)
             script = stored
             if let id = stored.selectedShotID { shotIndex = stored.shots.firstIndex { $0.id == id } ?? 0 }
             savedShotID = shot?.id
@@ -232,25 +368,694 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         }
     }
     var persists = false
+    private func withScriptCleanupWarning(_ message: String?) -> String? {
+        guard let warning = scriptCleanupProblem else { return message }
+        guard let message, message != warning else { return warning }
+        return message + " " + warning
+    }
+
     func save() {
+        // A driver can leave demo without going through Director.select. Drop
+        // its temporary state before any later direct-property autosave.
+        if restoreDemoIfNeeded() { return }
         guard canSavePreferences, !scriptUnreadable, var copy = script else { return }
         copy.selectedShotID = shot?.id
         do {
+            try Self.validateLedgers(copy)
             try scriptFile.save(copy)
             savedShotID = copy.selectedShotID
-            scriptProblem = nil
+            scriptProblem = scriptCleanupProblem
+        } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+            scriptUnreadable = true
+            scriptProblem = withScriptCleanupWarning(uncertain.localizedDescription)
+            say(.problem, uncertain.localizedDescription)
+        } catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+            scriptCleanupProblem = cleanup.localizedDescription
+            scriptProblem = scriptCleanupProblem
+            say(.problem, cleanup.localizedDescription)
         } catch let conflict as StudioStorage.Conflict {
             scriptUnreadable = true
-            scriptProblem = conflict.localizedDescription
+            scriptProblem = withScriptCleanupWarning(conflict.localizedDescription)
             say(.problem, conflict.localizedDescription)
         } catch {
             let message = "Couldn’t save the script, selected shot and take counts. Check disk space and permissions."
-            scriptProblem = message
+            scriptProblem = withScriptCleanupWarning(message)
             say(.problem, message)
         }
     }
 
     var shot: Shot? { script.flatMap { $0.shots.indices.contains(shotIndex) ? $0.shots[shotIndex] : nil } }
+
+    // MARK: Local checklist and reviewed plans
+
+    /// In-app camera demo begins with the real plan in memory. Keep a separate
+    /// snapshot before the first demo mutation so none of its temporary plan,
+    /// progress, history or flags can later be saved as live studio data.
+    func preserveBeforeDemo(script previous: Script?, index: Int) {
+        guard persists, camera.demo, !restoring, demoPlanState == nil else { return }
+        demoPlanState = DemoPlanState(script: previous, index: index, history: historyStore.snapshot())
+    }
+
+    func preserveBeforeDemo() { preserveBeforeDemo(script: script, index: shotIndex) }
+
+    @discardableResult func restoreDemoIfNeeded() -> Bool {
+        guard persists, !camera.demo, !restoring, demoPlanState != nil else { return false }
+        restoreAfterDemo()
+        return true
+    }
+
+    private func restoreAfterDemo() {
+        guard let saved = demoPlanState else { return }
+        demoPlanState = nil
+        restoring = true
+        script = saved.script
+        shotIndex = saved.index
+        historyStore.restore(saved.history)
+        publishShotHistory()
+        restoring = false
+        scriptRevision = UUID()
+    }
+
+    func publishShotHistory() {
+        shotHistory = historyStore.attempts
+        historyProblem = historyStore.problem
+    }
+
+    /// Capture this once when the coordinator is created, not when a delayed
+    /// callback happens to arrive after a camera-mode change.
+    func captureAttemptOrigin(_ record: TakeRecord) {
+        guard attemptOrigins[record.id] == nil else { return }
+        let origin: AttemptOrigin = !persists || camera.demo ? .simulated : .live
+        attemptOrigins[record.id] = origin
+        if origin == .simulated && persists {
+            demoAttemptIDs.insert(record.id)
+            demoAttemptSessions[record.id] = camera.sessionID
+        }
+    }
+
+    func attemptOrigin(_ record: TakeRecord) -> AttemptOrigin {
+        // Compatibility for records produced outside Director (including old
+        // journals and synthetic coordinators). Production captures at creation.
+        if let origin = attemptOrigins[record.id] { return origin }
+        captureAttemptOrigin(record)
+        return attemptOrigins[record.id]!
+    }
+
+    /// A simulated callback from an earlier demo must not enter a later demo
+    /// session, even if both callbacks observe `camera.demo == true`.
+    func acceptsAttemptCallback(_ record: TakeRecord) -> Bool {
+        guard persists && attemptOrigin(record) == .simulated else { return true }
+        return camera.demo && demoAttemptSessions[record.id] == camera.sessionID
+    }
+
+    func recordLiveAttemptDuringDemo(_ record: TakeRecord) {
+        preserveBeforeDemo()
+        guard var saved = demoPlanState else { return }
+        historyStore.record(record, persist: true)
+        historyStore.copyRecord(record.id, into: &saved.history)
+        demoPlanState = saved
+        publishShotHistory()
+    }
+
+    /// A live write can finish after entering demo. Update only its write
+    /// status in the saved live snapshot; never replace a newer record, flag,
+    /// or the temporary demo state with an old asynchronous acknowledgement.
+    private func finishedTakeJournalWrite(_ report: TakeJournalWriteReport) {
+        restoreDemoIfNeeded()
+        let previous = historyProblem
+        historyStore.apply(report)
+        if persists && camera.demo {
+            preserveBeforeDemo()
+            if var saved = demoPlanState {
+                historyStore.apply(report, into: &saved.history)
+                let retried = historyStore.retryDirtyWrites(into: &saved.history)
+                for id in Set(retried + [report.id]) {
+                    historyStore.copyWriteStatus(id, from: saved.history)
+                }
+                demoPlanState = saved
+            }
+        } else {
+            historyStore.retryDirtyWrites()
+        }
+        publishShotHistory()
+        announceHistoryProblem(after: previous)
+    }
+
+    /// The live flag archive can finish while camera demo is showing temporary
+    /// flags. Publish its verified snapshot only into the saved live state.
+    private func finishedTakeFlagWrite(_ report: TakeFlagWriteReport) {
+        restoreDemoIfNeeded()
+        if persists && camera.demo { preserveBeforeDemo() }
+        if let flags = historyStore.finishFlagWrite(report) {
+            if persists && camera.demo {
+                if var saved = demoPlanState {
+                    saved.history.flags = flags
+                    demoPlanState = saved
+                } else {
+                    historyStore.flagPublicationFailed()
+                }
+            } else {
+                historyStore.installConfirmedFlags(flags)
+            }
+        }
+        publishShotHistory()
+    }
+
+    var hasFailedTakeLogsToRetry: Bool { historyStore.canRetryFailedWrites }
+    var canRetryFailedTakeLogs: Bool { persists && !camera.demo && hasFailedTakeLogsToRetry }
+
+    var failedFlagChangeID: UUID? { historyStore.failedFlagChangeID }
+    var failedFlagChangeDescription: String? { historyStore.failedFlagChangeDescription }
+    var hasRecoverableFlagFailure: Bool { historyStore.hasRecoverableFlagFailure }
+    var canResolveFlagFailure: Bool {
+        persists && !camera.demo && canChangeShot && historyStore.canResolveFlagFailure
+    }
+    /// Discarding a known pre-install failure changes no archive or recorder,
+    /// so it remains available even if the shot plan cannot be edited.
+    var canDiscardFlagFailure: Bool {
+        persists && !camera.demo && historyStore.canResolveFlagFailure
+    }
+
+    @discardableResult func retryFailedFlagWrite(expecting id: UUID) -> Bool {
+        guard !restoreDemoIfNeeded(), canResolveFlagFailure,
+              historyStore.retryFailedFlagWrite(expecting: id) else { return false }
+        publishShotHistory()
+        return true
+    }
+
+    @discardableResult func discardFailedFlagWrite(expecting id: UUID) -> Bool {
+        guard !restoreDemoIfNeeded(), canDiscardFlagFailure,
+              historyStore.discardFailedFlagWrite(expecting: id) else { return false }
+        publishShotHistory()
+        return true
+    }
+
+    /// This only enqueues live snapshots; demo state must never be submitted
+    /// to the live journal. Recorder commands do not wait for the retry.
+    @discardableResult func retryFailedTakeLogs() -> Int {
+        restoreDemoIfNeeded()
+        guard canRetryFailedTakeLogs else { return 0 }
+        let previous = historyProblem
+        let attempted = historyStore.retryFailedWrites()
+        if attempted > 0 {
+            // Only write status changed; avoid sorting the full history here.
+            historyProblem = historyStore.problem
+            announceHistoryProblem(after: previous)
+        }
+        return attempted
+    }
+
+    /// Progress can change between confirmed OBS sections without stopping
+    /// the enclosing recording. An active card take or a transition still wins.
+    var canChangeShot: Bool {
+        guard !scriptUnreadable, busy == nil, countdown == nil, runningTake == nil,
+              !recorderBusy, !camera.busy, !camera.recording, !uncertain, !obs.commandInFlight else { return false }
+        if let manualTake {
+            guard manualTake.record.destination == .obs, obs.recording else { return false }
+        }
+        if obs.active { return obs.isReady && obs.recording && obs.recordingSince != nil }
+        return true
+    }
+
+    var canEditShotPlan: Bool {
+        busy == nil && !editsLocked && runningTake == nil && manualTake == nil && !scriptUnreadable
+    }
+
+    var canFlagTakes: Bool { !persists || camera.demo || historyStore.canSaveFlags }
+
+    func attempts(for shotID: UUID) -> [ShotAttempt] { shotHistory.filter { $0.record.shotID == shotID } }
+
+    /// Reservations are evidence of an attempted start, not invented journal
+    /// entries or confirmed outcomes. A missing individual log stays missing.
+    func reservedUnloggedAttemptCount(for shotID: UUID) -> Int {
+        guard let ledger = script?.shots.first(where: { $0.id == shotID })?.takeLedger else { return 0 }
+        let visible = Set(attempts(for: shotID).filter { $0.record.shotLedgerID == ledger.generation }.map(\.id))
+        return ledger.attempts.filter { !visible.contains($0.id) }.count
+    }
+
+    /// Legacy scripts stored only an aggregate count. A count without a
+    /// corresponding completed journal is not an invented take outcome. New
+    /// reservations cannot be subtracted from that frozen legacy baseline.
+    func legacyUnloggedTakeCount(for shotID: UUID) -> Int {
+        guard let shot = script?.shots.first(where: { $0.id == shotID }) else { return 0 }
+        let ledger = shot.takeLedger
+        let knownCompleted = attempts(for: shotID).filter {
+            $0.countsAsAttempt && $0.record.observedExternally != true &&
+                ($0.record.outcome == .stopped || $0.record.outcome == .marked) &&
+                (ledger == nil || $0.record.shotLedgerID != ledger?.generation)
+        }.count
+        return max(0, (ledger?.legacyCount ?? shot.takes) - knownCompleted)
+    }
+
+    func takeCount(for shotID: UUID) -> Int {
+        let recorded = attempts(for: shotID).filter(\.countsAsAttempt).count
+        let (withLegacy, legacyOverflow) = recorded.addingReportingOverflow(legacyUnloggedTakeCount(for: shotID))
+        guard !legacyOverflow else { return Int.max }
+        let (count, reservedOverflow) = withLegacy.addingReportingOverflow(reservedUnloggedAttemptCount(for: shotID))
+        return reservedOverflow ? Int.max : count
+    }
+
+    /// Preserve the numeric projection for existing callers, but don't present
+    /// it as exact when old unlinked OBS evidence might include the same take.
+    func legacyOBSCountIsUncertain(for shotID: UUID) -> Bool {
+        ShotHistoryAmbiguity.legacyOBSCountIsUncertain(for: shotID, in: shotHistory, demoAttemptIDs: demoAttemptIDs)
+    }
+
+    /// Old aggregates have no saved mapping to their journals. A reservation
+    /// without its matching log, or a stale completion log, is also uncertain.
+    func takeCountIsUncertain(for shotID: UUID) -> Bool {
+        guard let shot = script?.shots.first(where: { $0.id == shotID }) else { return false }
+        if scriptUnreadable || historyStore.recordsIncomplete || legacyOBSCountIsUncertain(for: shotID) { return true }
+        let records = attempts(for: shotID), ledger = shot.takeLedger
+        // Polling and reconnects cannot prove that every external recording
+        // was observed once, or that another window did not log it too.
+        if records.contains(where: { $0.record.observedExternally == true }) { return true }
+        let legacy = ledger?.legacyCount ?? shot.takes
+        if legacy > 0 && records.contains(where: { attempt in
+            guard attempt.countsAsAttempt, ledger == nil || attempt.record.shotLedgerID != ledger?.generation else { return false }
+            switch attempt.record.outcome {
+            case .stopped, .marked, .starting, .recording, .unknown: return true
+            case .cancelled, .interrupted: return false
+            }
+        }) { return true }
+        guard let ledger else { return false }
+        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let ids = Set(ledger.attempts.map(\.id))
+        if records.contains(where: { $0.record.shotLedgerID == ledger.generation && !ids.contains($0.id) }) { return true }
+        return ledger.attempts.contains { entry in
+            guard let record = byID[entry.id]?.record, record.shotLedgerID == ledger.generation else { return true }
+            let unfinished = record.outcome == .starting || record.outcome == .recording || record.outcome == .unknown
+            return (entry.includedInAggregate && record.outcome != .stopped && record.outcome != .marked) ||
+                (record.parentTakeID != nil && unfinished)
+        }
+    }
+
+    func setTakeFlag(_ flagged: Bool, takeID: UUID) throws {
+        restoreDemoIfNeeded()
+        preserveBeforeDemo()
+        do {
+            try historyStore.setFlag(flagged, takeID: takeID, persist: persists && !camera.demo)
+            publishShotHistory()
+        } catch {
+            publishShotHistory()
+            throw error
+        }
+    }
+
+    private enum PlanChange { case structure, checklist, recorder }
+
+    private func requirePlanChange(_ kind: PlanChange, revision: UUID, allowedBusy: String?) throws {
+        restoreDemoIfNeeded()
+        guard revision == scriptRevision else { throw ShotPlanError.stale }
+        guard !scriptUnreadable else { throw ShotPlanError.unreadable }
+        switch kind {
+        case .structure:
+            guard !editsLocked, runningTake == nil, manualTake == nil,
+                  busy == nil || (allowedBusy != nil && busy == allowedBusy) else { throw ShotPlanError.busy }
+        case .checklist:
+            guard canChangeShot else { throw ShotPlanError.busy }
+        case .recorder:
+            // A finishing owned take records its count even while the job is
+            // busy or OBS remains rolling. This never starts or stops anything.
+            break
+        }
+        if case .recorder = kind {} else { try Task.checkCancellation() }
+    }
+
+    private static func validateLedgers(_ candidate: Script) throws {
+        var remaining = maximumLedgerEntries
+        var allIDs = Set<UUID>()
+        for shot in candidate.shots {
+            guard let ledger = shot.takeLedger else { continue }
+            guard ledger.version == 1, ledger.legacyCount >= 0, ledger.attempts.count <= remaining else {
+                throw ShotPlanError.invalid("The saved attempt ledger is invalid or too large.")
+            }
+            remaining -= ledger.attempts.count
+            for entry in ledger.attempts {
+                guard allIDs.insert(entry.id).inserted else {
+                    throw ShotPlanError.invalid("The saved attempt ledger has duplicate identities.")
+                }
+            }
+            let completed = ledger.attempts.filter(\.includedInAggregate).count
+            let (expected, overflow) = ledger.legacyCount.addingReportingOverflow(completed)
+            guard !overflow, expected == shot.takes, expected < Int.max else {
+                throw ShotPlanError.invalid("The saved take total does not match its ledger.")
+            }
+        }
+    }
+
+    private static func validateIdentity(_ candidate: Script) throws {
+        let ids = Set(candidate.shots.map(\.id))
+        guard ids.count == candidate.shots.count,
+              candidate.shots.allSatisfy({ $0.takes >= 0 && $0.takes < Int.max }),
+              candidate.selectedShotID.map({ ids.contains($0) }) ?? true else {
+            throw ShotPlanError.invalid("The shot plan has invalid identities or progress.")
+        }
+        try validateLedgers(candidate)
+    }
+
+    private static func validateMetadata(title: String, look: String) throws {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.count <= 250, look.count <= 2000 else {
+            throw ShotPlanError.invalid("Give the plan a title of 1–250 characters and keep its look under 2001 characters.")
+        }
+    }
+
+    private static func validateFields(_ fields: ShotFields) throws {
+        guard !fields.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              fields.title.count <= 250, fields.line.count <= 5000,
+              fields.framing.count <= 1000, fields.light.count <= 1000,
+              (1...600).contains(fields.seconds) else {
+            throw ShotPlanError.invalid("Check the shot: title 1–250 characters, line up to 5000, cues up to 1000, and duration 1–600 seconds.")
+        }
+        guard StudioText.shotDuration(line: fields.line, seconds: fields.seconds) <= 600 else {
+            throw ShotPlanError.invalid("The shot and its spoken line must fit within 600 seconds.")
+        }
+    }
+
+    /// Older saved shots may exceed today's drafting bounds. Validate only
+    /// fields the operator changes, so fixing one field never discards or
+    /// prevents preserving a different, untouched legacy field.
+    private static func validateEditedFields(_ fields: ShotFields, previous: Shot) throws {
+        if fields.title != previous.title {
+            guard !fields.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fields.title.count <= 250 else {
+                throw ShotPlanError.invalid("Give the shot a title of 1–250 characters.")
+            }
+        }
+        if fields.line != previous.line, fields.line.count > 5000 {
+            throw ShotPlanError.invalid("Keep the shot line under 5001 characters.")
+        }
+        if fields.framing != previous.framing, fields.framing.count > 1000 {
+            throw ShotPlanError.invalid("Keep the framing cue under 1001 characters.")
+        }
+        if fields.light != previous.light, fields.light.count > 1000 {
+            throw ShotPlanError.invalid("Keep the light cue under 1001 characters.")
+        }
+        if fields.seconds != previous.seconds, !(1...600).contains(fields.seconds) {
+            throw ShotPlanError.invalid("Choose a shot duration from 1–600 seconds.")
+        }
+        if fields.seconds != previous.seconds || fields.line != previous.line {
+            guard StudioText.shotDuration(line: fields.line, seconds: fields.seconds) <= 600 else {
+                throw ShotPlanError.invalid("The shot and its spoken line must fit within 600 seconds.")
+            }
+        }
+    }
+
+    private static func validateReviewed(_ candidate: Script) throws {
+        try validateIdentity(candidate)
+        try validateMetadata(title: candidate.title, look: candidate.look)
+        guard candidate.shots.count <= 50 else { throw ShotPlanError.invalid("A plan can have at most 50 shots.") }
+        for shot in candidate.shots { try validateFields(ShotFields(shot)) }
+        guard candidate.shots.reduce(0, { $0 + $1.duration }) <= 3600 else {
+            throw ShotPlanError.invalid("The plan must fit within 3600 seconds.")
+        }
+    }
+
+    /// Performs validation and an expected-byte-checked save before publishing
+    /// either the plan or selected shot. The final callback is synchronous and
+    /// must only recheck request validity; it must not mutate the Director.
+    private func commitScript(_ candidate: Script, expecting revision: UUID, change: PlanChange,
+                              allowedBusy: String? = nil, beforeCommit: () throws -> Void = {}) throws {
+        try requirePlanChange(change, revision: revision, allowedBusy: allowedBusy)
+        try Self.validateIdentity(candidate)
+        let persistent = canSavePreferences
+        let selected = candidate.selectedShotID.flatMap { id in candidate.shots.firstIndex { $0.id == id } } ?? 0
+        if persistent {
+            var callbackFailed = false
+            do {
+                try scriptFile.compareAndSave(candidate) {
+                    do {
+                        try beforeCommit()
+                        try self.requirePlanChange(change, revision: revision, allowedBusy: allowedBusy)
+                        guard self.canSavePreferences else { throw ShotPlanError.stale }
+                    } catch {
+                        callbackFailed = true
+                        throw error
+                    }
+                }
+            } catch {
+                if let uncertain = error as? StudioStorage.ArchiveFile.WriteMayHaveChanged {
+                    scriptUnreadable = true
+                    scriptProblem = withScriptCleanupWarning(uncertain.localizedDescription)
+                } else if let cleanup = error as? StudioStorage.ArchiveFile.CandidateCleanupFailed {
+                    // Cleanup can fail after the caller's final validation
+                    // failed; surface its guidance even in that case.
+                    scriptCleanupProblem = cleanup.localizedDescription
+                    scriptProblem = scriptCleanupProblem
+                } else if !callbackFailed {
+                    if let conflict = error as? StudioStorage.Conflict {
+                        scriptUnreadable = true
+                        scriptProblem = withScriptCleanupWarning(conflict.localizedDescription)
+                    } else {
+                        scriptProblem = withScriptCleanupWarning("Couldn’t save the shot plan. Check disk space and permissions.")
+                    }
+                }
+                throw error
+            }
+        } else {
+            try beforeCommit()
+            try requirePlanChange(change, revision: revision, allowedBusy: allowedBusy)
+            guard !canSavePreferences else { throw ShotPlanError.stale }
+        }
+        preserveBeforeDemo()
+        restoring = true
+        script = candidate
+        shotIndex = selected
+        restoring = false
+        scriptRevision = UUID()
+        if persistent {
+            savedShotID = shot?.id
+            scriptProblem = scriptCleanupProblem
+        }
+    }
+
+    /// The revision is captured at review/staging time, not at approval time.
+    /// `beforeCommit` is the last synchronous cancellation/disconnect check;
+    /// cancellation after the atomic replacement cannot undo a saved plan.
+    func replaceReviewedScript(_ replacement: Script, expecting revision: UUID,
+                               beforeCommit: () throws -> Void = {}) throws {
+        try Self.validateReviewed(replacement)
+        try commitScript(replacement, expecting: revision, change: .structure, beforeCommit: beforeCommit)
+    }
+
+    func createEmptyScript(title: String, look: String, expecting revision: UUID) throws {
+        guard script == nil else { throw ShotPlanError.stale }
+        try Self.validateMetadata(title: title, look: look)
+        try commitScript(Script(title: title, look: look, shots: [], selectedShotID: nil),
+                         expecting: revision, change: .structure)
+    }
+
+    @discardableResult func addShot(_ fields: ShotFields, expecting revision: UUID) throws -> UUID {
+        try Self.validateFields(fields)
+        var updated = script ?? Script(title: "New plan", look: "", shots: [], selectedShotID: nil)
+        guard updated.shots.count < 50 else { throw ShotPlanError.invalid("A plan can have at most 50 shots.") }
+        let added = Shot(title: fields.title, line: fields.line, framing: fields.framing,
+                         light: fields.light, seconds: fields.seconds)
+        updated.shots.append(added)
+        guard updated.shots.reduce(0, { $0 + $1.duration }) <= 3600 else {
+            throw ShotPlanError.invalid("The plan must fit within 3600 seconds.")
+        }
+        updated.selectedShotID = added.id
+        try commitScript(updated, expecting: revision, change: .structure)
+        return added.id
+    }
+
+    func editShot(id: UUID, fields: ShotFields, expecting revision: UUID) throws {
+        guard var updated = script, let index = updated.shots.firstIndex(where: { $0.id == id }) else {
+            throw ShotPlanError.missingShot
+        }
+        try Self.validateEditedFields(fields, previous: updated.shots[index])
+        let previousDuration = updated.shots.reduce(0, { $0 + $1.duration })
+        updated.shots[index].title = fields.title
+        updated.shots[index].line = fields.line
+        updated.shots[index].framing = fields.framing
+        updated.shots[index].light = fields.light
+        updated.shots[index].seconds = fields.seconds
+        let nextDuration = updated.shots.reduce(0, { $0 + $1.duration })
+        guard nextDuration <= 3600 || nextDuration <= previousDuration else {
+            throw ShotPlanError.invalid("The plan must fit within 3600 seconds.")
+        }
+        updated.selectedShotID = shot?.id
+        try commitScript(updated, expecting: revision, change: .structure)
+    }
+
+    func editScript(title: String, look: String, expecting revision: UUID) throws {
+        guard var updated = script else { throw ShotPlanError.stale }
+        if title != updated.title {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 250 else {
+                throw ShotPlanError.invalid("Give the plan a title of 1–250 characters.")
+            }
+        }
+        if look != updated.look, look.count > 2000 {
+            throw ShotPlanError.invalid("Keep the look under 2001 characters.")
+        }
+        updated.title = title
+        updated.look = look
+        updated.selectedShotID = shot?.id
+        try commitScript(updated, expecting: revision, change: .structure)
+    }
+
+    private func suppressOldManualOBSClock() {
+        guard let manualTake, manualTake.record.destination == .obs, obs.isReady, obs.recording else { return }
+        suppressedManualOBSClock = manualTake.record.id
+    }
+
+    func selectShot(id: UUID) throws {
+        let revision = scriptRevision
+        try requirePlanChange(.checklist, revision: revision, allowedBusy: nil)
+        guard var updated = script, updated.shots.contains(where: { $0.id == id }) else { throw ShotPlanError.missingShot }
+        guard shot?.id != id else { return }
+        updated.selectedShotID = id
+        try commitScript(updated, expecting: revision, change: .checklist)
+        suppressOldManualOBSClock()
+    }
+
+    func setShotDone(_ done: Bool, shotID: UUID) throws {
+        let revision = scriptRevision
+        try requirePlanChange(.checklist, revision: revision, allowedBusy: nil)
+        guard var updated = script, let index = updated.shots.firstIndex(where: { $0.id == shotID }) else {
+            throw ShotPlanError.missingShot
+        }
+        guard updated.shots[index].good != done else { return }
+        updated.shots[index].good = done
+        updated.selectedShotID = shot?.id
+        try commitScript(updated, expecting: revision, change: .checklist)
+    }
+
+    func doneAndNext() throws {
+        guard let id = shot?.id else { throw ShotPlanError.missingShot }
+        try doneAndNext(expectedShotID: id, expecting: scriptRevision)
+    }
+
+    /// The UI captures both values when constructing the action. A queued or
+    /// repeated click must not complete the shot selected by an earlier click.
+    func doneAndNext(expectedShotID id: UUID, expecting revision: UUID) throws {
+        try requirePlanChange(.checklist, revision: revision, allowedBusy: nil)
+        guard shot?.id == id else { throw ShotPlanError.stale }
+        guard var updated = script, updated.shots.indices.contains(shotIndex) else { throw ShotPlanError.missingShot }
+        updated.shots[shotIndex].good = true
+        let next = min(shotIndex + 1, updated.shots.count - 1)
+        updated.selectedShotID = updated.shots[next].id
+        try commitScript(updated, expecting: revision, change: .checklist)
+        suppressOldManualOBSClock()
+    }
+
+    /// The UI resets only its linked shot reader after this succeeds. A
+    /// retake does not change the done mark or command a recorder.
+    func retakeShot() throws {
+        guard let id = shot?.id else { throw ShotPlanError.missingShot }
+        try retakeShot(expectedShotID: id, expecting: scriptRevision)
+    }
+
+    func retakeShot(expectedShotID id: UUID, expecting revision: UUID) throws {
+        try requirePlanChange(.checklist, revision: revision, allowedBusy: nil)
+        guard shot?.id == id else { throw ShotPlanError.stale }
+        suppressOldManualOBSClock()
+        // Retake is a meaningful reader action even if the selected shot did
+        // not change. Invalidate queued repeats before the UI resets playback.
+        scriptRevision = UUID()
+    }
+
+    /// Prepare a generation and legacy baseline before making a coordinator.
+    /// In live mode these are saved before the reservation is committed at arm.
+    func prepareTakeLedger(for shotID: UUID?) throws -> UUID? {
+        restoreDemoIfNeeded()
+        guard let shotID else { return nil }
+        let revision = scriptRevision
+        try requirePlanChange(.recorder, revision: revision, allowedBusy: nil)
+        guard shot?.id == shotID, var updated = script,
+              let index = updated.shots.firstIndex(where: { $0.id == shotID }) else { throw ShotPlanError.stale }
+        if let ledger = updated.shots[index].takeLedger { return ledger.generation }
+        let ledger = ShotTakeLedger(legacyCount: updated.shots[index].takes)
+        updated.shots[index].takeLedger = ledger
+        updated.selectedShotID = shotID
+        try commitScript(updated, expecting: revision, change: .recorder)
+        return ledger.generation
+    }
+
+    /// Reserve the real coordinator ID before any recorder command. Failure
+    /// leaves the recorder untouched and never creates a synthetic journal.
+    func reserveAttempt(_ record: TakeRecord) throws {
+        guard let shotID = record.shotID else { return }
+        let revision = scriptRevision
+        try requirePlanChange(.recorder, revision: revision, allowedBusy: nil)
+        guard shot?.id == shotID, var updated = script,
+              let index = updated.shots.firstIndex(where: { $0.id == shotID }),
+              var ledger = updated.shots[index].takeLedger,
+              record.shotLedgerID == ledger.generation else { throw ShotPlanError.stale }
+        guard updated.shots.reduce(0, { $0 + ($1.takeLedger?.attempts.count ?? 0) }) < Self.maximumLedgerEntries else {
+            throw ShotPlanError.invalid("The attempt ledger is full. The saved plan and recordings are unchanged.")
+        }
+        guard !ledger.attempts.contains(where: { $0.id == record.id }) else { throw ShotPlanError.stale }
+        ledger.attempts.append(.init(id: record.id, includedInAggregate: false))
+        updated.shots[index].takeLedger = ledger
+        updated.selectedShotID = shotID
+        try commitScript(updated, expecting: revision, change: .recorder)
+    }
+
+    private static func addCompletedTake(_ record: TakeRecord, shotID: UUID, to updated: inout Script) throws -> Bool {
+        guard let index = updated.shots.firstIndex(where: { $0.id == shotID }) else {
+            throw ShotPlanError.missingShot
+        }
+        guard updated.shots[index].takes < Int.max - 1 else {
+            throw ShotPlanError.invalid("This shot has reached the take count limit. Its saved count is unchanged.")
+        }
+        if var ledger = updated.shots[index].takeLedger {
+            guard record.shotLedgerID == ledger.generation,
+                  let entry = ledger.attempts.firstIndex(where: { $0.id == record.id }) else { throw ShotPlanError.stale }
+            guard !ledger.attempts[entry].includedInAggregate else { return false }
+            ledger.attempts[entry].includedInAggregate = true
+            updated.shots[index].takeLedger = ledger
+        } else if record.shotLedgerID != nil {
+            throw ShotPlanError.stale
+        }
+        updated.shots[index].takes += 1
+        return true
+    }
+
+    func incrementCompletedTake(for id: UUID, record: TakeRecord) throws {
+        guard acceptsAttemptCallback(record) else { return }
+        if persists && camera.demo && attemptOrigin(record) == .live {
+            // A live completion arriving during demo belongs to the saved live
+            // plan, not the temporary demo copy or its temporary selection.
+            guard !scriptUnreadable else { throw ShotPlanError.unreadable }
+            preserveBeforeDemo()
+            guard var saved = demoPlanState, var updated = saved.script else { throw ShotPlanError.missingShot }
+            guard try Self.addCompletedTake(record, shotID: id, to: &updated) else { return }
+            // Direct selection autosaves a copy, so the snapshot's Script may
+            // still carry an older selectedShotID than its saved index.
+            updated.selectedShotID = updated.shots.indices.contains(saved.index) ? updated.shots[saved.index].id : nil
+            try Self.validateIdentity(updated)
+            let expected = saved.script
+            do {
+                try scriptFile.compareAndSave(updated) {
+                    guard self.camera.demo, self.demoPlanState?.script == expected else { throw ShotPlanError.stale }
+                }
+            } catch let uncertain as StudioStorage.ArchiveFile.WriteMayHaveChanged {
+                scriptUnreadable = true
+                scriptProblem = withScriptCleanupWarning(uncertain.localizedDescription)
+                throw uncertain
+            } catch let cleanup as StudioStorage.ArchiveFile.CandidateCleanupFailed {
+                scriptCleanupProblem = cleanup.localizedDescription
+                scriptProblem = scriptCleanupProblem
+                throw cleanup
+            } catch let conflict as StudioStorage.Conflict {
+                scriptUnreadable = true
+                scriptProblem = withScriptCleanupWarning(conflict.localizedDescription)
+                throw conflict
+            } catch {
+                scriptProblem = withScriptCleanupWarning("Couldn’t save the live take count. Check disk space and permissions.")
+                throw error
+            }
+            saved.script = updated
+            demoPlanState = saved
+            return
+        }
+        guard var updated = script else { throw ShotPlanError.missingShot }
+        guard try Self.addCompletedTake(record, shotID: id, to: &updated) else { return }
+        updated.selectedShotID = shot?.id
+        try commitScript(updated, expecting: scriptRevision, change: .recorder)
+    }
 
     // MARK: Prompts
 
@@ -355,8 +1160,9 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
         if k == .director, speak, takeSince == nil, !camera.recording, !uncertain, !(obs.active && obs.format.isPublic) { voice.speak(t) }
     }
 
-    func start(_ label: String, _ work: @escaping () async throws -> Void) {
+    func start(_ label: String, kind: JobKind = .ordinary, _ work: @escaping () async throws -> Void) {
         guard busy == nil else { return }
+        jobKind = kind
         busy = label
         let jobAdvisor = advisor
         jobAdvisor.beginJob()
@@ -367,7 +1173,9 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             } catch is CancellationError {
             } catch { say(.problem, error.localizedDescription) }
             await cleanupTimedTake()
+            taskMayOwnRecorder = false
             jobAdvisor.endJob()
+            jobKind = .ordinary
             countdown = nil; takeSince = nil; ask = nil; directing = false; busy = nil
             followUntil = Date().addingTimeInterval(20)
             if let t = later { later = nil; if !Task.isCancelled { setLook(t, spoken: true, noted: true) } }
@@ -415,6 +1223,7 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
     func writeScript(replacing current: Script? = nil) {
         guard script == current, !scriptUnreadable, !editsLocked, !camera.demo || !persists else { return }
         if let issue = advisor.setupIssue(for: .script) { say(.problem, issue); return }
+        let revision = scriptRevision
         start("Writing the script") { [self] in
             let s = try await advisor.ask(Script.self, task: .script, system: self.system, text: """
             \(today)
@@ -424,18 +1233,15 @@ struct Note: Identifiable { enum Kind { case director, you, change, problem, tak
             Open with a hook. Lines should sound like a real person talking. Mix spoken shots with a little b-roll where it helps. Keep it as short as the idea allows.
             """, images: advisor.includeScriptImage ? frames.live.map { [$0] } ?? [] : [], schema: Self.scriptSchema)
             try Task.checkCancellation()
-            guard (1...50).contains(s.shots.count), s.title.count <= 250, s.look.count <= 2000,
-                  s.shots.allSatisfy({ (1...600).contains($0.seconds) && $0.duration <= 600 &&
-                      $0.line.count <= 5000 && $0.title.count <= 250 && $0.framing.count <= 1000 && $0.light.count <= 1000 }),
-                  s.shots.reduce(0, { $0 + $1.duration }) <= 3600 else { throw AIError.invalidAnswer }
-            guard script == current, !editsLocked else { throw CameraError("The shoot changed. Check your script before replacing it.") }
-            // Reset selection without first writing shot zero into the previous script.
-            restoring = true
-            shotIndex = 0
-            restoring = false
-            script = s
-            guard scriptProblem == nil else { return }
-            say(.director, "\(s.title) is ready, \(s.shots.count) shots. \(s.look)")
+            // Identity and progress are always local, never model decisions.
+            let shots = s.shots.map { Shot(title: $0.title, line: $0.line, framing: $0.framing,
+                                           light: $0.light, seconds: $0.seconds) }
+            let proposed = Script(title: s.title, look: s.look, shots: shots, selectedShotID: nil)
+            guard !shots.isEmpty else { throw AIError.invalidAnswer }
+            do { try Self.validateReviewed(proposed) } catch { throw AIError.invalidAnswer }
+            guard script == current else { throw ShotPlanError.stale }
+            try commitScript(proposed, expecting: revision, change: .structure, allowedBusy: "Writing the script")
+            say(.director, "\(proposed.title) is ready, \(shots.count) shots. \(proposed.look)")
         }
     }
 

@@ -82,7 +82,11 @@ extension Tests {
           values["profile"] == nil && values["iso"] == nil && values["shutter"] == nil)
     check("Fuji defaults to the camera even with OBS ready", !director.recordsInOBS && director.canStartTake)
     director.obs.recording = true
-    check("An existing OBS recording cannot silently start a second take on the card", !director.canStartTake)
+    check("An existing OBS file offers a section without changing the card preference",
+          !director.recordsInOBS && director.canJoinOBSSection && director.canStartTake)
+    director.obs.recordingUnknown = true
+    check("An unconfirmed OBS file cannot receive a timed section", !director.canStartTake)
+    director.obs.recordingUnknown = false
     director.preferOBS = true
     check("The Director can run a shot within a continuous OBS recording", director.recordsInOBS && director.canStartTake)
     director.obs.recording = false

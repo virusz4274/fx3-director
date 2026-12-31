@@ -30,7 +30,7 @@ import StudioCore
 }
 
 @MainActor struct PrompterHybridSessionTests {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let directory = TestScratch.parent.appendingPathComponent(UUID().uuidString)
     private let first = "Moving your main lamp"
     private let next = "Moving your main lamp nearer reduces harshness"
 
@@ -56,13 +56,20 @@ import StudioCore
     }
 
     @Test func restoresChoiceWithoutStartingModelOrListening() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
         let matcher = DelayedMatcher()
         let s = reader(matcher)
+        var sessions = [s]
+        defer {
+            if sessions.allSatisfy(\.settingsWritesAreIdleForTesting) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
         #expect(s.intelligence == .regular)
         s.followVoice(true)
         s.chooseIntelligence(.e4b)
+        await s.waitForSettingsWrites()
         let restored = reader(matcher)
+        sessions.append(restored)
         #expect(restored.intelligence == .e4b)
         #expect(restored.followsVoice && !restored.speech.active && matcher.prepared == 0)
         restored.start()
@@ -76,6 +83,7 @@ import StudioCore
         #expect(restored.intelligence == .apple && matcher.prepared == 2 && matcher.stopped == 1)
         restored.end()
         #expect(matcher.stopped == 2)
+        await restored.waitForSettingsWrites()
         let settings = directory.appendingPathComponent("prompter.v1.json")
         let saved = try String(contentsOf: settings, encoding: .utf8)
         try saved.replacingOccurrences(of: "apple", with: "future").write(to: settings, atomically: true, encoding: .utf8)
@@ -84,9 +92,9 @@ import StudioCore
     }
 
     @Test func confirmedPassageChangesTheReaderAndLiteralReadingContinues() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
         let engine = DelayedMatcher()
         let s = reader(engine)
+        defer { if s.settingsWritesAreIdleForTesting { try? FileManager.default.removeItem(at: directory) } }
         s.followVoice(true)
         s.chooseIntelligence(.apple)
         s.start()
@@ -111,12 +119,13 @@ import StudioCore
         s.speech.onTranscript?(.init("Bring the key light"))
         #expect(s.frame?.index == 5 && s.frame?.guideIndex == 6)
         #expect(engine.requests.count == 2)
+        await s.waitForSettingsWrites()
     }
 
     @Test func regularReadingDoesNotWaitForInferenceAndLateRepliesCannotMoveIt() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
         let engine = DelayedMatcher()
         let s = reader(engine)
+        defer { if s.settingsWritesAreIdleForTesting { try? FileManager.default.removeItem(at: directory) } }
         s.chooseIntelligence(.e2b)
         s.followVoice(true)
         s.start()
@@ -138,12 +147,13 @@ import StudioCore
         engine.answer(3)
         try await Task.sleep(for: .milliseconds(25))
         #expect(s.frame?.index == 2 && s.frame?.paused == true)
+        await s.waitForSettingsWrites()
     }
 
     @Test func modelFailureKeepsMicrophoneAndReaderRunning() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
         let engine = DelayedMatcher()
         let s = reader(engine)
+        defer { if s.settingsWritesAreIdleForTesting { try? FileManager.default.removeItem(at: directory) } }
         s.chooseIntelligence(.e4b)
         s.followVoice(true)
         s.start()
@@ -159,13 +169,14 @@ import StudioCore
         s.speech.onTranscript?(.init("Opening remarks"))
         #expect(s.followsVoice && s.speech.active && s.frame?.paused == false)
         #expect(s.frame?.index == 1 && s.intelligence == .e4b)
+        await s.waitForSettingsWrites()
     }
 
     @Test func failedStartupDoesNotLosePreferenceAndDemoKeepsModelsOff() async throws {
-        defer { try? FileManager.default.removeItem(at: directory) }
         let engine = DelayedMatcher()
         engine.failStart = true
         let s = reader(engine)
+        defer { if s.settingsWritesAreIdleForTesting { try? FileManager.default.removeItem(at: directory) } }
         s.chooseIntelligence(.apple)
         s.followVoice(true)
         s.start()
@@ -180,6 +191,7 @@ import StudioCore
         #expect(!s.followsVoice && s.hybrid.state == .idle && engine.prepared == 1)
         s.setDemo(false)
         #expect(s.intelligence == .apple && s.followsVoice && !s.speech.active)
+        await s.waitForSettingsWrites()
     }
 
     @Test func rejectsInvalidChoicesAndClipsSpeech() {
